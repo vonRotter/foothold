@@ -1,0 +1,215 @@
+// The world's surface: shaded ground, grass, and drifting spores.
+// Everything here is decoration. None of it changes what a tile is or does.
+import * as THREE from 'three';
+import { WORLD_TIME } from './assets';
+
+/** Per-instance surface kinds for the ground shader. */
+export const SURFACE = { natural: 0, pad: 1, bed: 2 } as const;
+
+const NOISE = /* glsl */ `
+float fhHash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+float fhNoise(vec2 p) {
+  vec2 i = floor(p); vec2 f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(mix(fhHash(i), fhHash(i + vec2(1.0, 0.0)), u.x), mix(fhHash(i + vec2(0.0, 1.0)), fhHash(i + vec2(1.0, 1.0)), u.x), u.y);
+}
+float fhFbm(vec2 p) { float v = 0.0; float a = 0.5; for (int k = 0; k < 4; k++) { v += a * fhNoise(p); p = p * 2.03 + 7.1; a *= 0.5; } return v; }
+`;
+
+/**
+ * The tile material. World-space noise breaks up the flat squares so the ground reads as
+ * soil and moss rather than a board, while a faint line at every tile edge keeps the grid
+ * readable for planning moves. Tile sides get rock strata.
+ */
+export function groundMaterial(): THREE.MeshStandardMaterial {
+  const mat = new THREE.MeshStandardMaterial({ roughness: 0.95, metalness: 0 });
+  mat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        attribute float aSurface;
+        varying vec3 vGroundPos;
+        varying vec3 vGroundNormal;
+        varying float vSurface;`,
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        #ifdef USE_INSTANCING
+          mat4 groundM = modelMatrix * instanceMatrix;
+        #else
+          mat4 groundM = modelMatrix;
+        #endif
+        vGroundPos = (groundM * vec4(transformed, 1.0)).xyz;
+        vGroundNormal = normalize(mat3(groundM) * objectNormal);
+        vSurface = aSurface;`,
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec3 vGroundPos;
+        varying vec3 vGroundNormal;
+        varying float vSurface;
+        ${NOISE}`,
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        {
+          vec2 p = vGroundPos.xz;
+          float top = step(0.6, vGroundNormal.y);
+          vec2 e = abs(fract(p + 0.5) - 0.5);
+          float edge = 1.0 - smoothstep(0.0, 0.03, 0.5 - max(e.x, e.y));
+          if (vSurface > 0.5 && vSurface < 1.5) {
+            // Landing pad: plates, scuffs, and oil stains. Human and tidy.
+            float plate = fhHash(floor(p + 0.5));
+            float scuff = fhFbm(p * 3.1);
+            diffuseColor.rgb *= 0.93 + plate * 0.08 - smoothstep(0.62, 0.8, scuff) * 0.12;
+            diffuseColor.rgb *= 1.0 - edge * 0.25 * top;
+          } else {
+            float big = fhFbm(p * 0.18);
+            float mid = fhFbm(p * 0.9 + 3.0);
+            float fine = fhNoise(p * 7.0);
+            if (top > 0.5) {
+              // Moss pools in the low folds; bare, paler soil on the rises.
+              vec3 moss = vec3(0.33, 0.40, 0.25) * (diffuseColor.r + diffuseColor.g + diffuseColor.b) * 0.62;
+              float mossAmt = smoothstep(0.45, 0.72, mid * 0.6 + big * 0.6) * 0.55 * (1.0 - step(1.5, vSurface));
+              diffuseColor.rgb = mix(diffuseColor.rgb, moss, mossAmt);
+              diffuseColor.rgb *= 0.78 + big * 0.3 + fine * 0.08;
+              // Pebbles: small pale specks.
+              float speck = step(0.93, fhHash(floor(p * 9.0)));
+              diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 1.25, speck * 0.5);
+              diffuseColor.rgb *= 1.0 - edge * 0.09;
+            } else {
+              // Exposed sides: rock strata.
+              float strata = fhNoise(vec2((p.x + p.y) * 0.6, vGroundPos.y * 5.0));
+              diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.30, 0.28, 0.26), 0.55) * (0.78 + strata * 0.3);
+            }
+          }
+        }`,
+      );
+  };
+  mat.customProgramCacheKey = () => 'fhGround1';
+  return mat;
+}
+
+/** Blades of grass in tufts, swaying in the wind. One instance is one tuft. */
+export function grassTufts(spots: { x: number; y: number; z: number; s: number; r: number }[]): THREE.InstancedMesh | null {
+  if (!spots.length) return null;
+  const pos: number[] = [];
+  const shade: number[] = [];
+  const BLADES = 7;
+  for (let b = 0; b < BLADES; b++) {
+    const a = (b / BLADES) * Math.PI * 2 + b * 0.7;
+    const d = 0.04 + ((b * 37) % 7) * 0.012;
+    const cx = Math.cos(a) * d;
+    const cz = Math.sin(a) * d;
+    const h = 0.18 + ((b * 53) % 5) * 0.035;
+    const lean = 0.05 + ((b * 29) % 3) * 0.03;
+    const w = 0.022;
+    const nx = -Math.sin(a) * w;
+    const nz = Math.cos(a) * w;
+    // A blade: one triangle, wide at the root, leaning outward.
+    // Both windings, so each side is front-facing and lit from above (a double-sided
+    // material would flip the normal on the back and turn half the blades black).
+    const tip = [cx + Math.cos(a) * lean, h, cz + Math.sin(a) * lean];
+    pos.push(cx - nx, 0, cz - nz, cx + nx, 0, cz + nz, ...tip);
+    pos.push(cx + nx, 0, cz + nz, cx - nx, 0, cz - nz, ...tip);
+    shade.push(0.6, 0.6, 1.2, 0.6, 0.6, 1.2);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('shade', new THREE.Float32BufferAttribute(shade, 1));
+  g.computeVertexNormals();
+  // Grass lit from above regardless of blade facing.
+  const n = g.getAttribute('normal') as THREE.BufferAttribute;
+  for (let i = 0; i < n.count; i++) n.setXYZ(i, 0, 1, 0);
+  const mat = new THREE.MeshStandardMaterial({ color: 0x8a9a5a, roughness: 0.9, });
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uWorldTime = WORLD_TIME;
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nuniform float uWorldTime;\nattribute float shade;\nvarying float vShade;')
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        vShade = shade;
+        float ph = instanceMatrix[3].x * 0.61 + instanceMatrix[3].z * 0.47;
+        float hh = position.y * position.y * 18.0;
+        transformed.x += sin(uWorldTime * 1.7 + ph) * 0.05 * hh;
+        transformed.z += cos(uWorldTime * 1.3 + ph * 1.4) * 0.035 * hh;`,
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying float vShade;')
+      .replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.rgb *= vShade;');
+  };
+  mat.customProgramCacheKey = () => 'fhGrass1';
+  const mesh = new THREE.InstancedMesh(g, mat, spots.length);
+  const m = new THREE.Matrix4();
+  const q = new THREE.Quaternion();
+  const up = new THREE.Vector3(0, 1, 0);
+  const c = new THREE.Color();
+  spots.forEach((s, i) => {
+    q.setFromAxisAngle(up, s.r * Math.PI * 2);
+    m.compose(new THREE.Vector3(s.x, s.y, s.z), q, new THREE.Vector3(s.s, s.s * (0.8 + s.r * 0.5), s.s));
+    mesh.setMatrixAt(i, m);
+    // Mostly olive; some tufts take the planet's bruise colour.
+    c.setHex(s.r < 0.18 ? 0x9a5a7a : s.r < 0.5 ? 0x7f9455 : 0x96a062);
+    mesh.setColorAt(i, c);
+  });
+  mesh.receiveShadow = true;
+  mesh.userData.decor = true;
+  return mesh;
+}
+
+/** Spores that hang and drift over the battlefield. */
+export function spores(w: number, h: number, count: number): THREE.Points {
+  const pos = new Float32Array(count * 3);
+  const seed = new Float32Array(count);
+  let s = 1234567;
+  const rnd = () => ((s = (s * 16807) % 2147483647) / 2147483647);
+  for (let i = 0; i < count; i++) {
+    pos[i * 3] = rnd() * w;
+    pos[i * 3 + 1] = 0.3 + rnd() * 3.5;
+    pos[i * 3 + 2] = rnd() * h;
+    seed[i] = rnd();
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.setAttribute('seed', new THREE.BufferAttribute(seed, 1));
+  const mat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    uniforms: { uTime: WORLD_TIME, uScale: { value: 300 } },
+    vertexShader: /* glsl */ `
+      uniform float uTime; uniform float uScale;
+      attribute float seed; varying float vA; varying float vSeed;
+      void main() {
+        vec3 p = position;
+        float t = uTime * (0.08 + seed * 0.06) + seed * 20.0;
+        p.y = 0.3 + mod(p.y + t, 3.8);
+        p.x += sin(uTime * 0.3 + seed * 30.0) * 0.6;
+        p.z += cos(uTime * 0.25 + seed * 17.0) * 0.6;
+        vec4 mv = modelViewMatrix * vec4(p, 1.0);
+        gl_Position = projectionMatrix * mv;
+        gl_PointSize = (1.5 + seed * 2.5) * uScale / -mv.z;
+        float life = mod(p.y - 0.3, 3.8) / 3.8;
+        vA = smoothstep(0.0, 0.15, life) * (1.0 - smoothstep(0.75, 1.0, life)) * (0.5 + 0.5 * sin(uTime * 2.0 + seed * 40.0));
+        vSeed = seed;
+      }`,
+    fragmentShader: /* glsl */ `
+      varying float vA; varying float vSeed;
+      void main() {
+        float d = length(gl_PointCoord - 0.5);
+        float a = smoothstep(0.5, 0.0, d) * vA * 0.55;
+        vec3 c = mix(vec3(0.55, 1.0, 0.9), vec3(1.0, 0.75, 0.9), step(0.7, vSeed));
+        gl_FragColor = vec4(c * a, a);
+      }`,
+  });
+  const pts = new THREE.Points(g, mat);
+  pts.frustumCulled = false;
+  pts.renderOrder = 5;
+  return pts;
+}

@@ -1,10 +1,12 @@
 import * as THREE from 'three';
 import type { BattleEvent } from '../sim/combat';
-import { ROLES, SPECIES, WEAPONS } from '../sim/data';
-import { CENTER, COLONY_RADIUS, chebyshev, inBounds, tileAt } from '../sim/map';
-import type { Building, Campaign, Creature, Vec } from '../sim/types';
+import { ROLES, WEAPONS } from '../sim/data';
+import { CENTER, COLONY_RADIUS, MAP_SIZE, chebyshev, inBounds, tileAt } from '../sim/map';
+import type { Building, Campaign, Vec } from '../sim/types';
 import { PAL } from './palette';
 import { WORLD_TIME, instanced, modelObject, type Assets, type FileKey, type Model, type Treatment } from './assets';
+import { SURFACE, groundMaterial, grassTufts, spores } from './look';
+import { animateFigure, colonistMesh as figureColonist, creatureMesh, setBurrowed } from './figures';
 
 const ELEV = 0.55; // world height per elevation level
 const WATER_LEVEL = -0.14;
@@ -90,13 +92,18 @@ export class Scene3D {
   /** Skip all animation: events resolve instantly. */
   instant = false;
 
+  private lowQuality: boolean;
+
   constructor(container: HTMLElement, opts: { lowQuality?: boolean } = {}) {
     this.container = container;
+    this.lowQuality = !!opts.lowQuality;
     this.renderer = new THREE.WebGLRenderer({ antialias: !opts.lowQuality, preserveDrawingBuffer: true });
     this.renderer.setPixelRatio(opts.lowQuality ? 1 : Math.min(window.devicePixelRatio, 2));
     this.renderer.shadowMap.enabled = !opts.lowQuality;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.05;
     container.appendChild(this.renderer.domElement);
 
     this.labelLayer = document.createElement('div');
@@ -119,6 +126,12 @@ export class Scene3D {
     sun.shadow.bias = -0.0008;
     sun.position.add(new THREE.Vector3(24, 0, 24));
     this.scene.add(sun, sun.target);
+    // A cool rim from behind the camera's usual view, so figures separate from the ground.
+    const rim = new THREE.DirectionalLight(0x9fc4ff, 0.9);
+    rim.position.set(24 - 20, 14, 24 + 26);
+    rim.target.position.set(24, 0, 24);
+    this.scene.add(rim, rim.target);
+    if (!opts.lowQuality) this.scene.add(spores(MAP_SIZE, MAP_SIZE, 420));
 
     this.scene.add(this.terrain, this.overlay, this.fx, this.markers);
     window.addEventListener('resize', () => this.resize());
@@ -236,13 +249,8 @@ export class Scene3D {
         tw.done();
       }
     }
-    // Idle motion: the world breathes, the colony does not.
-    for (const [id, g] of this.units) {
-      if (g.userData.kind === 'creature' && !g.userData.dead) {
-        const body = g.getObjectByName('body');
-        if (body) body.scale.y = 1 + Math.sin(this.time * 3 + hash(id.length * 13 + id.charCodeAt(id.length - 1)) * 6) * 0.06;
-      }
-    }
+    // Walk cycles, breathing, aiming and flinching.
+    for (const g of this.units.values()) if (!g.userData.dead) animateFigure(g, dt * this.speed, this.time);
     this.renderer.render(this.scene, this.camera);
     this.updateLabels(dt);
     if (this.camera.position.distanceToSquared(this.lastCam) > 1e-6 || Math.abs(this.yaw - this.lastYaw) > 1e-5) {
@@ -346,8 +354,10 @@ export class Scene3D {
     this.mapW = map.w;
     const n = map.w * map.h;
     const box = new THREE.BoxGeometry(1, 1, 1);
-    const tileMat = new THREE.MeshStandardMaterial({ roughness: 0.95, metalness: 0 });
-    const tiles = new THREE.InstancedMesh(box, tileMat, n);
+    const surf = new Float32Array(n);
+    box.setAttribute('aSurface', new THREE.InstancedBufferAttribute(surf, 1));
+    const tiles = new THREE.InstancedMesh(box, groundMaterial(), n);
+    const grass: { x: number; y: number; z: number; s: number; r: number }[] = [];
     tiles.receiveShadow = true;
     const m4 = new THREE.Matrix4();
     const col = new THREE.Color();
@@ -396,6 +406,14 @@ export class Scene3D {
         const drop = Math.max(lowerBy(x + 1, y, t.elevation), lowerBy(x - 1, y, t.elevation), lowerBy(x, y + 1, t.elevation), lowerBy(x, y - 1, t.elevation));
         if (drop >= 2 && t.base !== 'water' && t.base !== 'ford') col.lerp(new THREE.Color(PAL.cliff), 0.45);
         tiles.setColorAt(i, col);
+        surf[i] = t.base === 'pad' ? SURFACE.pad : t.base === 'water' || t.base === 'ford' ? SURFACE.bed : SURFACE.natural;
+        if (t.base === 'ground' && !t.structure && !t.buildingId && !t.growth && !t.burned && !t.rubble) {
+          const tufts = chebyshev({ x, y }, CENTER) <= COLONY_RADIUS ? 1 : 3;
+          for (let k = 0; k < tufts; k++) {
+            if (hash(i * 89 + k * 7) < 0.45) continue;
+            grass.push({ x: x + (hash(i * 97 + k) - 0.5) * 0.85, y: top, z: y + (hash(i * 101 + k) - 0.5) * 0.85, s: 0.8 + hash(i * 103 + k) * 0.7, r: hash(i * 107 + k) });
+          }
+        }
         if (t.base === 'water') water.push(new THREE.Matrix4().setPosition(x, WATER_LEVEL, y));
         if (t.base === 'ford') shallows.push(new THREE.Matrix4().setPosition(x, FORD_LEVEL, y));
         if (t.base === 'pad') {
@@ -481,6 +499,8 @@ export class Scene3D {
     if (tiles.instanceColor) tiles.instanceColor.needsUpdate = true;
     this.tileMesh = tiles;
     this.terrain.add(tiles);
+    const tuftMesh = this.lowQuality ? null : grassTufts(grass);
+    if (tuftMesh) this.terrain.add(tuftMesh);
 
     // Landing apron grid: straight, human.
     if (padMin.x !== Infinity) {
@@ -584,7 +604,7 @@ export class Scene3D {
           g.userData.kind = 'colonist';
           this.scene.add(g);
           this.units.set(u.colonistId, g);
-          this.addLabel(u.colonistId, g, 1.35);
+          this.addLabel(u.colonistId, g, 1.42);
         }
         g.userData.tile = { ...u.pos };
         g.position.copy(this.world(c, u.pos));
@@ -603,7 +623,7 @@ export class Scene3D {
           g.userData.kind = 'creature';
           this.scene.add(g);
           this.units.set(k.id, g);
-          this.addLabel(k.id, g, k.species === 'grazer' ? 0.9 : 1.0);
+          this.addLabel(k.id, g, k.species === 'grazer' ? 1.02 : 0.78);
         }
         g.userData.tile = { ...k.pos };
         g.position.copy(this.world(c, k.pos));
@@ -929,7 +949,7 @@ export class Scene3D {
           setBurrowed(g, k.burrowed);
           this.scene.add(g);
           this.units.set(e.id, g);
-          this.addLabel(e.id, g, k.species === 'grazer' ? 0.9 : 1.0);
+          this.addLabel(e.id, g, k.species === 'grazer' ? 1.02 : 0.78);
           break;
         }
         case 'surface': {
@@ -952,6 +972,7 @@ export class Scene3D {
             this.focus({ x: (from.position.x + to.position.x) / 2, y: (from.position.z + to.position.z) / 2 });
             await this.wait(0.3);
           }
+          from.userData.attack = 1;
           const a = from.position.clone().add(new THREE.Vector3(0, 0.75, 0));
           const b = to.position.clone().add(new THREE.Vector3(0, 0.45, 0));
           if (!e.hit) b.add(new THREE.Vector3((Math.random() - 0.5) * 1.2, 0.3, (Math.random() - 0.5) * 1.2));
@@ -969,6 +990,7 @@ export class Scene3D {
             this.fx.remove(line);
             line.geometry.dispose();
           }
+          if (e.hit) to.userData.hit = 1;
           this.float(e.hit ? (e.damage >= 99 ? 'kill' : `-${e.damage}`) : 'miss', to.position.clone().add(new THREE.Vector3(0, 1.1, 0)), e.hit ? (isColony ? 'hit-world' : 'hit-colony') : 'miss');
           await this.wait(0.12);
           break;
@@ -1199,6 +1221,18 @@ function buildingMesh(c: Campaign, b: Building, assets: Assets | null): THREE.Gr
 }
 
 /** The gun each role carries, from the Blaster Kit, and how long it is drawn. */
+/** A colonist with their role's weapon (a Kenney blaster model when loaded). */
+function colonistMesh(role: keyof typeof ROLES, retired: boolean, assets: Assets | null): THREE.Group {
+  const gun = assets?.get(GUNS[role].key, 'colonyGun');
+  let held: THREE.Object3D | null = null;
+  if (gun) {
+    const size = gun.box.getSize(new THREE.Vector3());
+    held = placed(gun, { w: (GUNS[role].length * Math.max(size.x, size.z)) / size.z, x: 0, y: -0.02, z: 0.06 });
+    held.name = 'gunModel';
+  }
+  return figureColonist(role, retired, held);
+}
+
 const GUNS: Record<keyof typeof ROLES, { key: FileKey; length: number }> = {
   rifleman: { key: 'gunRifle', length: 0.55 },
   marksman: { key: 'gunLong', length: 0.75 },
@@ -1206,113 +1240,5 @@ const GUNS: Record<keyof typeof ROLES, { key: FileKey; length: number }> = {
   xenobiologist: { key: 'gunPistol', length: 0.3 },
 };
 
-function colonistMesh(role: keyof typeof ROLES, retired: boolean, assets: Assets | null): THREE.Group {
-  const g = new THREE.Group();
-  const fig = new THREE.Group();
-  fig.name = 'figure';
-  const roleColor = retired ? PAL.retired : PAL[role];
-  const suit = new THREE.MeshStandardMaterial({ color: 0xd9d4c8, roughness: 0.7 });
-  const band = new THREE.MeshStandardMaterial({ color: roleColor, roughness: 0.5, emissive: roleColor, emissiveIntensity: 0.15 });
-  const dark = new THREE.MeshStandardMaterial({ color: PAL.buildingDark, roughness: 0.6 });
-  const add = (geo: THREE.BufferGeometry, m: THREE.Material, x: number, y: number, z: number) => {
-    const mesh = new THREE.Mesh(geo, m);
-    mesh.position.set(x, y, z);
-    mesh.castShadow = true;
-    fig.add(mesh);
-  };
-  add(new THREE.BoxGeometry(0.16, 0.38, 0.16), dark, -0.1, 0.19, 0);
-  add(new THREE.BoxGeometry(0.16, 0.38, 0.16), dark, 0.1, 0.19, 0);
-  add(new THREE.BoxGeometry(0.42, 0.42, 0.26), suit, 0, 0.6, 0);
-  add(new THREE.BoxGeometry(0.44, 0.12, 0.28), band, 0, 0.66, 0);
-  add(new THREE.BoxGeometry(0.24, 0.24, 0.24), suit, 0, 0.95, 0);
-  add(new THREE.BoxGeometry(0.2, 0.07, 0.03), band, 0, 0.97, 0.13);
-  const gun = assets?.get(GUNS[role].key, 'colonyGun');
-  if (gun) {
-    // Held at the hip, pointing forward (+z).
-    const size = gun.box.getSize(new THREE.Vector3());
-    const gm = placed(gun, { w: GUNS[role].length * Math.max(size.x, size.z) / size.z, x: 0.27, y: 0.48, z: 0.12 });
-    gm.name = 'gun';
-    fig.add(gm);
-  } else {
-    // Rifle: a straight bar.
-    add(new THREE.BoxGeometry(0.06, 0.06, 0.5), dark, 0.25, 0.6, 0.15);
-  }
-  g.add(fig);
-  // Overwatch: a square bracket floating above the head.
-  const ow = new THREE.LineSegments(
-    new THREE.EdgesGeometry(new THREE.BoxGeometry(0.34, 0.02, 0.34)),
-    new THREE.LineBasicMaterial({ color: PAL.walk }),
-  );
-  ow.name = 'overwatch';
-  ow.position.y = 1.25;
-  ow.visible = false;
-  g.add(ow);
-  return g;
-}
 
-function creatureMesh(k: Creature): THREE.Group {
-  const g = new THREE.Group();
-  const body = new THREE.Group();
-  body.name = 'body';
-  const color = SPECIES[k.species].id === 'grazer' ? PAL.grazer : PAL.rootcrawler;
-  const skin = new THREE.MeshStandardMaterial({ color, roughness: 0.55 });
-  const glow = new THREE.MeshStandardMaterial({ color: PAL.senseGlow, emissive: PAL.senseGlow, emissiveIntensity: 0.9 });
-  if (k.species === 'grazer') {
-    const torso = new THREE.Mesh(new THREE.SphereGeometry(0.3, 16, 12), skin);
-    torso.scale.set(0.9, 0.75, 1.4);
-    torso.position.y = 0.38;
-    torso.castShadow = true;
-    body.add(torso);
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.16, 12, 10), skin);
-    head.position.set(0, 0.45, 0.42);
-    body.add(head);
-    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.06, 8, 6), glow);
-    eye.position.set(0, 0.5, 0.55);
-    body.add(eye);
-    for (let i = 0; i < 5; i++) {
-      const curve = new THREE.QuadraticBezierCurve3(
-        new THREE.Vector3(0, 0.5, -0.25 + i * 0.12),
-        new THREE.Vector3(0, 0.75, -0.3 + i * 0.12),
-        new THREE.Vector3(0, 0.72, -0.5 + i * 0.1),
-      );
-      const spine = new THREE.Mesh(new THREE.TubeGeometry(curve, 6, 0.025, 4), new THREE.MeshStandardMaterial({ color: PAL.thornTip }));
-      body.add(spine);
-    }
-    for (const [x, z] of [[-0.18, 0.2], [0.18, 0.2], [-0.18, -0.25], [0.18, -0.25]]) {
-      const leg = new THREE.Mesh(new THREE.CapsuleGeometry(0.05, 0.22, 4, 6), skin);
-      leg.position.set(x, 0.14, z);
-      body.add(leg);
-    }
-  } else {
-    for (let i = 0; i < 4; i++) {
-      const seg = new THREE.Mesh(new THREE.SphereGeometry(0.3 - i * 0.05, 14, 10), skin);
-      seg.position.set(0, 0.32 - i * 0.04, 0.3 - i * 0.28);
-      seg.castShadow = true;
-      body.add(seg);
-    }
-    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.22, 0.05, 8, 16, Math.PI * 1.4), new THREE.MeshStandardMaterial({ color: PAL.thorn }));
-    ring.position.set(0, 0.42, 0.42);
-    ring.rotation.y = Math.PI / 2;
-    body.add(ring);
-    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.07, 8, 6), glow);
-    eye.position.set(0, 0.42, 0.55);
-    body.add(eye);
-  }
-  g.add(body);
-  const mound = new THREE.Mesh(
-    new THREE.SphereGeometry(0.45, 16, 8, 0, Math.PI * 2, 0, Math.PI / 2),
-    new THREE.MeshStandardMaterial({ color: PAL.mound, roughness: 1, transparent: true, opacity: 0.85 }),
-  );
-  mound.scale.y = 0.35;
-  mound.name = 'mound';
-  mound.visible = false;
-  g.add(mound);
-  return g;
-}
 
-function setBurrowed(g: THREE.Group, burrowed: boolean) {
-  const body = g.getObjectByName('body');
-  const mound = g.getObjectByName('mound');
-  if (body) body.visible = !burrowed;
-  if (mound) mound.visible = burrowed;
-}
