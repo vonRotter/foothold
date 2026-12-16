@@ -7,6 +7,7 @@
 // cues set by the playback: `userData.attack` (1 → 0 after an attack) and `userData.hit`.
 
 import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import type { ROLES } from '../sim/data';
 import type { Creature } from '../sim/types';
 import { PAL } from './palette';
@@ -45,6 +46,11 @@ function joint(parent: THREE.Object3D, x: number, y: number, z: number, name?: s
   return j;
 }
 
+/** A plate with bevelled edges (catches the light on its rims); r defaults to a quarter of the thinnest side. */
+function box(w: number, h: number, d: number, r = Math.min(w, h, d) * 0.25) {
+  return new RoundedBoxGeometry(w, h, d, 2, r);
+}
+
 /** A capsule from the joint downward, length `len` (centre to centre). */
 function limb(parent: THREE.Object3D, r: number, len: number, m: THREE.Material) {
   return mesh(new THREE.CapsuleGeometry(r, len, 4, 8), m, parent, 0, -len / 2, 0);
@@ -66,25 +72,27 @@ export function colonistMesh(role: keyof typeof ROLES, retired: boolean, gun: TH
   const rig: Rig = {};
 
   const hips = (rig.hips = joint(fig, 0, 0.5, 0));
-  mesh(new THREE.BoxGeometry(0.3, 0.13, 0.19), under, hips, 0, 0, 0);
-  mesh(new THREE.BoxGeometry(0.32, 0.05, 0.2), accent, hips, 0, 0.05, 0); // belt
-  mesh(new THREE.BoxGeometry(0.08, 0.07, 0.06), armor, hips, 0.13, 0.01, 0.1); // pouch
+  mesh(box(0.3, 0.13, 0.19), under, hips, 0, 0, 0);
+  mesh(box(0.32, 0.05, 0.2), accent, hips, 0, 0.05, 0); // belt
+  mesh(box(0.08, 0.07, 0.06), armor, hips, 0.13, 0.01, 0.1); // pouch
   for (const side of [-1, 1]) {
     const hip = (rig[side < 0 ? 'legL' : 'legR'] = joint(hips, side * 0.085, -0.04, 0));
     limb(hip, 0.068, 0.17, suit);
-    mesh(new THREE.BoxGeometry(0.12, 0.13, 0.05), armor, hip, 0, -0.12, 0.06); // thigh plate
+    mesh(box(0.12, 0.13, 0.05), armor, hip, 0, -0.12, 0.06); // thigh plate
     const knee = (rig[side < 0 ? 'kneeL' : 'kneeR'] = joint(hip, 0, -0.23, 0));
-    mesh(new THREE.BoxGeometry(0.1, 0.08, 0.06), armor, knee, 0, 0, 0.05); // knee pad
+    mesh(box(0.1, 0.08, 0.06), armor, knee, 0, 0, 0.05); // knee pad
     limb(knee, 0.058, 0.15, suit);
-    mesh(new THREE.BoxGeometry(0.12, 0.08, 0.2), under, knee, 0, -0.22, 0.03); // boot
+    mesh(box(0.12, 0.09, 0.2, 0.035), under, knee, 0, -0.21, 0.03); // boot
+    mesh(box(0.13, 0.025, 0.215, 0.01), mat(0x16181c, { rough: 0.9 }), knee, 0, -0.255, 0.03); // sole
+    mesh(box(0.1, 0.035, 0.05), armor, knee, 0, -0.19, 0.13); // toe cap
   }
   const spine = (rig.spine = joint(hips, 0, 0.06, 0));
-  mesh(new THREE.BoxGeometry(0.26, 0.14, 0.17), suit, spine, 0, 0.07, 0); // waist
+  mesh(box(0.26, 0.14, 0.17), suit, spine, 0, 0.07, 0); // waist
   const chest = (rig.chest = joint(spine, 0, 0.15, 0));
-  mesh(new THREE.BoxGeometry(0.36, 0.24, 0.22), armor, chest, 0, 0.1, 0);
-  mesh(new THREE.BoxGeometry(0.2, 0.06, 0.02), accent, chest, 0, 0.14, 0.115); // chest stripe
-  mesh(new THREE.BoxGeometry(0.3, 0.3, 0.13), under, chest, 0, 0.1, -0.16); // backpack
-  mesh(new THREE.BoxGeometry(0.22, 0.06, 0.04), accent, chest, 0, 0.2, -0.23);
+  mesh(box(0.36, 0.24, 0.22), armor, chest, 0, 0.1, 0);
+  mesh(box(0.2, 0.06, 0.02), accent, chest, 0, 0.14, 0.115); // chest stripe
+  mesh(box(0.3, 0.3, 0.13), under, chest, 0, 0.1, -0.16); // backpack
+  mesh(box(0.22, 0.06, 0.04), accent, chest, 0, 0.2, -0.23);
   if (role === 'engineer') {
     for (const s of [-1, 1]) mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.28, 10), mat(0xc9a43a, { rough: 0.4, metal: 0.5 }), chest, s * 0.07, 0.1, -0.24);
   }
@@ -92,29 +100,31 @@ export function colonistMesh(role: keyof typeof ROLES, retired: boolean, gun: TH
     mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.3, 4), under, chest, 0.1, 0.38, -0.18);
     mesh(new THREE.SphereGeometry(0.025, 8, 6), mat(PAL.xenobiologist, { emissive: PAL.xenobiologist, ei: 0.8 }), chest, 0.1, 0.53, -0.18);
   }
-  if (role === 'marksman') mesh(new THREE.BoxGeometry(0.34, 0.05, 0.06), accent, chest, 0, 0.25, 0.02, 0, 0, -0.5); // sash
+  if (role === 'marksman') mesh(box(0.34, 0.05, 0.06), accent, chest, 0, 0.25, 0.02, 0, 0, -0.5); // sash
   // Head: helmet, visor band, role stripe.
   const neck = (rig.neck = joint(chest, 0, 0.25, 0.01));
   mesh(new THREE.CylinderGeometry(0.05, 0.06, 0.06, 8), under, neck, 0, 0.02, 0);
   const head = (rig.head = joint(neck, 0, 0.13, 0));
   mesh(new THREE.SphereGeometry(0.13, 16, 12), armor, head, 0, 0, 0).scale.set(1, 1.02, 1.08);
-  mesh(new THREE.BoxGeometry(0.2, 0.07, 0.07), visor, head, 0, 0.005, 0.105);
-  mesh(new THREE.BoxGeometry(0.035, 0.12, 0.22), accent, head, 0, 0.08, -0.01);
+  mesh(box(0.2, 0.07, 0.07), visor, head, 0, 0.005, 0.105);
+  mesh(box(0.035, 0.12, 0.22), accent, head, 0, 0.08, -0.01);
   for (const s of [-1, 1]) mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.04, 10), under, head, s * 0.13, -0.01, 0, 0, 0, Math.PI / 2);
   // Arms, posed to hold the weapon across the body.
   for (const side of [-1, 1]) {
     const sh = (rig[side < 0 ? 'armL' : 'armR'] = joint(chest, side * 0.215, 0.18, 0));
-    mesh(new THREE.BoxGeometry(0.13, 0.08, 0.15), accent, sh, side * 0.02, 0.04, 0, 0, 0, side * -0.25); // shoulder pad
+    mesh(box(0.13, 0.08, 0.15), accent, sh, side * 0.02, 0.04, 0, 0, 0, side * -0.25); // shoulder pad
     limb(sh, 0.05, 0.13, suit);
     const el = (rig[side < 0 ? 'elbowL' : 'elbowR'] = joint(sh, 0, -0.19, 0));
     limb(el, 0.045, 0.12, suit);
-    mesh(new THREE.BoxGeometry(0.075, 0.08, 0.08), under, el, 0, -0.19, 0); // glove
+    const glove = mesh(new THREE.SphereGeometry(0.048, 12, 10), under, el, 0, -0.19, 0); // glove
+    glove.scale.set(0.95, 1.1, 1.05);
+    mesh(box(0.06, 0.03, 0.05), armor, el, 0, -0.15, 0.02); // cuff plate
   }
   const hold = (rig.gun = joint(chest, 0.08, 0.02, 0.2));
   if (gun) hold.add(gun);
   else {
-    mesh(new THREE.BoxGeometry(0.06, 0.08, 0.5), under, hold, 0, 0, 0.08);
-    mesh(new THREE.BoxGeometry(0.04, 0.04, 0.16), accent, hold, 0, 0.05, 0.05);
+    mesh(box(0.06, 0.08, 0.5), under, hold, 0, 0, 0.08);
+    mesh(box(0.04, 0.04, 0.16), accent, hold, 0, 0.05, 0.05);
   }
   // Rest pose: arms forward around the weapon.
   rig.armR.rotation.set(-0.55, 0, 0.12);
@@ -128,7 +138,7 @@ export function colonistMesh(role: keyof typeof ROLES, retired: boolean, gun: TH
   g.userData.moving = 0;
 
   // Overwatch: a square bracket floating above the head.
-  const ow = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(0.34, 0.02, 0.34)), new THREE.LineBasicMaterial({ color: PAL.walk }));
+  const ow = new THREE.LineSegments(new THREE.EdgesGeometry(box(0.34, 0.02, 0.34)), new THREE.LineBasicMaterial({ color: PAL.walk }));
   ow.name = 'overwatch';
   ow.position.y = 1.4;
   ow.visible = false;
