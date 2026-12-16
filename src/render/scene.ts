@@ -245,6 +245,11 @@ export class Scene3D {
     }
     this.renderer.render(this.scene, this.camera);
     this.updateLabels(dt);
+    if (this.camera.position.distanceToSquared(this.lastCam) > 1e-6 || Math.abs(this.yaw - this.lastYaw) > 1e-5) {
+      this.lastCam.copy(this.camera.position);
+      this.lastYaw = this.yaw;
+      this.onCameraMove?.();
+    }
   }
 
   private tween(dur: number, step: (k: number) => void): Promise<void> {
@@ -279,15 +284,52 @@ export class Scene3D {
     const ndc = new THREE.Vector2(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1);
     this.raycaster.setFromCamera(ndc, this.camera);
     const pickables: THREE.Object3D[] = [this.tileMesh];
-    for (const g of this.units.values()) if (!g.userData.dead) pickables.push(g);
+    for (const g of this.units.values()) if (!g.userData.dead && g.visible) pickables.push(g);
     const hits = this.raycaster.intersectObjects(pickables, true);
+    // A figure standing in front of another can cover part of it. Of all the figures under the
+    // cursor, take the one whose body is nearest the cursor on screen, not simply the first one
+    // the ray meets: clicking a creature just behind a colonist then picks the creature.
+    let best: { tile: Vec; d: number } | null = null;
+    const seen = new Set<THREE.Object3D>();
+    const v = new THREE.Vector3();
     for (const h of hits) {
       let o: THREE.Object3D | null = h.object;
       while (o && !o.userData.tile) o = o.parent;
-      if (o?.userData.tile) return { ...(o.userData.tile as Vec) };
+      if (!o?.userData.tile || seen.has(o)) continue;
+      seen.add(o);
+      o.getWorldPosition(v);
+      v.y += o.userData.kind === 'creature' ? 0.45 : 0.6;
+      v.project(this.camera);
+      const sx = rect.left + ((v.x + 1) / 2) * rect.width;
+      const sy = rect.top + ((1 - v.y) / 2) * rect.height;
+      const d = Math.hypot(sx - clientX, sy - clientY);
+      if (!best || d < best.d) best = { tile: { ...(o.userData.tile as Vec) }, d };
+    }
+    if (best) return best.tile;
+    for (const h of hits) {
       if (h.object === this.tileMesh && h.instanceId !== undefined) return { x: h.instanceId % this.mapW, y: Math.floor(h.instanceId / this.mapW) };
     }
     return null;
+  }
+
+  /** Called after any frame in which the camera moved (pan, rotate, zoom, or a glide). */
+  onCameraMove: (() => void) | null = null;
+  private lastCam = new THREE.Vector3();
+  private lastYaw = 0;
+
+  /** Pan the camera by a stick or keys: right and forward in tiles. */
+  nudge(right: number, forward: number) {
+    this.panBy(right, forward);
+  }
+
+  /** Rotate the camera a quarter turn (+1 or -1), like Q and E. */
+  rotate(dir: number) {
+    this.yawGoal += (Math.PI / 2) * dir;
+  }
+
+  /** Rotation of the camera around the map, for turning stick input into map directions. */
+  get viewYaw() {
+    return this.yaw;
   }
 
   // ---------------------------------------------------------------- terrain
@@ -714,13 +756,29 @@ export class Scene3D {
     const w = this.renderer.domElement.clientWidth;
     const h = this.renderer.domElement.clientHeight;
     const v = new THREE.Vector3();
+    // Health pips and status tags: figures that stand close together on screen would print their
+    // labels on top of each other, so a label that would overlap one already placed (nearer the
+    // camera, lower on screen) moves up above it.
+    const placed: { x0: number; x1: number; y0: number; y1: number }[] = [];
+    const shown: { l: Label; x: number; y: number; lw: number; lh: number }[] = [];
     for (const l of this.labels.values()) {
       l.obj.getWorldPosition(v);
       v.y += l.dy;
       v.project(this.camera);
       const visible = v.z < 1 && Math.abs(v.x) < 1.1 && Math.abs(v.y) < 1.1 && l.obj.visible;
       l.el.style.display = visible ? '' : 'none';
-      l.el.style.transform = `translate(${((v.x + 1) / 2) * w}px, ${((1 - v.y) / 2) * h}px) translate(-50%, -100%)`;
+      if (visible) shown.push({ l, x: ((v.x + 1) / 2) * w, y: ((1 - v.y) / 2) * h, lw: l.el.offsetWidth, lh: l.el.offsetHeight });
+    }
+    shown.sort((a, b) => b.y - a.y);
+    for (const s of shown) {
+      let y = s.y;
+      for (let tries = 0; tries < 6; tries++) {
+        const hit = placed.find((r) => s.x - s.lw / 2 < r.x1 && s.x + s.lw / 2 > r.x0 && y - s.lh < r.y1 && y > r.y0);
+        if (!hit) break;
+        y = hit.y0 - 1;
+      }
+      placed.push({ x0: s.x - s.lw / 2, x1: s.x + s.lw / 2, y0: y - s.lh, y1: y });
+      s.l.el.style.transform = `translate(${s.x}px, ${y}px) translate(-50%, -100%)`;
     }
     for (const f of [...this.floaters]) {
       f.t += dt * this.speed;
@@ -741,7 +799,10 @@ export class Scene3D {
     el.className = `floater ${cls}`;
     el.textContent = text;
     this.labelLayer.appendChild(el);
-    this.floaters.push({ el, pos: pos.clone(), t: 0 });
+    // Several numbers on the same spot in quick succession (overwatch, then a shot) stack upward
+    // instead of printing over each other.
+    const near = this.floaters.filter((f) => f.t < 0.9 && Math.hypot(f.pos.x - pos.x, f.pos.z - pos.z) < 0.9).length;
+    this.floaters.push({ el, pos: pos.clone().add(new THREE.Vector3(0, 0.45 + near * 0.42, 0)), t: 0 });
   }
 
   // ---------------------------------------------------------------- overlay

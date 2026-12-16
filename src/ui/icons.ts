@@ -22,6 +22,11 @@ const P: Record<string, string> = {
   log: 'M5 4h14v16H5zM8 8h8M8 12h8M8 16h5',
   next: 'M4 5h10v14H4zM14 12h7M18 9l3 3-3 3',
   settings: 'M4 6h10M18 6h2M14 4v4M4 12h3M11 12h9M7 10v4M4 18h12M20 18h0M16 16v4',
+  island: 'M3 17c3-2 6-2 9 0s6 2 9 0M8 15c0-4 2-7 5-8M13 7c-2-1-5 0-6 2M13 7c1-2 4-3 6-1M13 7c2 0 4 2 4 4',
+  // The world's creatures are drawn in curves, like everything that grows there.
+  grazer: 'M4 15c0-4 4-7 9-7s7 3 7 6-3 4-7 4H8c-2 0-4-1-4-3zM8 8l-1-3M11 7l0-3M14 7l1-3M17 9l2-2M18 13h.5M7 18l-1 3M16 18l1 3',
+  rootcrawler: 'M5 12c0-3 3-5 7-5s7 2 7 5-3 5-7 5-7-2-7-5zM5 11c-2-1-3-3-2-5M19 11c2-1 3-3 2-5M7 16l-3 4M17 16l3 4M12 17v4M10 11h.5M14 11h.5',
+  burrowed: 'M3 18c3-1 6-1 9 0s6 1 9 0M9 15c1-2 2-3 3-3s2 1 3 3M12 6v3M12 10.5v.5',
 };
 
 export function icon(name: keyof typeof P | string, size = 24): string {

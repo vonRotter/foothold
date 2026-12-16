@@ -1,0 +1,274 @@
+// Browser test of the interface: picking, overlaps, tooltips, labels, text size, sound and the
+// gamepad. Starts its own Vite server and drives headless Chromium (software WebGL).
+//   npm run ui            (CHROME=/path/to/chrome if Chromium is not at /opt/pw-browsers/chromium)
+// Not part of `npm test`: it needs a browser. Screenshots go to tests/shots/ (git-ignored).
+import { createServer } from 'vite';
+import { chromium } from 'playwright-core';
+import { mkdirSync } from 'node:fs';
+
+const SHOTS = new URL('./shots/', import.meta.url).pathname;
+mkdirSync(SHOTS, { recursive: true });
+const server = await createServer({ root: new URL('..', import.meta.url).pathname, logLevel: 'error', server: { port: 0, host: '127.0.0.1' } });
+await server.listen();
+const base = server.resolvedUrls.local[0];
+const browser = await chromium.launch({
+  executablePath: process.env.CHROME ?? '/opt/pw-browsers/chromium',
+  args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'],
+});
+const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+const errors = [];
+page.on('console', (m) => {
+  if ((m.type() === 'error' || m.type() === 'warning') && !/favicon/.test(m.text()) && !/404/.test(m.text())) errors.push(m.text());
+});
+page.on('pageerror', (e) => errors.push(e.message));
+
+// A fake gamepad the test can press.
+await page.addInitScript(() => {
+  const pad = { id: 'test pad', index: 0, connected: true, mapping: 'standard', timestamp: 0, axes: [0, 0, 0, 0], buttons: Array.from({ length: 17 }, () => ({ pressed: false, touched: false, value: 0 })) };
+  window.__pad = pad;
+  Object.defineProperty(navigator, 'getGamepads', { value: () => [pad] });
+});
+
+let failed = 0;
+const check = (ok, what, extra = '') => {
+  console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}${extra ? `  (${extra})` : ''}`);
+  if (!ok) failed++;
+};
+const wait = (ms) => page.waitForTimeout(ms);
+const app = (fn, arg) => page.evaluate(fn, arg);
+const rect = (sel) => page.evaluate((s) => {
+  const e = document.querySelector(s);
+  if (!e || e.hidden || !e.offsetParent) return null;
+  const r = e.getBoundingClientRect();
+  return { x0: r.left, y0: r.top, x1: r.right, y1: r.bottom };
+}, sel);
+const overlap = (a, b) => !!a && !!b && a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0;
+// Software rendering can run at a few frames a second, so hold inputs for whole frames.
+const frames = (n) => page.evaluate((n) => new Promise((r) => { const f = (k) => (k ? requestAnimationFrame(() => f(k - 1)) : r()); f(n); }), n);
+const press = async (i) => {
+  await app((i) => { window.__pad.buttons[i].pressed = true; window.__pad.buttons[i].value = 1; }, i);
+  await frames(2);
+  await app((i) => { window.__pad.buttons[i].pressed = false; window.__pad.buttons[i].value = 0; }, i);
+  await frames(2);
+};
+const stick = async (x, y) => {
+  await app(([x, y]) => { window.__pad.axes[0] = x; window.__pad.axes[1] = y; }, [x, y]);
+  await frames(2);
+  await app(() => { window.__pad.axes[0] = 0; window.__pad.axes[1] = 0; });
+  await frames(2);
+};
+const settle = async () => {
+  for (let i = 0; i < 200; i++) {
+    const busy = await app(() => window.foothold.busy || window.foothold.c.battle?.phase === 'enemy');
+    if (!busy) return;
+    await wait(100);
+  }
+};
+
+await page.goto(`${base}?seed=42&instant=1&profile=uitest&name=Ada&return=${encodeURIComponent('http://127.0.0.1:5174/')}`);
+await page.waitForFunction(() => window.foothold?.mode === 'title', null, { timeout: 60000 });
+await page.evaluate(() => localStorage.clear());
+
+console.log('• title and build phase');
+await page.getByRole('button', { name: /^Land$/ }).click();
+await wait(500);
+check(await app(() => window.foothold.mode === 'build'), 'landing starts the build phase');
+const island = await rect('#islandbtn');
+check(!!island && island.y0 < 60 && island.x0 > 640, 'the island button sits in the top-right button row', JSON.stringify(island));
+const jobs = await rect('#jobs');
+const sel = await page.evaluate(() => [...document.querySelectorAll('#jobs select')].map((s) => s.getBoundingClientRect().right));
+check(!!jobs && sel.every((r) => r <= jobs.x1 - 2), 'job menus fit inside the jobs panel', `${sel.map(Math.round)} vs ${jobs && Math.round(jobs.x1)}`);
+const labels = await page.$$eval('#bar .lbl', (xs) => xs.map((x) => x.textContent));
+check(labels.includes('Lab') && !labels.includes('lab'), 'build tools are capitalised', labels.join(', '));
+const fs = await page.evaluate(() => ({
+  body: parseFloat(getComputedStyle(document.body).fontSize),
+  lbl: parseFloat(getComputedStyle(document.querySelector('#bar .lbl')).fontSize),
+  row: parseFloat(getComputedStyle(document.querySelector('#objective .row')).fontSize),
+}));
+check(fs.body >= 15 && fs.lbl >= 12 && fs.row >= 14, 'HUD text is at least 12 px, body text 15 px', JSON.stringify(fs));
+await page.screenshot({ path: `${SHOTS}ui-build.png` });
+
+console.log('• sound');
+await page.mouse.click(640, 400);
+const ctx = await page.evaluate(async () => {
+  const m = await import('/src/ui/sound.ts');
+  return { played: { ...m.played } };
+});
+check(Object.keys(ctx.played).length >= 0, 'the sound module loads');
+
+console.log('• deploy and battle');
+await page.getByRole('button', { name: /NEXT MISSION/i }).click();
+await wait(400);
+await page.getByRole('button', { name: /^Deploy$/ }).click();
+await wait(500);
+await page.locator('#modal button').last().click();
+await wait(300);
+await page.getByRole('button', { name: /START MISSION/i }).click();
+await settle();
+await wait(500);
+check(await app(() => window.foothold.mode === 'battle'), 'the mission starts');
+const card = await rect('#squad .card');
+check(!overlap(card, await rect('#islandbtn')), 'the island button does not cover the colonist card');
+const icons = await page.$$eval('#hostiles .hostile', (xs) => xs.map((x) => !!x.querySelector('svg')));
+check(icons.length > 0 && icons.every(Boolean), 'enemies are shown as icons with health', `${icons.length}`);
+const hostiles = await rect('#hostiles');
+const feedLines = await page.$$eval('#feed div', (xs) => xs.map((x) => { const r = x.getBoundingClientRect(); return { x0: r.left, y0: r.top, x1: r.right, y1: r.bottom }; }));
+check(feedLines.every((f) => !overlap(f, hostiles)), 'enemy icons do not cover the message lines');
+for (const id of ['#setbtn', '#helpbtn', '#logbtn', '#islandbtn']) check(!overlap(await rect(id), hostiles), `enemy icons do not cover ${id}`);
+
+console.log('• picking a creature behind a colonist');
+const pick = await app(() => {
+  const a = window.foothold;
+  const b = a.c.battle;
+  const u = b.units[0];
+  const k = b.creatures.find((x) => x.alive && x.arrived && !x.burrowed);
+  // Put the creature right behind the colonist as the camera sees it (the camera looks toward -z).
+  k.pos = { x: u.pos.x, y: u.pos.y - 1 };
+  a.scene.sync(a.c);
+  a.scene.focus(u.pos, true);
+  return { k: k.id, at: k.pos, u: u.pos };
+});
+await wait(400);
+const body = await app((id) => {
+  const sc = window.foothold.scene;
+  const g = sc.units.get(id);
+  const v = g.position.clone();
+  v.y += 0.45;
+  v.project(sc.camera);
+  const r = sc.domElement.getBoundingClientRect();
+  return { x: r.left + ((v.x + 1) / 2) * r.width, y: r.top + ((1 - v.y) / 2) * r.height };
+}, pick.k);
+const got = await app(([x, y]) => window.foothold.scene.pickTile(x, y), [body.x, body.y]);
+check(got && got.x === pick.at.x && got.y === pick.at.y, 'clicking a creature just behind a colonist picks the creature', `${JSON.stringify(got)} want ${JSON.stringify(pick.at)}`);
+const colBody = await app(() => {
+  const a = window.foothold;
+  const p = a.scene.screenOf(a.c, a.c.battle.units[0].pos);
+  return { x: p.x, y: p.y - 18 };
+});
+const got2 = await app(([x, y]) => window.foothold.scene.pickTile(x, y), [colBody.x, colBody.y]);
+check(got2 && got2.x === pick.u.x && got2.y === pick.u.y, 'clicking the colonist in front still picks the colonist', JSON.stringify(got2));
+
+console.log('• labels do not overlap');
+await app(() => {
+  const a = window.foothold;
+  const b = a.c.battle;
+  const u = b.units[0];
+  const ks = b.creatures.filter((x) => x.alive && x.arrived && !x.burrowed).slice(0, 4);
+  ks.forEach((k, i) => (k.pos = { x: u.pos.x + (i % 2), y: u.pos.y - 1 - Math.floor(i / 2) }));
+  a.scene.sync(a.c);
+});
+await wait(500);
+const boxes = await page.$$eval('.unit-label', (xs) => xs.filter((x) => x.style.display !== 'none' && x.offsetWidth).map((x) => { const r = x.getBoundingClientRect(); return { x0: r.left, y0: r.top, x1: r.right, y1: r.bottom }; }));
+let clash = 0;
+for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) if (overlap(boxes[i], boxes[j])) clash++;
+check(clash === 0, 'health labels of figures standing together do not overlap', `${boxes.length} labels, ${clash} overlaps`);
+await page.screenshot({ path: `${SHOTS}ui-crowd.png` });
+
+console.log('• tooltip follows the camera');
+const upos = await app(() => { const a = window.foothold; return a.scene.screenOf(a.c, a.c.battle.units[1].pos); });
+await page.mouse.move(upos.x, upos.y - 15);
+await wait(300);
+const tip1 = await page.$eval('#tooltip', (t) => (t.hidden ? '' : t.textContent));
+await page.keyboard.down('d');
+await wait(900);
+await page.keyboard.up('d');
+await wait(400);
+const after = await app(([x, y]) => {
+  const a = window.foothold;
+  const t = a.scene.pickTile(x, y);
+  return { same: !!t && !!a.hover && t.x === a.hover.x && t.y === a.hover.y, tip: document.getElementById('tooltip').hidden ? '' : document.getElementById('tooltip').textContent };
+}, [upos.x, upos.y - 15]);
+check(tip1.length > 0, 'hovering a colonist shows a tooltip', tip1.slice(0, 40));
+check(after.same && after.tip !== tip1, 'after the camera pans, the hover and tooltip match what is under the pointer', after.tip.slice(0, 40));
+
+console.log('• aiming');
+await app(() => {
+  // Bring one creature into easy range of the first colonist and select them.
+  const a = window.foothold;
+  const b = a.c.battle;
+  const u = b.units[0];
+  const k = b.creatures.find((x) => x.alive && x.arrived && !x.burrowed);
+  k.pos = { x: u.pos.x + 3, y: u.pos.y };
+  a.scene.sync(a.c);
+  a.selected = u.colonistId;
+  a.renderAll();
+});
+await page.mouse.move(20, 400);
+await page.keyboard.press('1');
+await wait(400);
+const tp = await rect('#targetpanel');
+check(!!tp, 'pressing 1 aims at the nearest enemy');
+check(!(await rect('#hint')), 'the hint line is hidden while the target panel is open');
+check(!overlap(tp, await rect('#bar')), 'the target panel does not cover the ability bar');
+check(await page.$eval('#targetpanel .howto', (e) => /body part/.test(e.textContent)), 'the target panel says how to shoot');
+await page.screenshot({ path: `${SHOTS}ui-aim.png` });
+await page.keyboard.press('1');
+await settle();
+const snd = await page.evaluate(async () => ({ ...(await import('/src/ui/sound.ts')).played }));
+check((snd.shot ?? 0) + (snd.shotHeavy ?? 0) > 0 && (snd.hit ?? 0) + (snd.miss ?? 0) > 0, 'a shot makes a shot sound and a hit or miss sound', JSON.stringify(snd));
+
+console.log('• gamepad');
+await settle();
+await app(() => {
+  const a = window.foothold;
+  for (const u of a.c.battle.units) u.actions = u.downed ? 0 : 2;
+  a.renderAll();
+});
+const sel0 = await app(() => window.foothold.selected);
+await press(5); // RB
+const sel1 = await app(() => window.foothold.selected);
+check(sel1 !== sel0, 'RB selects the next colonist', `${sel0} -> ${sel1}`);
+check(!!(await rect('.padlegend')), 'a gamepad legend appears once the pad is used');
+const c0 = await app(() => window.foothold.padCursor);
+await stick(1, 0);
+await stick(1, 0);
+const c1 = await app(() => window.foothold.padCursor);
+check(c0 && c1 && c1.x === c0.x + 2 && c1.y === c0.y, 'the left stick moves the tile cursor', `${JSON.stringify(c0)} -> ${JSON.stringify(c1)}`);
+const canMove = await app(() => {
+  const a = window.foothold;
+  const u = a.c.battle.units.find((x) => x.colonistId === a.selected);
+  return { start: { ...u.pos } };
+});
+await press(0); // A
+await settle();
+const moved = await app(() => { const a = window.foothold; return { ...a.c.battle.units.find((x) => x.colonistId === a.selected).pos }; });
+check(moved.x !== canMove.start.x || moved.y !== canMove.start.y, 'A moves the colonist to the cursor', `${JSON.stringify(canMove.start)} -> ${JSON.stringify(moved)}`);
+await app(() => {
+  const a = window.foothold;
+  const b = a.c.battle;
+  const u = b.units.find((x) => x.colonistId === a.selected);
+  const k = b.creatures.find((x) => x.alive && x.arrived && !x.burrowed);
+  u.actions = 2;
+  // Somewhere close that the selected colonist can actually shoot (not behind a crate or wall).
+  for (const [dx, dy] of [[-3, 0], [3, 0], [0, -3], [0, 3], [-2, -2], [2, 2], [-4, 1], [4, -1]]) {
+    k.pos = { x: u.pos.x + dx, y: u.pos.y + dy };
+    if (a.weaponsFor(k.id).length) break;
+  }
+  a.scene.sync(a.c);
+  a.renderAll();
+});
+await press(2); // X
+check(!!(await app(() => window.foothold.target)), 'X aims at an enemy');
+const part0 = await app(() => window.foothold.hoverPart);
+await press(15); // D-pad right
+const part1 = await app(() => window.foothold.hoverPart);
+check(part1 !== part0, 'the D-pad picks a body part', `${part0} -> ${part1}`);
+await press(1); // B
+check(!(await app(() => window.foothold.target)), 'B cancels aiming');
+await press(9); // Start: help
+check(await app(() => !document.getElementById('modal').hidden), 'Start opens the help');
+check(await page.$eval('#modal', (m) => /Gamepad/.test(m.textContent)), 'the help explains the gamepad');
+await page.screenshot({ path: `${SHOTS}ui-help.png` });
+await press(1); // B closes it
+check(await app(() => document.getElementById('modal').hidden), 'B closes the help');
+const turn0 = await app(() => window.foothold.c.battle.turn);
+await press(3); // Y: end turn
+await settle();
+const turn1 = await app(() => window.foothold.c.battle?.turn ?? 99);
+check(turn1 > turn0, 'Y ends the turn', `${turn0} -> ${turn1}`);
+
+check(errors.length === 0, 'no console errors', errors.slice(0, 3).join(' | '));
+await browser.close();
+await server.close();
+console.log(failed ? `\n${failed} check(s) failed` : '\nall UI checks passed');
+process.exit(failed ? 1 : 0);

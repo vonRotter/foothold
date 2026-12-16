@@ -30,7 +30,7 @@ npm install
 npm run dev        # http://localhost:5173
 ```
 
-The game **saves itself** in your browser at every settled point (each build change, deployment, and the start of each of your turns). The title screen offers **Continue** after a reload. The **settings** menu (the sliders button, top right) sets animation speed, graphics quality and whether to use the Kenney models; graphics and models apply after a reload, which is safe because the campaign is saved first.
+The game **saves itself** in your browser at every settled point (each build change, deployment, and the start of each of your turns). The title screen offers **Continue** after a reload. The **settings** menu (the sliders button, top right) sets animation speed, graphics quality, whether to use the Kenney models, and the sound volume; graphics and models apply after a reload, which is safe because the campaign is saved first.
 
 URL options (they override the settings menu):
 
@@ -40,6 +40,7 @@ URL options (they override the settings menu):
 | `?quality=low` | No shadows or antialiasing, for slow GPUs. |
 | `?instant=1` | Skip all animation. |
 | `?models=0` | Draw everything from primitives, without the Kenney models. |
+| `?sound=0` | No sound. |
 
 Other commands:
 
@@ -48,6 +49,7 @@ npm test           # unit tests for the rules
 npm run typecheck
 npm run build      # static build in dist/, runs from any folder
 npm run probe      # balance probe: 50 seeded campaigns with two scripted bots
+npm run ui         # browser test of the interface (headless Chromium; CHROME=path if needed)
 ```
 
 ## Controls
@@ -67,7 +69,11 @@ npm run probe      # balance probe: 50 seeded campaigns with two scripted bots
 | F | Enemy turn speed |
 | Esc | Cancel |
 
-Each colonist has two actions per turn. Blue tiles cost one action and yellow tiles cost two. Shooting, throwing and overwatch end that colonist's turn, so move first, then shoot. Hovering a destination shows its cover: blue plates are full cover and yellow plates are half. Hovering an enemy shows the selected colonist's chance to hit it, or why they can't. Hovering a tile you could move to shows, above each enemy you could then shoot, your body-shot chance from there; a yellow number means that enemy would be flanked (no cover against you). A line above the ability bar always says what the selected colonist can do now, and any refused action says why.
+**Gamepad** (standard layout): left stick moves a tile cursor, **A** clicks there (move, select, place), **B** cancels, **X** aims at the next enemy you can shoot, **◀ ▶** pick an ability or body part and **▲** uses it, **LB/RB** switch colonist (or build tool), **LT/RT** rotate and the right stick pans the camera, **Y** ends the turn (or starts the next mission), **Back** opens the log and **Start** the help. A legend above the corner button appears once a pad is used.
+
+**Sound:** short synthesized effects for shots, hits, misses, deaths, arriving waves, turns and building, set in the settings menu.
+
+Each colonist has two actions per turn. Blue tiles cost one action and yellow tiles cost two. Shooting, throwing and overwatch end that colonist's turn, so move first, then shoot. Hovering a destination shows its cover: blue plates are full cover and yellow plates are half. Hovering an enemy (on the map or its icon at the top right) shows the selected colonist's chance to hit it, or why they can't. When a creature stands just behind a colonist, clicking it picks the figure whose body is nearest the pointer. Hovering a tile you could move to shows, above each enemy you could then shoot, your body-shot chance from there; a yellow number means that enemy would be flanked (no cover against you). A line above the ability bar always says what the selected colonist can do now, and any refused action says why.
 
 Red columns mark where waves will come in, with an arrow at the screen edge when the entry is out of view. The first wave is shown at deployment; each later wave one turn before it arrives.
 

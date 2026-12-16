@@ -9,10 +9,12 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "probe": "vitest run -c vitest.probe.config.ts"
+    "probe": "vitest run -c vitest.probe.config.ts",
+    "ui": "node tests/ui.mjs"
   },
   "devDependencies": {
     "@types/three": "0.186.0",
+    "playwright-core": "1.66.0",
     "typescript": "6.0.3",
     "vite": "8.3.4",
     "vitest": "5.0.5"

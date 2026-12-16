@@ -5,10 +5,12 @@ export interface Settings {
   /** Enemy-turn playback: normal, fast (2.5×), or instant (no animation). */
   speed: 'normal' | 'fast' | 'instant';
   models: boolean;
+  /** Sound effects volume, 0 (off) to 1. */
+  volume: number;
 }
 
 const KEY = 'foothold.settings';
-export const DEFAULTS: Settings = { quality: 'high', speed: 'normal', models: true };
+export const DEFAULTS: Settings = { quality: 'high', speed: 'normal', models: true, volume: 0.7 };
 
 export function loadSettings(): Settings {
   try {
@@ -17,6 +19,7 @@ export function loadSettings(): Settings {
       quality: raw.quality === 'low' ? 'low' : 'high',
       speed: raw.speed === 'fast' || raw.speed === 'instant' ? raw.speed : 'normal',
       models: raw.models !== false,
+      volume: typeof raw.volume === 'number' && raw.volume >= 0 && raw.volume <= 1 ? raw.volume : DEFAULTS.volume,
     };
   } catch {
     return { ...DEFAULTS };
@@ -31,11 +34,12 @@ export function saveSettings(s: Settings): void {
   }
 }
 
-/** Settings with any URL overrides applied: ?quality=low, ?instant=1, ?models=0. */
+/** Settings with any URL overrides applied: ?quality=low, ?instant=1, ?models=0, ?sound=0. */
 export function effectiveSettings(params: URLSearchParams): Settings {
   const s = loadSettings();
   if (params.get('quality') === 'low' || params.get('quality') === 'high') s.quality = params.get('quality') as Settings['quality'];
   if (params.get('instant') === '1') s.speed = 'instant';
   if (params.get('models') === '0') s.models = false;
+  if (params.get('sound') === '0') s.volume = 0;
   return s;
 }

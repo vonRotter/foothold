@@ -45,18 +45,20 @@ export function profileKey(key: string): string {
   return couch ? `p.${couch.profile}.${key}` : key;
 }
 
-/** A small button back to the island, when opened from it. */
-export function mountBackButton(): void {
+/**
+ * A button back to the island, when opened from it. It sits in the top-right row of HUD buttons
+ * (next to settings, help and the log), where it covers nothing; the corners below hold the squad
+ * and the end-turn button.
+ */
+export function mountBackButton(iconSvg = ''): void {
   if (!couch?.back) return;
   const a = document.createElement('a');
+  a.id = 'islandbtn';
+  a.className = 'hud';
   a.href = couch.back;
-  a.textContent = couch.lang === 'no' ? `◀ Til øya${couch.name ? ` (${couch.name})` : ''}` : `◀ Back to the island${couch.name ? ` (${couch.name})` : ''}`;
-  a.setAttribute('style', [
-    'position:fixed', 'left:10px', 'bottom:10px', 'z-index:2147483000', 'padding:6px 12px', 'border-radius:999px',
-    'background:rgba(255,255,255,0.88)', 'color:#2b2340', 'font:600 14px/1.2 Fredoka, system-ui, sans-serif',
-    'text-decoration:none', 'box-shadow:0 2px 6px rgba(0,0,0,0.25)', 'opacity:0.75',
-  ].join(';'));
-  a.addEventListener('mouseenter', () => { a.style.opacity = '1'; });
-  a.addEventListener('mouseleave', () => { a.style.opacity = '0.75'; });
-  document.body.appendChild(a);
+  const label = couch.lang === 'no' ? 'Til øya' : 'Island';
+  a.innerHTML = `${iconSvg}<span>${label}${couch.name ? ` <small>(${couch.name.replace(/[&<>"]/g, '')})</small>` : ''}</span>`;
+  a.title = couch.lang === 'no' ? 'Tilbake til øya' : 'Back to the island';
+  document.getElementById('app')?.appendChild(a);
+  document.body.classList.add('has-island');
 }

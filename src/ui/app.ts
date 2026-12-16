@@ -59,12 +59,18 @@ import { icon } from './icons';
 import { drawPortrait } from './portrait';
 import { saveSettings, type Settings } from './settings';
 import { profileKey } from '../couch';
+import { setVolume, sfx, unlockAudio } from './sound';
+import { Pad, type PadButton } from './pad';
 
 type Mode = 'title' | 'build' | 'deploy' | 'battle' | 'aftermath' | 'ending';
 type Aim = { kind: 'move' } | { kind: 'aim'; weapon: WeaponId } | { kind: 'throw'; weapon: WeaponId };
 type Tool = 'lowwall' | 'wall' | 'clear' | 'repair' | `drop:${BuildingKind}`;
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+
+function capitalize(s: string): string {
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
 
 function esc(s: string): string {
   return s.replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[ch]!);
@@ -111,10 +117,33 @@ export class App {
 
   settings: Settings;
 
+  // Pointer and gamepad.
+  /** Last pointer position over the map, so hover and tooltip can follow a moving camera. */
+  private pointer: { x: number; y: number } | null = null;
+  pad: Pad;
+  /** The gamepad's tile cursor; while it is in use it stands in for the mouse. */
+  padCursor: Vec | null = null;
+  /** Ability (battle) highlighted on the bar for the gamepad's D-pad. */
+  padAbility = 0;
+
   constructor(settings: Settings) {
     this.settings = settings;
     this.scene = new Scene3D($('viewport'), { lowQuality: settings.quality === 'low' });
     this.applySpeed();
+    setVolume(settings.volume);
+    // Browsers only allow sound after the player has pressed something.
+    for (const ev of ['pointerdown', 'keydown'] as const) window.addEventListener(ev, () => unlockAudio(), { capture: true });
+    // Any HUD button makes a small click.
+    document.addEventListener('click', (e) => {
+      const b = (e.target as HTMLElement)?.closest?.('button');
+      if (b && !b.disabled) sfx('click');
+    }, { capture: true });
+    this.scene.onCameraMove = () => this.followCamera();
+    this.pad = new Pad({
+      cursor: (dx, dy) => this.padMove(dx, dy),
+      pan: (r, f) => this.scene.nudge(r * 14, f * 14),
+      button: (b) => this.padButton(b),
+    });
     const canvas = this.scene.domElement;
     canvas.addEventListener('pointermove', (e) => this.onPointerMove(e));
     canvas.addEventListener('pointerdown', (e) => this.onPointerDown(e));
@@ -135,6 +164,8 @@ export class App {
       if (moved < 6) this.onRightClick(e);
     });
     canvas.addEventListener('pointerleave', () => {
+      this.pointer = null;
+      if (this.padCursor) return;
       this.hover = null;
       $('tooltip').hidden = true;
       this.updateOverlay();
@@ -167,6 +198,8 @@ export class App {
         <select id="set-quality">${opt('high', 'High: shadows and smoothing', s.quality)}${opt('low', 'Low: for slow computers', s.quality)}</select>
         <label for="set-models">Models</label>
         <select id="set-models">${opt('on', 'Kenney models', s.models ? 'on' : 'off')}${opt('off', 'Simple shapes only', s.models ? 'on' : 'off')}</select>
+        <label for="set-volume">Sound</label>
+        <select id="set-volume">${[['0', 'Off'], ['0.35', 'Quiet'], ['0.7', 'Normal'], ['1', 'Loud']].map(([v, l]) => `<option value="${v}" ${Math.abs(Number(v) - s.volume) < 0.01 ? 'selected' : ''}>${l}</option>`).join('')}</select>
         <div class="note">Graphics and models apply after a reload. The campaign is saved first, so nothing is lost.</div>
       </div>
       <div class="actions"><button class="btn" data-act="title">Back to title</button><button class="btn" data-act="cancel">Cancel</button><button class="btn primary" data-act="apply">Apply</button></div>
@@ -182,11 +215,13 @@ export class App {
           speed: ($('set-speed') as HTMLSelectElement).value as Settings['speed'],
           quality: ($('set-quality') as HTMLSelectElement).value as Settings['quality'],
           models: ($('set-models') as HTMLSelectElement).value === 'on',
+          volume: Number(($('set-volume') as HTMLSelectElement).value),
         };
         const reload = next.quality !== s.quality || next.models !== s.models;
         this.settings = next;
         saveSettings(next);
         this.applySpeed();
+        setVolume(next.volume);
         this.closeModal();
         this.renderCorner();
         if (reload) {
@@ -357,6 +392,7 @@ export class App {
     this.target = null;
     this.renderAll();
     await this.scene.play(this.c, events, (e) => {
+      this.eventSound(e);
       if (e.t === 'log') this.feed(e.text, e.tone ?? 'neutral');
       if (e.t === 'phase') this.logRule(e.phase === 'enemy' ? `Turn ${e.turn} · the world moves` : `Turn ${e.turn}`);
       if (e.t === 'phase' || e.t === 'arrive') {
@@ -467,7 +503,10 @@ export class App {
     if (!$('modal').hidden) return;
     if (this.mode === 'build') {
       if (k === 'z') {
-        if (undoLast(this.c)) this.afterBuildChange();
+        if (undoLast(this.c)) {
+          sfx('remove');
+          this.afterBuildChange();
+        }
         return;
       }
       const tools = this.buildTools();
@@ -500,6 +539,9 @@ export class App {
   }
 
   private onPointerMove(e: PointerEvent) {
+    this.pointer = { x: e.clientX, y: e.clientY };
+    // The mouse takes over from the gamepad's cursor as soon as it moves.
+    this.padCursor = null;
     const t = this.scene.pickTile(e.clientX, e.clientY);
     const changed = !this.hover || !t || !samePos(this.hover, t);
     this.hover = t;
@@ -534,6 +576,7 @@ export class App {
     }
     // While dragging, silently skip tiles that cannot take the tool; on a single click, say why.
     if (why && first) this.toast(why);
+    else if (!why) sfx(this.painting === 'remove' ? 'remove' : 'place');
     this.afterBuildChange();
   }
 
@@ -548,7 +591,11 @@ export class App {
 
   private onClick(e: MouseEvent) {
     const t = this.scene.pickTile(e.clientX, e.clientY);
-    if (!t) return;
+    if (t) this.clickTile(t);
+  }
+
+  /** What a left click (or the gamepad's A) does on a tile. */
+  private clickTile(t: Vec) {
     if (this.busy || (this.mode === 'battle' && this.c.battle?.phase !== 'player')) {
       if (this.mode === 'battle') this.toast('Wait: the world is moving. Your turn comes when it is done.');
       return;
@@ -606,6 +653,7 @@ export class App {
       `, {
         yes: () => {
           dropBuilding(c, kind, t);
+          sfx('drop');
           this.tool = null;
           this.feed(`The ${name.toLowerCase()} comes down from orbit.`, 'colony');
           this.closeModal();
@@ -673,12 +721,14 @@ export class App {
       const main = st.weapons.find((w) => !WEAPONS[w].area && !WEAPONS[w].melee) ?? st.weapons[0];
       return this.toast(main ? `No shot. ${targetProblem(this.c, this.selected, main, creatureId)}` : 'This colonist has no weapon they can use.');
     }
+    sfx('aim');
     this.target = creatureId;
     this.targetWeapon = this.aim.kind === 'aim' && weapons.includes(this.aim.weapon) ? this.aim.weapon : weapons[0];
     this.renderAll();
   }
 
   private select(id: string) {
+    sfx('select');
     this.selected = id;
     this.target = null;
     this.aim = { kind: 'move' };
@@ -708,6 +758,7 @@ export class App {
         <div><h4>Ending a turn</h4><p><span class="k">Space</span> ends your turn; the world then moves and attacks. The objective box (top left) shows the turn and the next wave.</p></div>
         <div><h4>Camera</h4><p><span class="k">WASD</span> or right-drag to pan, <span class="k">Q</span>/<span class="k">E</span> to rotate, the wheel to zoom.</p></div>
         <div><h4>Keys</h4><p><span class="k">Esc</span> cancel · <span class="k">L</span> log · <span class="k">F</span> enemy speed · <span class="k">H</span> this help</p></div>
+        <div class="wide"><h4>Gamepad</h4><p><span class="k">Left stick</span> tile cursor · <span class="k">A</span> click there (move, select, place) · <span class="k">B</span> cancel · <span class="k">X</span> aim at the next enemy you can shoot · <span class="k">◀</span> <span class="k">▶</span> pick an ability or body part, <span class="k">▲</span> use it · <span class="k">LB</span> <span class="k">RB</span> colonist (or build tool) · <span class="k">LT</span> <span class="k">RT</span> rotate, <span class="k">right stick</span> pan · <span class="k">Y</span> end turn, next mission or start mission · <span class="k">Back</span> log · <span class="k">Start</span> this help</p></div>
       </div>
       <div class="actions"><button class="btn primary" data-act="ok">Got it</button></div>
     `, { ok: () => this.closeModal() });
@@ -738,7 +789,7 @@ export class App {
       const col = this.c.colonists.find((x) => x.id === this.selected);
       const who = col?.name.split(' ')[0] ?? '';
       if (this.busy || b.phase !== 'player') html = 'The world is moving…';
-      else if (this.target) html = 'Pick a body part: click it or press <b>1</b>–<b>4</b>. <b>Esc</b> to cancel.';
+      else if (this.target) html = ''; // The target panel says what to do and covers this spot.
       else if (this.aim.kind === 'throw') html = `Click a tile within ${WEAPONS[this.aim.weapon].range} tiles to throw. <b>Esc</b> or right-click to cancel.`;
       else if (!u || !col) html = 'Select a colonist: click them or press <b>Tab</b>.';
       else if (u.downed) html = `${who} is down. A colonist standing next to them can <b>stabilise</b> them.`;
@@ -785,6 +836,310 @@ export class App {
     this.scene.setWaveMarkers(this.c, list);
   }
 
+
+  // ---------------------------------------------------------------- sound
+
+  private soundAt = new Map<string, number>();
+
+  /** A sound, at most once per short moment: instant playback would otherwise stack dozens. */
+  private play(name: Parameters<typeof sfx>[0], delay = 0) {
+    const go = () => {
+      const now = performance.now();
+      if (now - (this.soundAt.get(name) ?? -1e9) < 70) return;
+      this.soundAt.set(name, now);
+      sfx(name);
+    };
+    if (delay <= 0 || this.scene.instant) go();
+    else window.setTimeout(go, (delay * 1000) / this.scene.speed);
+  }
+
+  private eventSound(e: BattleEvent) {
+    const b = this.c.battle;
+    const isUnit = (id: string) => !!b?.units.some((u) => u.colonistId === id);
+    switch (e.t) {
+      case 'move':
+        if (isUnit(e.id)) this.play('move');
+        break;
+      case 'shot': {
+        const w = WEAPONS[e.weapon];
+        this.play(w.melee ? 'knife' : w.heavy ? 'shotHeavy' : 'shot');
+        this.play(e.hit ? 'hit' : 'miss', w.melee ? 0.24 : 0.22);
+        break;
+      }
+      case 'strike':
+        this.play(e.kind === 'quills' ? 'shot' : 'bite');
+        this.play(e.hit ? 'hurt' : 'miss', 0.24);
+        break;
+      case 'area':
+        this.play('throw');
+        this.play('blast', 0.25);
+        break;
+      case 'gnaw':
+        this.play('gnaw');
+        break;
+      case 'death':
+        this.play(isUnit(e.id) ? 'downed' : 'kill', 0.1);
+        break;
+      case 'downed':
+        this.play('downed', 0.1);
+        break;
+      case 'arrive':
+        this.play('arrive');
+        break;
+      case 'surface':
+        this.play('surface');
+        break;
+      case 'stabilize':
+        this.play('select');
+        break;
+      case 'destroyed':
+        this.play('blast');
+        break;
+      case 'phase':
+        this.play(e.phase === 'enemy' ? 'world' : 'turn');
+        break;
+      case 'end':
+        this.play(e.outcome === 'held' || e.outcome === 'withdrew' ? 'win' : 'lose', 0.3);
+        break;
+    }
+  }
+
+  // ---------------------------------------------------------------- camera follow
+
+  /** The camera moved: what is under the pointer (or the gamepad cursor) may have changed. */
+  private followCamera() {
+    if (this.padCursor) {
+      this.padTooltip();
+      return;
+    }
+    if (!this.pointer || !this.c) return;
+    const t = this.scene.pickTile(this.pointer.x, this.pointer.y);
+    const changed = !this.hover || !t || !samePos(this.hover, t);
+    this.hover = t;
+    if (changed) this.updateOverlay();
+    this.updateTooltip(this.pointer.x, this.pointer.y);
+  }
+
+  // ---------------------------------------------------------------- gamepad
+
+  private padStart() {
+    if (this.pad.active && this.padSeen) return;
+    this.padSeen = true;
+    this.renderAll();
+  }
+  private padSeen = false;
+
+  private padTooltip() {
+    if (!this.padCursor || !this.c) return;
+    const p = this.scene.screenOf(this.c, this.padCursor);
+    this.updateTooltip(p.x, p.y + 24);
+  }
+
+  /** Move the gamepad's tile cursor one step in a screen direction. */
+  private padMove(dx: number, dy: number) {
+    this.padStart();
+    if (!$('modal').hidden) return this.padFocusStep(dx + dy > 0 ? 1 : -1);
+    if (this.mode === 'title' || !this.c) return;
+    if (this.target) {
+      if (dx) this.padPart(dx);
+      return;
+    }
+    const b = this.c.battle;
+    const sel = b?.units.find((u) => u.colonistId === this.selected)?.pos;
+    const base = this.padCursor ?? this.hover ?? sel ?? { x: 24, y: 26 };
+    const yaw = this.scene.viewYaw;
+    const wx = dx * Math.cos(yaw) + dy * Math.sin(yaw);
+    const wz = -dx * Math.sin(yaw) + dy * Math.cos(yaw);
+    const next = {
+      x: Math.max(0, Math.min(this.c.map.w - 1, base.x + Math.round(wx))),
+      y: Math.max(0, Math.min(this.c.map.h - 1, base.y + Math.round(wz))),
+    };
+    this.padCursor = next;
+    this.hover = next;
+    if (!this.scene.onScreen(this.scene.world(this.c, next), 0.6)) this.scene.focus(next);
+    sfx('cursor');
+    if (this.painting && this.mode === 'build') this.paint(next);
+    this.updateOverlay();
+    this.padTooltip();
+  }
+
+  private padPart(dir: number) {
+    const i = PART_ORDER.indexOf(this.hoverPart);
+    this.hoverPart = PART_ORDER[(i + dir + PART_ORDER.length) % PART_ORDER.length];
+    sfx('cursor');
+    this.renderTargetPanel();
+  }
+
+  private padButton(btn: PadButton) {
+    this.padStart();
+    if (!$('modal').hidden) return this.padModal(btn);
+    if (!this.c || this.mode === 'title') return;
+    if (btn === 'start') return this.showHelp();
+    if (btn === 'back') return this.toggleLog();
+    const b = this.c.battle;
+    const battle = this.mode === 'battle' && b && b.phase === 'player' && !this.busy;
+
+    if (this.target && this.selected && this.targetWeapon && battle) {
+      if (btn === 'a' || btn === 'up') return void this.run(fire(this.c, this.selected, this.targetWeapon, this.target, this.hoverPart));
+      if (btn === 'left' || btn === 'right') return this.padPart(btn === 'left' ? -1 : 1);
+      if (btn === 'lt' || btn === 'rt') {
+        const ws = this.weaponsFor(this.target);
+        const i = ws.indexOf(this.targetWeapon);
+        this.targetWeapon = ws[(i + (btn === 'lt' ? -1 : 1) + ws.length) % ws.length];
+        sfx('cursor');
+        return this.renderTargetPanel();
+      }
+    }
+    switch (btn) {
+      case 'a': {
+        if (!this.padCursor) {
+          const sel = b?.units.find((u) => u.colonistId === this.selected)?.pos;
+          this.padCursor = { ...(this.hover ?? sel ?? { x: 24, y: 26 }) };
+          this.hover = this.padCursor;
+          this.updateOverlay();
+          return this.padTooltip();
+        }
+        const t = this.padCursor;
+        if (this.mode === 'build' && (this.tool === 'lowwall' || this.tool === 'wall' || this.tool === 'clear')) {
+          const placedHere = this.c.build?.placed.some((p) => p.kind !== 'repair' && samePos(p.pos, t));
+          this.painting = placedHere ? 'remove' : 'add';
+          this.lastPainted = null;
+          this.paint(t, true);
+          this.painting = null;
+          this.lastPainted = null;
+          return;
+        }
+        return this.clickTile(t);
+      }
+      case 'b':
+        return this.onKey(new KeyboardEvent('keydown', { key: 'Escape' }));
+      case 'x':
+        if (this.mode === 'build') {
+          if (undoLast(this.c)) {
+            sfx('remove');
+            this.afterBuildChange();
+          }
+          return;
+        }
+        if (battle) return this.padNextTarget();
+        return;
+      case 'y':
+        if (this.mode === 'build') return this.briefing();
+        if (this.mode === 'deploy') return void this.startMission();
+        if (battle) return void this.run(endTurn(this.c));
+        return;
+      case 'lb':
+      case 'rb':
+        return this.padCycle(btn === 'lb' ? -1 : 1);
+      case 'lt':
+      case 'rt':
+        return this.scene.rotate(btn === 'lt' ? 1 : -1);
+      case 'left':
+      case 'right':
+        if (this.mode === 'build') return this.padCycle(btn === 'left' ? -1 : 1);
+        if (battle) {
+          const n = this.abilities().length;
+          if (!n) return;
+          this.padAbility = (this.padAbility + (btn === 'left' ? -1 : 1) + n) % n;
+          sfx('cursor');
+          return this.renderBar();
+        }
+        return;
+      case 'up':
+        if (battle) {
+          const a = this.abilities()[this.padAbility];
+          if (a && !a.disabled) a.run();
+        }
+        return;
+    }
+  }
+
+  /** LB/RB: the previous or next colonist (battle, deployment) or build tool. */
+  private padCycle(dir: number) {
+    const b = this.c.battle;
+    if (this.mode === 'build') {
+      const tools = this.buildTools().filter((t) => !t.disabled);
+      if (!tools.length) return;
+      const i = tools.findIndex((t) => t.tool === this.tool);
+      const n = tools.length;
+      this.tool = tools[i < 0 ? (dir > 0 ? 0 : n - 1) : (i + dir + n) % n].tool;
+      sfx('cursor');
+      this.renderBar();
+      this.updateOverlay();
+      return;
+    }
+    if (!b || (this.mode !== 'battle' && this.mode !== 'deploy')) return;
+    const list = this.mode === 'battle' ? b.units.filter((u) => !u.downed && u.actions > 0) : b.units;
+    if (!list.length) return;
+    const i = list.findIndex((u) => u.colonistId === this.selected);
+    const u = list[(i + dir + list.length) % list.length];
+    this.select(u.colonistId);
+    this.padCursor = { ...u.pos };
+    this.hover = this.padCursor;
+    this.updateOverlay();
+  }
+
+  /** X: aim at the next enemy the selected colonist can shoot, nearest first. */
+  private padNextTarget() {
+    const b = this.c.battle!;
+    const u = b.units.find((x) => x.colonistId === this.selected);
+    if (!u) return this.toast('Select a colonist first: LB or RB.');
+    const list = liveCreatures(b)
+      .filter((k) => !k.burrowed && this.weaponsFor(k.id).length > 0)
+      .sort((p, q) => Math.hypot(p.pos.x - u.pos.x, p.pos.y - u.pos.y) - Math.hypot(q.pos.x - u.pos.x, q.pos.y - u.pos.y));
+    if (!list.length) return this.toast('No enemy in range or sight. Move closer, or use Overwatch.');
+    const i = list.findIndex((k) => k.id === this.target);
+    this.openTarget(list[(i + 1) % list.length].id);
+  }
+
+  /** The gamepad in a dialog: the D-pad or stick moves between its buttons, A presses, B backs out. */
+  private padModal(btn: PadButton) {
+    const m = $('modal');
+    const items = [...m.querySelectorAll<HTMLElement>('button, select')];
+    const cur = items.findIndex((x) => x.classList.contains('padfocus'));
+    const focused = items[cur];
+    if (focused?.tagName === 'SELECT' && (btn === 'left' || btn === 'right')) {
+      const sel = focused as HTMLSelectElement;
+      sel.selectedIndex = Math.max(0, Math.min(sel.options.length - 1, sel.selectedIndex + (btn === 'left' ? -1 : 1)));
+      sel.dispatchEvent(new Event('change'));
+      sfx('cursor');
+      return;
+    }
+    if (btn === 'up' || btn === 'left') return this.padFocusStep(-1);
+    if (btn === 'down' || btn === 'right') return this.padFocusStep(1);
+    if (btn === 'a') {
+      const target = focused && focused.tagName === 'BUTTON' ? focused : m.querySelector<HTMLElement>('.btn.primary') ?? items[items.length - 1];
+      target?.click();
+      return;
+    }
+    if (btn === 'b' || btn === 'start') {
+      const back = m.querySelector<HTMLElement>('[data-act="back"], [data-act="cancel"], [data-act="no"], [data-act="ok"]');
+      back?.click();
+    }
+  }
+
+  private padFocusStep(dir: number) {
+    const items = [...$('modal').querySelectorAll<HTMLElement>('button, select')];
+    if (!items.length) return;
+    const cur = items.findIndex((x) => x.classList.contains('padfocus'));
+    const next = cur < 0 ? items.findIndex((x) => x.classList.contains('primary')) : (cur + dir + items.length) % items.length;
+    items.forEach((x) => x.classList.remove('padfocus'));
+    const el = items[Math.max(0, next)];
+    el.classList.add('padfocus');
+    el.focus({ preventScroll: false });
+    sfx('cursor');
+  }
+
+  /** A short list of what the gamepad does right now, shown above the corner button once a pad is used. */
+  private padLegend(): string {
+    if (!this.pad.active) return '';
+    const row = (k: string, v: string) => `<span class="pk">${k}</span><span>${v}</span>`;
+    if (this.mode === 'build') return [row('Stick', 'cursor'), row('A', 'place or use the tool'), row('◀ ▶ LB RB', 'tool'), row('X', 'undo'), row('B', 'put the tool down'), row('Y', 'next mission')].join('');
+    if (this.mode === 'deploy') return [row('Stick', 'cursor'), row('A', 'pick or place'), row('LB RB', 'colonist'), row('Y', 'start mission')].join('');
+    if (this.mode === 'battle') return [row('Stick', 'cursor'), row('A', 'move or select'), row('X', 'aim at an enemy'), row('◀ ▶ ▲', 'ability'), row('LB RB', 'colonist'), row('LT RT · R stick', 'camera'), row('Y', 'end turn'), row('Start', 'help')].join('');
+    return '';
+  }
+
   // ---------------------------------------------------------------- helpers
 
   weaponsFor(creatureId: string): WeaponId[] {
@@ -806,6 +1161,7 @@ export class App {
   }
 
   private toast(text: string) {
+    sfx('deny');
     const el = $('toast');
     el.textContent = text;
     el.hidden = false;
@@ -854,6 +1210,7 @@ export class App {
     m.innerHTML = `<div class="mbox">${html}</div>`;
     m.hidden = false;
     m.querySelectorAll<HTMLButtonElement>('[data-act]').forEach((b) => (b.onclick = () => actions[b.dataset.act!]?.()));
+    if (this.pad?.active) m.querySelector('.btn.primary')?.classList.add('padfocus');
   }
 
   private closeModal() {
@@ -920,11 +1277,18 @@ export class App {
     const b = this.c.battle;
     if (!b || this.mode !== 'battle') return;
     for (const k of liveCreatures(b)) {
-      const d = document.createElement('div');
+      const d = document.createElement('button');
       const targetable = !k.burrowed && this.weaponsFor(k.id).length > 0;
-      d.className = `hostile${targetable ? ' targetable' : ''}${k.burrowed ? ' under' : ''}`;
-      d.textContent = k.burrowed ? '?' : SPECIES[k.species].name[0];
-      d.title = k.burrowed ? 'Something underground' : `${SPECIES[k.species].name} · ${k.hp}/${k.maxHp}`;
+      d.className = `hostile${targetable ? ' targetable' : ''}${k.burrowed ? ' under' : ''}${this.target === k.id ? ' sel' : ''}`;
+      d.dataset.id = k.id;
+      const hp = k.burrowed ? '' : `<span class="hp">${Array.from({ length: k.maxHp }, (_, i) => `<i class="${i < k.hp ? 'on' : ''}"></i>`).join('')}</span>`;
+      d.innerHTML = icon(k.burrowed ? 'burrowed' : k.species, 22) + hp;
+      const name = k.burrowed ? 'Something underground' : `${SPECIES[k.species].name} · ${k.hp}/${k.maxHp}`;
+      d.setAttribute('aria-label', name);
+      d.onmouseenter = (e) => {
+        this.showTip(`<b class="world">${esc(name)}</b>${k.burrowed ? '<span class="muted">It cannot be shot until it surfaces.</span>' : this.shotSummary(k.id) || ''}`, e.clientX - 200, e.clientY + 10);
+      };
+      d.onmouseleave = () => ($('tooltip').hidden = true);
       if (!k.burrowed) d.onclick = () => this.openTarget(k.id);
       el.appendChild(d);
     }
@@ -1043,7 +1407,7 @@ export class App {
       const exists = c.buildings.some((b) => b.kind === kind);
       out.push({
         tool: `drop:${kind}`,
-        name: def.name.replace('Xeno ', ''),
+        name: capitalize(def.name.replace('Xeno ', '')),
         icon: kind,
         sub: exists ? 'Already dropped.' : `${def.gives}${def.needs ? ` Needs a ${ROLES[def.needs].name.toLowerCase()}.` : ''} ${def.cost} stores. Irreversible.`,
         disabled: exists || c.stores < def.cost,
@@ -1071,18 +1435,27 @@ export class App {
         add({ ...t, active: this.tool === t.tool, key: String(i + 1), onClick: () => this.setTool(t.tool) });
       });
       bar.insertAdjacentHTML('beforeend', '<span class="bar-sep"></span>');
+      if (this.pad.active) {
+        const i = this.buildTools().findIndex((t) => t.tool === this.tool);
+        if (i >= 0) bar.querySelectorAll('.ab')[i]?.classList.add('padfocus');
+      }
       add({ name: 'Undo', icon: 'undo', sub: 'Undo the last thing placed this phase (Z). Drops cannot be undone.', disabled: !this.c.build?.placed.length, active: false, key: 'Z', onClick: () => undoLast(this.c) && this.afterBuildChange() });
       if (this.tool) bar.insertAdjacentHTML('beforeend', `<div class="bar-note">${esc(this.buildTools().find((t) => t.tool === this.tool)?.name ?? '')} · Esc to put down</div>`);
       return;
     }
     if (this.mode === 'deploy') return;
     if (this.mode !== 'battle') return;
-    this.abilities().forEach((a, i) => add({ ...a, key: String(i + 1), onClick: a.run }));
+    const abs = this.abilities();
+    this.padAbility = Math.min(this.padAbility, Math.max(0, abs.length - 1));
+    abs.forEach((a, i) => add({ ...a, key: String(i + 1), onClick: a.run }));
+    if (this.pad.active) bar.querySelectorAll('.ab')[this.padAbility]?.classList.add('padfocus');
   }
 
   private renderCorner() {
     const el = $('corner');
     el.innerHTML = '';
+    const legend = this.padLegend();
+    if (legend) el.insertAdjacentHTML('beforeend', `<div class="padlegend">${legend}</div>`);
     const btn = (label: string, sub: string, ico: string, onClick: () => void, disabled = false) => {
       const b = document.createElement('button');
       b.className = 'commit';
@@ -1127,17 +1500,19 @@ export class App {
     const parts = PART_ORDER.map((part, i) => {
       const bd = shotBreakdown(this.c, this.selected!, w, k.id, part);
       const dmg = bd.damage >= 99 ? 'kills' : `${bd.damage} dmg`;
-      return `<button class="part" data-part="${part}"><kbd>${i + 1}</kbd><div class="pname">${PARTS[part].name}</div><div class="pct">${bd.chance}%</div><div class="eff">${dmg}${bd.effect && bd.effect !== 'kills' ? ` · ${bd.effect}` : ''}</div></button>`;
+      const focus = this.pad.active && part === this.hoverPart ? ' padfocus' : '';
+      return `<button class="part${focus}" data-part="${part}"><kbd>${i + 1}</kbd><div class="pname">${PARTS[part].name}</div><div class="pct">${bd.chance}%</div><div class="eff">${dmg}${bd.effect && bd.effect !== 'kills' ? ` · ${bd.effect}` : ''}</div></button>`;
     }).join('');
     const brk = (part: BodyPart) => {
       const bd = shotBreakdown(this.c, this.selected!, w, k.id, part);
       return `${PARTS[part].name}: ${bd.parts.map((x) => `<span class="${x.value < 0 ? 'neg' : x.value > 0 && x.label !== 'Aim' ? 'pos' : ''}">${esc(x.label)} ${x.value > 0 && x.label !== 'Aim' ? '+' : ''}${x.value}</span>`).join('')} = <b>${bd.chance}%</b>`;
     };
     p.innerHTML = `
-      <h3>${sp.name} · ${k.hp}/${k.maxHp}${flags ? ` · ${flags}` : ''}<span>Esc to cancel · the roll is honest</span></h3>
+      <h3>${sp.name} · ${k.hp}/${k.maxHp}${flags ? ` · ${flags}` : ''}<span>the roll is honest</span></h3>
       ${weapons.length > 1 ? `<div class="weapons">${weapons.map((x) => `<button data-w="${x}" class="${x === w ? 'active' : ''}">${WEAPONS[x].name}</button>`).join('')}</div>` : `<div class="weapons"><button class="active">${WEAPONS[w].name}</button></div>`}
       <div class="parts">${parts}</div>
-      <div class="breakdown">${brk(this.hoverPart)}</div>`;
+      <div class="breakdown">${brk(this.hoverPart)}</div>
+      <div class="howto">${this.pad.active ? '<b>◀ ▶</b> pick a body part, <b>A</b> to shoot, <b>LT</b>/<b>RT</b> weapon, <b>X</b> next enemy, <b>B</b> cancel' : 'Click a body part or press <b>1</b>–<b>4</b> to shoot. <b>Esc</b> or right-click to cancel.'}</div>`;
     p.hidden = false;
     p.querySelectorAll<HTMLButtonElement>('[data-w]').forEach((el) => (el.onclick = () => {
       this.targetWeapon = el.dataset.w as WeaponId;
@@ -1379,7 +1754,8 @@ export class App {
   private updateTooltip(x: number, y: number) {
     const h = this.hover;
     const c = this.c;
-    if (!h || !c || this.mode === 'title') {
+    // While aiming, the target panel already says everything; a tooltip would only cover it.
+    if (!h || !c || this.mode === 'title' || this.target || !$('modal').hidden) {
       $('tooltip').hidden = true;
       return;
     }
