@@ -270,27 +270,85 @@ export function lineTiles(a: Vec, b: Vec): Vec[] {
   return out;
 }
 
+/** What stands in the way of a line of sight, for messages. */
+export type SightBlocker = { pos: Vec; kind: 'wall' | 'rock' | 'building' | 'thorn' | 'ground'; buildingId?: string };
+
+function blockerKind(t: Tile): SightBlocker['kind'] {
+  if (t.buildingId !== null) return 'building';
+  if (t.structure?.kind === 'wall') return 'wall';
+  if (t.base === 'rock') return 'rock';
+  return 'thorn';
+}
+
 /**
- * Line of sight between two tiles. Blocked by anything solid to sight, or by ground
- * that rises above both ends. Standing next to a blocker does not block your own view
- * out of it (you lean out), so blockers adjacent to either end are only counted if the
- * line runs straight through them along an axis.
+ * The first thing on the straight line from a to b that blocks sight, or null if the line
+ * is clear. A blocker diagonal to either end does not count: you see past its corner.
  */
-export function hasLos(map: GameMap, a: Vec, b: Vec, sight: number): boolean {
-  if (dist(a, b) > sight) return false;
-  const ea = tileAt(map, a.x, a.y).elevation;
-  const eb = tileAt(map, b.x, b.y).elevation;
-  const top = Math.max(ea, eb);
+function lineBlocker(map: GameMap, a: Vec, b: Vec, top: number): SightBlocker | null {
   for (const p of lineTiles(a, b)) {
     const t = tileAt(map, p.x, p.y);
-    if (t.elevation > top) return false;
+    if (t.elevation > top) return { pos: p, kind: 'ground' };
     if (!blocksSight(t)) continue;
     const leanA = adjacent(p, a) && p.x !== a.x && p.y !== a.y;
     const leanB = adjacent(p, b) && p.x !== b.x && p.y !== b.y;
     if (leanA || leanB) continue;
-    return false;
+    return { pos: p, kind: blockerKind(t), buildingId: t.buildingId ?? undefined };
   }
-  return true;
+  return null;
+}
+
+/**
+ * Where someone at `from` can lean out to see toward `to`. Only when the line out of `from`
+ * runs straight into a blocker right beside them (a wall, rock, building or thorn on the
+ * tile in front): they look out past it from either side tile that is open and level.
+ * They stay where they are, so they keep the cover the blocker gives.
+ */
+export function leanSpots(map: GameMap, from: Vec, to: Vec): Vec[] {
+  const first = lineTiles(from, to).find((p) => adjacent(p, from) && (p.x === from.x || p.y === from.y));
+  if (!first || !blocksSight(tileAt(map, first.x, first.y))) return [];
+  const dx = first.x - from.x;
+  const dy = first.y - from.y;
+  const e = tileAt(map, from.x, from.y).elevation;
+  return [
+    { x: from.x + dy, y: from.y + dx },
+    { x: from.x - dy, y: from.y - dx },
+  ].filter((s) => {
+    if (!inBounds(map, s.x, s.y)) return false;
+    const t = tileAt(map, s.x, s.y);
+    return !isSolid(t) && !blocksSight(t) && t.elevation === e;
+  });
+}
+
+/**
+ * Line of sight between two tiles. Blocked by anything solid to sight, or by ground that
+ * rises above both ends. Standing next to a blocker does not block your own view out of it:
+ * a blocker diagonal to either end is seen past, and someone right behind a blocker (a wall
+ * straight in front) leans out to either open side. Both rules work the same for colonists
+ * and creatures, so whoever leans out to shoot can be shot back.
+ */
+export function hasLos(map: GameMap, a: Vec, b: Vec, sight: number): boolean {
+  if (dist(a, b) > sight) return false;
+  return sightBlocker(map, a, b) === null;
+}
+
+/**
+ * What blocks the sight line from a to b (the first blocker on the straight line), or null
+ * if they can see each other, leaning included. Ignores distance: hasLos checks that.
+ */
+export function sightBlocker(map: GameMap, a: Vec, b: Vec): SightBlocker | null {
+  const top = Math.max(tileAt(map, a.x, a.y).elevation, tileAt(map, b.x, b.y).elevation);
+  const direct = lineBlocker(map, a, b, top);
+  if (!direct) return null;
+  const fromA = [a, ...leanSpots(map, a, b)];
+  const fromB = [b, ...leanSpots(map, b, a)];
+  for (const p of fromA) {
+    for (const q of fromB) {
+      if (p === a && q === b) continue;
+      if (samePos(p, b) || samePos(q, a)) continue;
+      if (!lineBlocker(map, p, q, top)) return null;
+    }
+  }
+  return direct;
 }
 
 export function buildingTiles(b: Building): Vec[] {
