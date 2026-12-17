@@ -6,7 +6,7 @@
 export type Sfx =
   | 'click' | 'select' | 'deny' | 'move' | 'shot' | 'shotHeavy' | 'knife' | 'throw' | 'blast'
   | 'hit' | 'miss' | 'kill' | 'hurt' | 'downed' | 'bite' | 'gnaw' | 'arrive' | 'surface'
-  | 'turn' | 'world' | 'place' | 'remove' | 'drop' | 'win' | 'lose' | 'aim' | 'cursor';
+  | 'turn' | 'world' | 'place' | 'remove' | 'drop' | 'win' | 'lose' | 'aim' | 'cursor' | 'cargo';
 
 let ctx: AudioContext | null = null;
 let master: GainNode | null = null;
@@ -111,6 +111,7 @@ export function sfx(name: Sfx) {
     case 'place': tone('square', 300, 300, 0.04, 0.06); noise(0.05, 0.1, 1200, 200); break;
     case 'remove': tone('square', 260, 200, 0.05, 0.05); break;
     case 'drop': tone('sine', 1200, 200, 0.6, 0.06); noise(0.5, 0.5, 700, 30, 0.6); tone('sine', 70, 35, 0.5, 0.35, 0.6); break;
+    case 'cargo': [660, 880].forEach((f, i) => tone('triangle', f, f, 0.12, 0.07, i * 0.09)); break;
     case 'win': [523, 659, 784].forEach((f, i) => tone('square', f, f, 0.16, 0.05, i * 0.13)); break;
     case 'lose': [392, 330, 262].forEach((f, i) => tone('triangle', f, f * 0.98, 0.3, 0.07, i * 0.22)); break;
   }

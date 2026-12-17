@@ -2,7 +2,7 @@
 // The game starts in a build phase; each mission is followed by another one.
 
 import { battleOf } from './combat';
-import { BUILDINGS, COSTS, REPAIR_HP, ROLES, ROSTER, SCAR_ORDER, START_STORES, STARTING_BASE, TOTAL_ATTACKS } from './data';
+import { BUILDINGS, COSTS, PODS, REPAIR_HP, ROLES, ROSTER, SCAR_ORDER, START_STORES, STARTING_BASE, TOTAL_ATTACKS } from './data';
 import { chooseAdaptation } from './mind';
 import { CENTER, COLONY_RADIUS, canPlaceBuilding, chebyshev, dist, inBounds, inColony, parseMap, placeBuilding, samePos, tileAt } from './map';
 import { makeRng, next, pick } from './rng';
@@ -46,9 +46,15 @@ export function newCampaign(seed: number): Campaign {
     build: null,
     history: [],
     lastGrowth: 0,
+    pods: startingPods(),
   };
   startBuildPhase(c);
   return c;
+}
+
+/** The cargo pods as they lie after landing, none taken yet. */
+export function startingPods(): Campaign['pods'] {
+  return PODS.map((p) => ({ ...p, pos: { ...p.pos }, taken: false }));
 }
 
 // ---------------------------------------------------------------- after an attack
@@ -70,6 +76,7 @@ export function concludeAttack(c: Campaign): AttackSummary {
     died: [],
     newScars: [],
     adaptation: null,
+    cargo: b.cargo ?? 0,
   };
 
   // Everyone who died during the battle.

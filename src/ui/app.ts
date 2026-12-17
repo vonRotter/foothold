@@ -38,6 +38,7 @@ import {
   moveUnit,
   nextWave,
   overwatch,
+  podAt,
   shotBreakdown,
   stabilize,
   startBattle,
@@ -437,6 +438,7 @@ export class App {
       rows.push(`<tr><td>${esc(name(sc.colonistId))}</td><td>Downed. Survived with a scar: <b>${SCARS[sc.scar].name}</b> (${SCARS[sc.scar].effect}).${extra}</td></tr>`);
     }
     for (const id of s.died) rows.push(`<tr><td>${esc(name(id))}</td><td>Dead.</td></tr>`);
+    if (s.cargo) rows.push(`<tr><td>Cargo</td><td>Brought in ${s.cargo} stores from the pods outside.</td></tr>`);
     if (this.c.lastGrowth) rows.push(`<tr><td>The world</td><td>Thorn spread across ${this.c.lastGrowth} more tiles while you buried the dead.</td></tr>`);
     const over = campaignOver(this.c);
     if (over) this.clearSave();
@@ -789,9 +791,15 @@ export class App {
         const shoot = shootable
           ? ', or click a <b>red-framed</b> enemy to shoot (ends the turn).'
           : nearest !== undefined
-            ? `. <span class="warn">Nothing to shoot yet (nearest creature ${Math.round(nearest)} tiles away).</span> Move, or press <b>O</b> to keep watch: ${who} will shoot the first creature that comes into sight.`
+            ? `. <span class="warn">Nothing in range yet (nearest creature ${Math.round(nearest)} tiles).</span> Move, or <b>O</b> to keep watch: ${who} shoots the first creature that comes into sight.`
             : '.';
         html = `${who}: ${acts}${shoot}`;
+        // A cargo pod within reach is worth a mention, when there is nothing to shoot.
+        if (!shootable) {
+          const r = moveRange(this.c, u.colonistId);
+          const pod = this.c.pods.find((p) => !p.taken && [...r.walk, ...r.dash].some((q) => samePos(q, p.pos)));
+          if (pod) html += ` <span class="cargo">A cargo pod is in reach (+${pod.stores} stores): walk onto it.</span>`;
+        }
       }
     }
     el.hidden = !html;
@@ -914,6 +922,9 @@ export class App {
         break;
       case 'stabilize':
         this.play('select');
+        break;
+      case 'pod':
+        this.play('cargo', 0.1);
         break;
       case 'destroyed':
         this.play('blast');
@@ -1840,6 +1851,8 @@ export class App {
         const label = { wall: 'Wall · full cover', lowwall: 'Low wall · half cover, vaultable', crate: 'Cargo crate · half cover, vaultable' }[t.structure.kind];
         bits.push(`<b>${label}</b>${t.structure.overgrowth >= 2 ? '<div class="world">Overgrown: one level less cover.</div>' : t.structure.overgrowth ? '<div class="world">Growth is reaching it.</div>' : ''}`);
       }
+      const pod = podAt(c, h);
+      if (pod) bits.push(`<b class="colony">Cargo pod · ${pod.stores} stores</b><div class="muted">Scattered on landing. ${this.mode === 'battle' ? 'Walk a colonist over it to bring it in.' : 'During a mission, a colonist who walks over it brings it in.'}</div>`);
       if (t.base === 'water') bits.push('<b>Deep water</b><div class="muted">Cannot be crossed except at a ford. Does not block sight.</div>');
       if (t.base === 'ford') bits.push('<b>Ford</b><div class="muted">Shallow. Costs an extra move. No cover.</div>');
       if (t.growth) bits.push('<b class="world">Thorn mat</b><div class="muted">Half cover. Blocks sight. Slows colonists, not creatures.</div>');

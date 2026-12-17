@@ -567,6 +567,17 @@ export class Scene3D {
     }
 
     for (const b of c.buildings) if (!b.destroyed) this.terrain.add(buildingMesh(c, b, this.assets));
+    this.beacons = [];
+    for (const pod of c.pods ?? []) {
+      if (pod.taken) continue;
+      const g = podMesh();
+      g.name = `pod:${pod.id}`;
+      g.position.copy(this.world(c, pod.pos));
+      // Each lies at its own angle, as it came down.
+      g.rotation.y = ((pod.pos.x * 7 + pod.pos.y * 13) % 10) * 0.6;
+      this.terrain.add(g);
+      this.beacons.push(g);
+    }
     for (const [m, mats] of buckets) {
       for (const im of instanced(m, mats)) {
         im.userData.shared = true;
@@ -739,7 +750,20 @@ export class Scene3D {
     });
   }
 
+  /** Cargo pods still lying out, whose beacons blink. */
+  private beacons: THREE.Object3D[] = [];
+
   private updateMarkers() {
+    const blink = 0.5 + 0.5 * Math.sin(this.time * 3);
+    for (const g of this.beacons) {
+      const ring = g.getObjectByName('ring') as THREE.Mesh | undefined;
+      if (ring) {
+        (ring.material as THREE.MeshBasicMaterial).opacity = 0.25 + 0.45 * blink;
+        ring.scale.setScalar(1 + 0.25 * blink);
+      }
+      const lamp = g.getObjectByName('lamp') as THREE.Mesh | undefined;
+      if (lamp) (lamp.material as THREE.MeshStandardMaterial).emissiveIntensity = 0.4 + 1.6 * blink;
+    }
     for (const m of this.previewLabels) {
       const p = m.pos.clone().project(this.camera);
       const visible = p.z < 1 && Math.abs(p.x) < 1 && Math.abs(p.y) < 1;
@@ -1025,6 +1049,19 @@ export class Scene3D {
           }
           break;
         }
+        case 'pod': {
+          const g = this.terrain.getObjectByName(`pod:${e.id}`);
+          if (!g) break;
+          this.float(`+${e.stores} stores`, g.position.clone().add(new THREE.Vector3(0, 1.0, 0)), 'cargo');
+          const y0 = g.position.y;
+          await this.tween(0.5, (k) => {
+            g.position.y = y0 + k * 1.2;
+            g.scale.setScalar(1 - k * 0.8);
+          });
+          this.terrain.remove(g);
+          this.beacons = this.beacons.filter((x) => x !== g);
+          break;
+        }
         case 'damage':
           break;
         case 'death': {
@@ -1238,6 +1275,51 @@ function colonistMesh(role: keyof typeof ROLES, retired: boolean, portraitSeed: 
     held.name = 'gunModel';
   }
   return figureColonist({ role, retired, ...lookOf(portraitSeed) }, held);
+}
+
+/**
+ * A cargo pod from the landing: a white capsule in the colony's colours, half dug into the
+ * ground where it came down, with a blinking beacon and a ring on the ground around it.
+ */
+function podMesh(): THREE.Group {
+  const g = new THREE.Group();
+  const shell = new THREE.MeshStandardMaterial({ color: PAL.building, roughness: 0.45, metalness: 0.2 });
+  const band = new THREE.MeshStandardMaterial({ color: PAL.buildingTrim, roughness: 0.5, emissive: PAL.buildingTrim, emissiveIntensity: 0.15 });
+  const dark = new THREE.MeshStandardMaterial({ color: PAL.buildingDark, roughness: 0.7 });
+  const body = new THREE.Group();
+  body.rotation.set(0.35, 0, 1.15); // tipped over, nose up
+  body.position.y = 0.22;
+  g.add(body);
+  const add = (geo: THREE.BufferGeometry, m: THREE.Material, parent: THREE.Object3D, y = 0) => {
+    const me = new THREE.Mesh(geo, m);
+    me.position.y = y;
+    me.castShadow = true;
+    me.receiveShadow = true;
+    parent.add(me);
+    return me;
+  };
+  add(new THREE.CapsuleGeometry(0.26, 0.42, 6, 14), shell, body);
+  for (const y of [-0.12, 0.14]) add(new THREE.CylinderGeometry(0.272, 0.272, 0.07, 18), band, body, y);
+  add(new THREE.CylinderGeometry(0.14, 0.2, 0.12, 14), dark, body, -0.42); // the burnt thruster end
+  // Scorched ground and the dug-in edge.
+  const scorch = new THREE.Mesh(new THREE.CircleGeometry(0.62, 20), new THREE.MeshBasicMaterial({ color: 0x1c1915, transparent: true, opacity: 0.55, depthWrite: false }));
+  scorch.rotation.x = -Math.PI / 2;
+  scorch.position.y = 0.012;
+  g.add(scorch);
+  // The beacon: a short mast with a lamp, and a ring of light on the ground.
+  const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.55, 6), dark);
+  mast.position.set(0.12, 0.55, 0.12);
+  g.add(mast);
+  const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.06, 10, 8), new THREE.MeshStandardMaterial({ color: 0xffb060, emissive: 0xff8a2a, emissiveIntensity: 1 }));
+  lamp.name = 'lamp';
+  lamp.position.set(0.12, 0.84, 0.12);
+  g.add(lamp);
+  const ring = new THREE.Mesh(new THREE.RingGeometry(0.66, 0.74, 32), new THREE.MeshBasicMaterial({ color: 0xffa040, transparent: true, opacity: 0.5, depthWrite: false, side: THREE.DoubleSide }));
+  ring.name = 'ring';
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.y = 0.02;
+  g.add(ring);
+  return g;
 }
 
 /** A creature that has just come onto the map looks toward the colony. */

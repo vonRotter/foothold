@@ -8,6 +8,7 @@ import type {
   ScarId,
   SpeciesId,
   TimeBucket,
+  Vec,
   WeaponCategory,
   WeaponId,
 } from './types';
@@ -383,3 +384,23 @@ export const STARTING_BASE: { habitat: { x: number; y: number }; structures: { x
     { x: 26, y: 27, kind: 'crate' }, { x: 27, y: 27, kind: 'crate' }, { x: 21, y: 27, kind: 'crate' }, { x: 26, y: 19, kind: 'crate' },
   ],
 };
+
+/**
+ * Cargo that scattered on landing: one pod out along each approach, beyond the colony's edge.
+ * A colonist who walks over one during a mission brings it in. The further and riskier the
+ * spot, the more it holds. Each can be taken once in the whole campaign.
+ */
+export interface PodDef {
+  id: string;
+  pos: Vec;
+  stores: number;
+  /** Where it lies, for the log ("in the ravine"). */
+  where: string;
+}
+
+export const PODS: PodDef[] = [
+  { id: 'pod-ravine', pos: { x: 21, y: 9 }, stores: 3, where: 'in the ravine' },
+  { id: 'pod-ford', pos: { x: 11, y: 26 }, stores: 2, where: 'by the west ford' },
+  { id: 'pod-bank', pos: { x: 28, y: 38 }, stores: 3, where: 'on the south bank' },
+  { id: 'pod-ridge', pos: { x: 40, y: 21 }, stores: 3, where: 'on the ridge pass' },
+];

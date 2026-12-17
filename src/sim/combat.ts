@@ -63,6 +63,7 @@ export type BattleEvent =
   | { t: 'surface'; id: string; at: Vec }
   | { t: 'arrive'; id: string; at: Vec }
   | { t: 'stabilize'; from: string; to: string }
+  | { t: 'pod'; id: string; by: string; stores: number }
   | { t: 'destroyed'; building: string }
   | { t: 'terrain' }
   | { t: 'log'; text: string; tone?: 'world' | 'colony' | 'neutral' }
@@ -438,7 +439,21 @@ export function moveUnit(c: Campaign, id: string, to: Vec): BattleEvent[] | null
   u.pos = { ...to };
   u.actions -= isDash ? 2 : 1;
   out.push({ t: 'move', id, path });
+  // Walking over a cargo pod brings it in.
+  for (const pod of c.pods) {
+    if (pod.taken || !path.some((p, i) => i > 0 && samePos(p, pod.pos))) continue;
+    pod.taken = true;
+    c.stores += pod.stores;
+    b.cargo = (b.cargo ?? 0) + pod.stores;
+    out.push({ t: 'pod', id: pod.id, by: id, stores: pod.stores });
+    out.log(`${nameOf(c, id)} brings in the cargo pod ${pod.where}: +${pod.stores} stores.`, 'colony');
+  }
   return out.events;
+}
+
+/** The cargo pod still lying on this tile, if any. */
+export function podAt(c: Campaign, p: Vec) {
+  return c.pods.find((x) => !x.taken && samePos(x.pos, p)) ?? null;
 }
 
 // ---------------------------------------------------------------- player: shooting

@@ -45,6 +45,7 @@ kbd { font: 12px var(--mono); color: var(--muted); }
 .floater.hit-world { color: #ffd3a8; }
 .floater.hit-colony { color: #ff8fc8; }
 .floater.miss { color: #c8c8c8; }
+.floater.cargo { color: #ffc070; font-size: 18px; }
 
 /* ---------------------------------------------------------------- top left: objective */
 #objective { top: 12px; left: 12px; min-width: 270px; max-width: 360px; padding: 8px 14px 10px 12px; background: var(--panel); border-left: 3px solid var(--tac); clip-path: var(--cut); }
@@ -75,6 +76,7 @@ kbd { font: 12px var(--mono); color: var(--muted); }
 #hint { left: 50%; bottom: 92px; transform: translateX(-50%); max-width: min(780px, 62vw); background: rgba(10, 13, 16, 0.84); border-left: 3px solid var(--tac); padding: 6px 14px; font-size: 16px; text-align: center; pointer-events: none; }
 #hint b { color: var(--tac); font-weight: 600; }
 #hint .warn { color: var(--dash); }
+#hint .cargo { color: #ffc070; }
 .wave-label { position: absolute; left: 0; top: 0; display: flex; align-items: center; gap: 6px; white-space: nowrap; background: rgba(40, 12, 12, 0.85); border: 1px solid #b0503a; color: #ffd0c4; font: 600 13px var(--sans); letter-spacing: 0.06em; padding: 2px 8px; }
 .wave-label.imminent { border-color: var(--danger); color: #ffb4ae; }
 .wave-label .arrow { display: inline-block; color: var(--danger); font-size: 12px; }
@@ -208,6 +210,7 @@ kbd { font: 12px var(--mono); color: var(--muted); }
 #tooltip { position: absolute; z-index: 30; pointer-events: none; max-width: 330px; background: var(--panel-solid); border: 1px solid var(--line); padding: 7px 10px; font-size: 14px; }
 #tooltip b { display: block; }
 #tooltip .world { color: #e5a9cb; }
+#tooltip .colony { color: #ffc070; }
 #tooltip .bad { color: #ffb4ae; }
 #tooltip .good { color: #a8e0b4; }
 #toast { position: absolute; bottom: 92px; left: 50%; transform: translateX(-50%); background: var(--panel-solid); border: 1px solid var(--danger); padding: 6px 12px; z-index: 25; }

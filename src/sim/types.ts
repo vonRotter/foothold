@@ -192,6 +192,8 @@ export interface Battle {
   log: string[];
   /** Adaptations the player has already seen in action this campaign (for one-time battle notices). */
   noticed: AdaptationId[];
+  /** Stores brought in from cargo pods during this mission. */
+  cargo?: number;
 }
 
 export interface Wave {
@@ -241,6 +243,16 @@ export interface Campaign {
   history: AttackSummary[];
   /** How many tiles the world grew after each attack (for the aftermath screen). */
   lastGrowth: number;
+  /** Cargo pods scattered on landing; `taken` once a colonist has brought one in. */
+  pods: Pod[];
+}
+
+export interface Pod {
+  id: string;
+  pos: Vec;
+  stores: number;
+  where: string;
+  taken: boolean;
 }
 
 export interface AttackSummary {
@@ -253,4 +265,6 @@ export interface AttackSummary {
   died: string[];
   newScars: { colonistId: string; scar: ScarId }[];
   adaptation: Adaptation | null;
+  /** Stores brought in from cargo pods during the mission. */
+  cargo?: number;
 }

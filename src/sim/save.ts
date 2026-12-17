@@ -1,6 +1,7 @@
 // Saving is a snapshot of the campaign: all of its state is plain data (including the
 // random generator's state), so a restored campaign continues exactly as the original would.
 
+import { startingPods } from './campaign';
 import type { AdaptationId, Campaign } from './types';
 
 /** Bump when the shape of Campaign changes in a way old saves cannot be read into. */
@@ -27,6 +28,8 @@ export function deserialize(text: string | null): SaveFile | null {
     if (f.version !== SAVE_VERSION) return null;
     const c = f.campaign;
     if (!c || !c.map?.tiles?.length || !Array.isArray(c.colonists) || typeof c.rng?.state !== 'number') return null;
+    // Saves from before the cargo pods: the pods are still lying where they landed.
+    if (!Array.isArray(c.pods)) c.pods = startingPods();
     return { ...f, known: Array.isArray(f.known) ? f.known : [] };
   } catch {
     return null;
