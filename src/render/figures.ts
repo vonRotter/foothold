@@ -293,11 +293,11 @@ function grazer(body: THREE.Group, rig: Rig) {
   mesh(ball(0.02), dark, head, -0.035, -0.04, 0.225);
   mesh(ball(0.02), dark, head, 0.035, -0.04, 0.225);
   eyes(head, 0.075, 0.045, 0.125, 0.055, eyeM, pupil, true);
-  const nub = toon(PAL.senseGlow, PAL.senseGlow, 1.2);
-  for (let i = 0; i < 3; i++) {
-    const a = (i - 1) * 0.45;
-    tube(head, [new THREE.Vector3(Math.sin(a) * 0.08, 0.12, -0.02), new THREE.Vector3(Math.sin(a) * 0.14, 0.24, -0.06)], 0.018, skin);
-    mesh(ball(0.032), nub, head, Math.sin(a) * 0.145, 0.25, -0.065);
+  // Two feelers with glowing tips: the sense organ a shot can blind.
+  const nub = toon(PAL.senseGlow, PAL.senseGlow, 0.45);
+  for (const s of [-1, 1]) {
+    tube(head, [new THREE.Vector3(s * 0.06, 0.11, -0.02), new THREE.Vector3(s * 0.13, 0.2, -0.05), new THREE.Vector3(s * 0.2, 0.26, -0.06)], 0.02, skin);
+    mesh(ball(0.036), nub, head, s * 0.205, 0.265, -0.06);
   }
   // Four long legs with dark shins.
   for (const [name, x, z] of [['legFL', -0.14, 0.17], ['legFR', 0.14, 0.17], ['legBL', -0.14, -0.2], ['legBR', 0.14, -0.2]] as const) {
