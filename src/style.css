@@ -196,7 +196,14 @@ kbd { font: 12px var(--mono); color: var(--muted); }
 .schedule b { color: var(--world); }
 .keys { display: grid; grid-template-columns: auto 1fr; gap: 3px 14px; font-size: 14px; color: var(--muted); margin: 10px 0; }
 .keys kbd { color: var(--text); }
-.credits { font-size: 13px; color: var(--muted); }
+.credits { font-size: 13px; color: var(--muted); margin-top: 14px; }
+.mbox .lede { font-size: 18px; line-height: 1.4; }
+.crew { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin: 14px 0; }
+.crew-member { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 8px 4px; background: rgba(255,255,255,0.04); border: 1px solid var(--line); }
+.crew-member canvas { width: 72px; height: 72px; image-rendering: pixelated; margin-bottom: 4px; }
+.crew-member b { font-size: 16px; }
+.crew-member span { font-size: 13px; color: var(--muted); }
+.mbox .btn.big { font-size: 18px; padding: 12px 34px; font-weight: 600; letter-spacing: 0.06em; }
 
 #tooltip { position: absolute; z-index: 30; pointer-events: none; max-width: 330px; background: var(--panel-solid); border: 1px solid var(--line); padding: 7px 10px; font-size: 14px; }
 #tooltip b { display: block; }

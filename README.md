@@ -6,8 +6,8 @@ A turn-based squad tactics game in the browser, built with TypeScript, Vite, and
 
 ## How a campaign runs
 
-1. **Land.** You start in a build phase with a habitat module, a few walls, and some cargo, in the middle of the map.
-2. **Build.** Give each colonist a job for the phase. Builders supply build points. Spend them on walls, clearing thorn, and repairs, and spend stores on dropping buildings from orbit. Anything placed this phase can be undone; drops cannot.
+1. **Land.** You start in a build phase with a habitat module, a few walls, and some cargo, in the middle of the map. On landing everyone builds: the hint line above the tool bar walks you through placing a first wall and then pressing Next mission.
+2. **Build.** Give each colonist a job for the phase (the jobs list appears once there is a real choice: after the first mission, or as soon as a lab or workshop is dropped). Builders supply build points. Spend them on walls, clearing thorn, and repairs, and spend stores on dropping buildings from orbit. Anything placed this phase can be undone; drops cannot.
 3. **Next mission.** A briefing shows what the world is coming for and its fixed wave schedule.
 4. **Deploy.** Place everyone inside the colony.
 5. **Fight.** Waves arrive on their scheduled turns. The mission ends when every wave has arrived and died, or when they reach what they came for.
@@ -65,7 +65,7 @@ npm run ui         # browser test of the interface (headless Chromium; CHROME=pa
 | Space | End turn |
 | Z | Undo the last placement (build phase) |
 | L | Open or close the log |
-| H or ? | How to play (also shown before your first deployment) |
+| H or ? | How to play (the full rules on one card; the game itself teaches them one step at a time in the hint line) |
 | F | Enemy turn speed |
 | Esc | Cancel |
 

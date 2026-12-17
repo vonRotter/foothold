@@ -78,7 +78,6 @@ function esc(s: string): string {
 
 // The campaign save is per Couch Party Island profile when opened from its solo island (see couch.ts).
 const SAVE_KEY = profileKey('foothold.save');
-const HELP_KEY = profileKey('foothold.helpSeen');
 
 /** Browser storage can be missing or blocked (private windows, previews); never let that break the game. */
 function readSave(): SaveFile | null {
@@ -250,22 +249,15 @@ export class App {
 
   showTitle() {
     const saved = readSave();
+    const crew = this.c.colonists.map((col) => `<div class="crew-member"><canvas data-portrait="${col.id}"></canvas><b>${esc(col.name.split(' ')[0])}</b><span>${ROLES[col.role].name}</span></div>`).join('');
     this.modal(`
-      <div class="kicker">Prototype · seed ${this.c.seed}</div>
       <h1>FOOTHOLD</h1>
-      <p>Four colonists, a habitat module, a few walls. A world that wants you gone.</p>
-      <p>Each attack is a mission. Between missions you build. The world remembers how you killed it and changes in response: your best tactic stops working <i>because</i> it worked.</p>
-      <div class="keys">
-        <kbd>Left click</kbd><span>Select, move, target, place (drag to paint walls)</span>
-        <kbd>Right drag · WASD</kbd><span>Pan</span>
-        <kbd>Q / E · Wheel</kbd><span>Rotate · zoom</span>
-        <kbd>1–9</kbd><span>Abilities and tools · body parts when aiming</span>
-        <kbd>Tab · Space</kbd><span>Next colonist · end turn</span>
-        <kbd>Z · L · Esc</kbd><span>Undo build · log · cancel</span>
-      </div>
-      <p class="credits">Models by Kenney (www.kenney.nl): Space Kit, Space Station Kit, Nature Kit and Blaster Kit, CC0. Built with three.js (MIT). Full credits in CREDITS.md.</p>
+      <p class="lede">Four colonists have landed on a world that wants them gone. Build walls around the landing site, then hold it through three attacks.</p>
+      <div class="crew">${crew}</div>
+      <p>The creatures fight in turns, like you. And the world remembers how you beat it: what works in one attack may not work in the next.</p>
       ${saved ? `<p class="muted">Saved campaign: ${esc(describeSave(saved))}</p>` : ''}
-      <div class="actions">${saved ? '<button class="btn" data-act="begin">New landing</button><button class="btn primary" data-act="continue">Continue</button>' : '<button class="btn primary" data-act="begin">Land</button>'}</div>
+      <div class="actions">${saved ? '<button class="btn" data-act="begin">New landing</button><button class="btn primary big" data-act="continue">Continue</button>' : '<button class="btn primary big" data-act="begin">Land</button>'}</div>
+      <p class="credits"><b>?</b> top right: how to play · Models by Kenney (www.kenney.nl), CC0 · three.js (MIT) · Full credits in CREDITS.md · Seed ${this.c.seed}</p>
     `, {
       begin: () => {
         if (!saved) return this.enterBuild();
@@ -277,6 +269,7 @@ export class App {
       },
       continue: () => saved && this.restore(saved),
     });
+    $('modal').querySelectorAll<HTMLCanvasElement>('canvas[data-portrait]').forEach((cv) => drawPortrait(cv, this.c.colonists.find((x) => x.id === cv.dataset.portrait)!));
   }
 
   /** Save the campaign to this browser. Called at every point where the state is settled. */
@@ -377,7 +370,6 @@ export class App {
       this.feed(`The first wave will come from ${ap.name}.`, 'world');
     }
     this.autosave();
-    if (!this.helpSeen()) this.showHelp();
   }
 
   async startMission() {
@@ -474,7 +466,7 @@ export class App {
     const quiet = result === 'won' ? "Earth's ship is still on its way. The world is still here." : 'No one is left. The growth closes over the landing site.';
     this.modal(`
       <div class="kicker">The end of the prototype</div>
-      <h2>${result === 'won' ? 'Three missions.' : 'The colony fell.'}</h2>
+      <h2>${result !== 'won' ? 'The colony fell.' : lost.length ? 'Your colonists lived through all three attacks.' : 'The colony held through all three attacks.'}</h2>
       <table>${rows.join('')}
         <tr><td>Standing</td><td>${standing.join(', ') || 'Nothing.'}</td></tr>
         <tr><td>Lost</td><td>${lost.join(', ') || 'Nothing.'}</td></tr>
@@ -586,6 +578,7 @@ export class App {
     this.renderObjective();
     this.renderBar();
     this.renderJobs();
+    this.renderHint();
     this.updateOverlay();
   }
 
@@ -740,6 +733,7 @@ export class App {
   private setTool(t: Tool | null) {
     this.tool = this.tool === t ? null : t;
     this.renderBar();
+    this.renderHint();
     this.updateOverlay();
   }
 
@@ -762,19 +756,6 @@ export class App {
       </div>
       <div class="actions"><button class="btn primary" data-act="ok">Got it</button></div>
     `, { ok: () => this.closeModal() });
-    try {
-      localStorage.setItem(HELP_KEY, '1');
-    } catch {
-      // Storage can be unavailable; the help is still reachable with H.
-    }
-  }
-
-  private helpSeen(): boolean {
-    try {
-      return localStorage.getItem(HELP_KEY) === '1';
-    } catch {
-      return true;
-    }
   }
 
   /** One line above the ability bar saying what the player can do right now. */
@@ -782,8 +763,10 @@ export class App {
     const el = $('hint');
     const b = this.c?.battle;
     let html = '';
-    if (this.mode === 'deploy') {
-      html = 'Click a colonist, then a tile inside the dashed line. The <b>red column</b> marks where the first wave comes in. Then <b>Start mission</b>.';
+    if (this.mode === 'build' && this.c.build) {
+      html = this.buildHint();
+    } else if (this.mode === 'deploy') {
+      html = 'Click a colonist, then a tile inside the dashed line. The red <b>WAVE</b> sign shows where the first creatures come from: put your colonists behind walls on that side. Then <b>Start mission</b>.';
     } else if (this.mode === 'battle' && b) {
       const u = b.units.find((x) => x.colonistId === this.selected);
       const col = this.c.colonists.find((x) => x.id === this.selected);
@@ -793,7 +776,12 @@ export class App {
       else if (this.aim.kind === 'throw') html = `Click a tile within ${WEAPONS[this.aim.weapon].range} tiles to throw. <b>Esc</b> or right-click to cancel.`;
       else if (!u || !col) html = 'Select a colonist: click them or press <b>Tab</b>.';
       else if (u.downed) html = `${who} is down. A colonist standing next to them can <b>stabilise</b> them.`;
-      else if (u.actions === 0) html = `${who} is done this turn. <b>Tab</b> for the next colonist, <b>Space</b> to end the turn.`;
+      else if (u.actions === 0) {
+        const waiting = b.units.filter((x) => !x.downed && x.actions > 0).length;
+        html = waiting
+          ? `${who} is done this turn. <b>Tab</b> for the next colonist (${waiting} still to act), or <b>Space</b> to end the turn.`
+          : 'Everyone has acted. Press <b>Space</b> to end the turn: then the creatures move.';
+      }
       else {
         const shootable = liveCreatures(b).some((k) => !k.burrowed && this.weaponsFor(k.id).length);
         const nearest = liveCreatures(b).filter((k) => !k.burrowed).map((k) => Math.hypot(k.pos.x - u.pos.x, k.pos.y - u.pos.y)).sort((p, q) => p - q)[0];
@@ -801,13 +789,48 @@ export class App {
         const shoot = shootable
           ? ', or click a <b>red-framed</b> enemy to shoot (ends the turn).'
           : nearest !== undefined
-            ? `. <span class="warn">No enemy in range or sight yet (nearest ${Math.round(nearest)} tiles).</span> Move closer or press <b>O</b> for overwatch.`
+            ? `. <span class="warn">Nothing to shoot yet (nearest creature ${Math.round(nearest)} tiles away).</span> Move, or press <b>O</b> to keep watch: ${who} will shoot the first creature that comes into sight.`
             : '.';
         html = `${who}: ${acts}${shoot}`;
       }
     }
     el.hidden = !html;
     el.innerHTML = html;
+  }
+
+  /**
+   * The build phase's next step, one at a time. On landing it teaches walls and then the button
+   * that starts the mission; later it points at whatever matters most now (a hurt colonist, an
+   * unread lab), and otherwise lists the choices.
+   */
+  private buildHint(): string {
+    const c = this.c;
+    const build = c.build!;
+    const left = buildPointsLeft(c);
+    const pts = `${left} build point${left === 1 ? '' : 's'}`;
+    if (this.tool === 'lowwall' || this.tool === 'wall') {
+      if (left < 1) return 'No build points left. <b>Esc</b> to put the tool down, then <b>Next mission</b>.';
+      return `Click or drag on the ground inside the dashed line to build. Click a new wall again to take it back. ${pts} left.`;
+    }
+    if (this.tool === 'clear') return 'Click the pink thorn to cut it back: it eats the cover walls give. <b>Esc</b> to put the tool down.';
+    if (this.tool === 'repair') return 'Click a damaged building to repair it. <b>Esc</b> to put the tool down.';
+    if (this.tool?.startsWith('drop:')) return 'Click clear, level ground inside the dashed line to drop it there. <b>Esc</b> to put it down.';
+    const walls = build.placed.filter((p) => p.kind === 'wall').length;
+    if (c.history.length === 0) {
+      if (walls === 0) return 'They will come for the <b>habitat</b>, the big white building. Walls give your colonists cover. Press <b>1</b> for a low wall, then click on the ground near the habitat.';
+      if (left > 0) return `Good: a colonist behind a wall is much harder to hit. ${pts} left. Build more, or press <b>Next mission</b> when you are ready.`;
+      return 'Everything is built. Press <b>Next mission</b>: you will see what is coming before it starts.';
+    }
+    const hurt = c.colonists.find((x) => x.status === 'active' && x.hp < x.maxHp && build.jobs[x.id]?.kind !== 'heal' && build.jobs[x.id]?.kind !== 'rest');
+    if (hurt) return `${esc(hurt.name.split(' ')[0])} is hurt (${hurt.hp}/${hurt.maxHp}). Give them <b>Heal</b> in the jobs list on the left, so they start the next mission stronger.`;
+    const lab = c.buildings.find((x) => x.kind === 'lab' && !x.destroyed);
+    const xeno = c.colonists.find((x) => x.role === 'xenobiologist' && x.status === 'active');
+    if (lab && xeno && c.history[c.history.length - 1]?.kills && !reportAvailable(c)) return `Give ${esc(xeno.name.split(' ')[0])} the job <b>Staff xeno lab</b> to find out what the creatures are becoming.`;
+    const hab = c.buildings.find((x) => x.kind === 'habitat');
+    if (hab && !hab.destroyed && hab.hp < hab.maxHp && left > 0 && !build.placed.some((p) => p.kind === 'repair')) return `The habitat is damaged (${hab.hp}/${hab.maxHp}). Press <b>4</b> to repair it.`;
+    return left > 0
+      ? `${pts} to spend: walls, cutting back thorn, repairs. Or drop a new building from orbit. Press <b>Next mission</b> when you are ready.`
+      : 'Press <b>Next mission</b> when you are ready.';
   }
 
   /** Red columns where the next waves come in, once their approach is known. */
@@ -1236,7 +1259,7 @@ export class App {
   private renderObjective() {
     const el = $('objective');
     const c = this.c;
-    el.hidden = this.mode === 'title';
+    el.hidden = this.mode === 'title' || this.mode === 'ending';
     if (this.mode === 'build' || this.mode === 'aftermath' || this.mode === 'ending') {
       const hab = c.buildings.find((b) => b.kind === 'habitat');
       const bp = c.build ? `${buildPointsLeft(c)} / ${buildPointsTotal(c)}` : '—';
@@ -1530,7 +1553,9 @@ export class App {
   private renderJobs() {
     const el = $('jobs');
     const c = this.c;
-    if (this.mode !== 'build' || !c.build) {
+    // On landing everyone builds, and nothing else would do anything until a lab or workshop is
+    // dropped, so the list only appears once there is a real choice to make.
+    if (this.mode !== 'build' || !c.build || !this.jobsMatter()) {
       el.hidden = true;
       return;
     }
@@ -1549,6 +1574,13 @@ export class App {
       else this.autosave();
       this.renderAll();
     }));
+  }
+
+  /** Is there any job worth choosing besides Build? */
+  private jobsMatter(): boolean {
+    const c = this.c;
+    if (c.history.length > 0) return true;
+    return c.buildings.some((b) => !b.destroyed && (b.kind === 'lab' || b.kind === 'workshop'));
   }
 
   private jobOptions(colId: string): { value: string; label: string }[] {
@@ -1587,7 +1619,8 @@ export class App {
   private renderIntel() {
     const el = $('intel');
     const c = this.c;
-    if (this.mode !== 'build') {
+    // Nothing to read before the first mission: no bodies yet.
+    if (this.mode !== 'build' || this.c.history.length === 0) {
       el.hidden = true;
       return;
     }

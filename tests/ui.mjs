@@ -75,9 +75,22 @@ await wait(500);
 check(await app(() => window.foothold.mode === 'build'), 'landing starts the build phase');
 const island = await rect('#islandbtn');
 check(!!island && island.y0 < 60 && island.x0 > 640, 'the island button sits in the top-right button row', JSON.stringify(island));
+check(!(await rect('#jobs')) && !(await rect('#intel')), 'on landing, the jobs list and the dissection panel stay hidden (nothing to choose yet)');
+check(await page.$eval('#hint', (h) => !h.hidden && /low wall/i.test(h.textContent)), 'on landing, the hint line says to build a low wall', await page.$eval('#hint', (h) => h.textContent));
+await page.keyboard.press('1');
+await wait(200);
+check(await page.$eval('#hint', (h) => /click or drag/i.test(h.textContent)), 'with the wall tool, the hint line says where to click');
+await page.keyboard.press('Escape');
+// Dropping a workshop gives the engineer something else to do: the jobs list appears.
+await app(async () => {
+  const m = await import('/src/sim/campaign.ts');
+  const a = window.foothold;
+  for (let y = 16; y < 32; y++) for (let x = 16; x < 32; x++) if (m.canDrop(a.c, 'workshop', { x, y })) { m.dropBuilding(a.c, 'workshop', { x, y }); a.scene.buildTerrain(a.c); a.renderAll(); return; }
+});
+await wait(300);
 const jobs = await rect('#jobs');
 const sel = await page.evaluate(() => [...document.querySelectorAll('#jobs select')].map((s) => s.getBoundingClientRect().right));
-check(!!jobs && sel.every((r) => r <= jobs.x1 - 2), 'job menus fit inside the jobs panel', `${sel.map(Math.round)} vs ${jobs && Math.round(jobs.x1)}`);
+check(!!jobs && sel.length > 0 && sel.every((r) => r <= jobs.x1 - 2), 'once a workshop is down, the jobs list appears and its menus fit inside it', `${sel.map(Math.round)} vs ${jobs && Math.round(jobs.x1)}`);
 const labels = await page.$$eval('#bar .lbl', (xs) => xs.map((x) => x.textContent));
 check(labels.includes('Lab') && !labels.includes('lab'), 'build tools are capitalised', labels.join(', '));
 const fs = await page.evaluate(() => ({
@@ -101,8 +114,7 @@ await page.getByRole('button', { name: /NEXT MISSION/i }).click();
 await wait(400);
 await page.getByRole('button', { name: /^Deploy$/ }).click();
 await wait(500);
-await page.locator('#modal button').last().click();
-await wait(300);
+check(await app(() => document.getElementById('modal').hidden), 'deploying opens no help card: the hint line teaches one step at a time');
 await page.getByRole('button', { name: /START MISSION/i }).click();
 await settle();
 await wait(500);
@@ -128,7 +140,8 @@ const pick = await app(() => {
   a.scene.focus(u.pos, true);
   return { k: k.id, at: k.pos, u: u.pos };
 });
-await wait(400);
+// Let the camera reach its new place before measuring: on a slow machine 400 ms can be one frame.
+await frames(4);
 const body = await app((id) => {
   const sc = window.foothold.scene;
   const g = sc.units.get(id);
@@ -169,10 +182,12 @@ const upos = await app(() => { const a = window.foothold; return a.scene.screenO
 await page.mouse.move(upos.x, upos.y - 15);
 await wait(300);
 const tip1 = await page.$eval('#tooltip', (t) => (t.hidden ? '' : t.textContent));
+// Pan until the camera has moved a few tiles (frames can be slow, so wait on the camera, not the clock).
+const cam0 = await app(() => window.foothold.scene.camera.position.x);
 await page.keyboard.down('d');
-await wait(900);
+await page.waitForFunction((x0) => window.foothold.scene.camera.position.x - x0 > 3, cam0, { timeout: 60000 });
 await page.keyboard.up('d');
-await wait(400);
+await frames(3);
 const after = await app(([x, y]) => {
   const a = window.foothold;
   const t = a.scene.pickTile(x, y);
