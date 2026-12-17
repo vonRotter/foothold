@@ -1,3 +1,5 @@
+import { int, makeRng } from '../sim/rng';
+
 // Two visual languages. Human things: straight lines, right angles, warm whites and
 // signal orange. The world: curves and growth, bruise purples and deep greens.
 
@@ -49,3 +51,15 @@ export const PAL = {
   danger: 0xe0443a,
   select: 0xffffff,
 } as const;
+
+/** Skin and hair tones for colonists, shared by the portraits and the figures. */
+export const SKIN = ['#d9b89a', '#b98d6a', '#8a5f42', '#e6c9ad', '#6b4630'];
+export const HAIR = ['#1d1a17', '#4a3423', '#8a6a3e', '#b8b0a2', '#2c2a2e'];
+
+/** A colonist's skin and hair: the first two draws of their portrait seed, as in the portrait. */
+export function lookOf(portraitSeed: number): { skin: string; hair: string } {
+  const r = makeRng(portraitSeed);
+  const skin = SKIN[int(r, SKIN.length)];
+  const hair = HAIR[int(r, HAIR.length)];
+  return { skin, hair };
+}

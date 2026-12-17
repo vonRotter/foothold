@@ -3,10 +3,10 @@ import type { BattleEvent } from '../sim/combat';
 import { ROLES, WEAPONS } from '../sim/data';
 import { CENTER, COLONY_RADIUS, MAP_SIZE, chebyshev, inBounds, tileAt } from '../sim/map';
 import type { Building, Campaign, Vec } from '../sim/types';
-import { PAL } from './palette';
+import { PAL, lookOf } from './palette';
 import { WORLD_TIME, instanced, modelObject, type Assets, type FileKey, type Model, type Treatment } from './assets';
 import { SURFACE, groundMaterial, grassTufts, spores } from './look';
-import { animateFigure, colonistMesh as figureColonist, creatureMesh, setBurrowed } from './figures';
+import { animateFigure, colonistMesh as figureColonist, creatureLabelHeight, creatureMesh, setBurrowed } from './figures';
 
 const ELEV = 0.55; // world height per elevation level
 const WATER_LEVEL = -0.14;
@@ -72,7 +72,7 @@ export class Scene3D {
   private previewLabels: { el: HTMLDivElement; pos: THREE.Vector3 }[] = [];
   private yaw = 0;
   private yawGoal = 0;
-  private distance = 27;
+  private distance = 22;
   private pitch = 0.82;
   private keys = new Set<string>();
 
@@ -306,7 +306,7 @@ export class Scene3D {
       if (!o?.userData.tile || seen.has(o)) continue;
       seen.add(o);
       o.getWorldPosition(v);
-      v.y += o.userData.kind === 'creature' ? 0.45 : 0.6;
+      v.y += o.userData.kind === 'creature' ? 0.5 : 0.7;
       v.project(this.camera);
       const sx = rect.left + ((v.x + 1) / 2) * rect.width;
       const sy = rect.top + ((1 - v.y) / 2) * rect.height;
@@ -600,11 +600,13 @@ export class Scene3D {
         const col = c.colonists.find((x) => x.id === u.colonistId)!;
         let g = this.units.get(u.colonistId);
         if (!g) {
-          g = colonistMesh(col.role, col.retired, this.assets);
+          g = colonistMesh(col.role, col.retired, col.portraitSeed, this.assets);
           g.userData.kind = 'colonist';
+          // Face the way the creatures come from: away from the colony's centre.
+          g.rotation.y = Math.atan2(u.pos.x - CENTER.x, u.pos.y - CENTER.y) || Math.PI;
           this.scene.add(g);
           this.units.set(u.colonistId, g);
-          this.addLabel(u.colonistId, g, 1.42);
+          this.addLabel(u.colonistId, g, 1.52);
         }
         g.userData.tile = { ...u.pos };
         g.position.copy(this.world(c, u.pos));
@@ -621,9 +623,10 @@ export class Scene3D {
         if (!g) {
           g = creatureMesh(k);
           g.userData.kind = 'creature';
+          faceCentre(g, k.pos);
           this.scene.add(g);
           this.units.set(k.id, g);
-          this.addLabel(k.id, g, k.species === 'grazer' ? 1.02 : 0.78);
+          this.addLabel(k.id, g, creatureLabelHeight(k.species));
         }
         g.userData.tile = { ...k.pos };
         g.position.copy(this.world(c, k.pos));
@@ -645,6 +648,9 @@ export class Scene3D {
       this.removeLabel(id);
     }
     this.units.clear();
+    // Damage numbers from the battle fade on their own, but not into the next phase.
+    for (const f of this.floaters) f.el.remove();
+    this.floaters = [];
   }
 
   // ---------------------------------------------------------------- labels (HP pips)
@@ -947,9 +953,10 @@ export class Scene3D {
           g.userData.tile = { ...e.at };
           g.position.copy(this.world(c, e.at));
           setBurrowed(g, k.burrowed);
+          faceCentre(g, e.at);
           this.scene.add(g);
           this.units.set(e.id, g);
-          this.addLabel(e.id, g, k.species === 'grazer' ? 1.02 : 0.78);
+          this.addLabel(e.id, g, creatureLabelHeight(k.species));
           break;
         }
         case 'surface': {
@@ -973,7 +980,7 @@ export class Scene3D {
             await this.wait(0.3);
           }
           from.userData.attack = 1;
-          const a = from.position.clone().add(new THREE.Vector3(0, 0.75, 0));
+          const a = from.position.clone().add(new THREE.Vector3(0, 0.8, 0));
           const b = to.position.clone().add(new THREE.Vector3(0, 0.45, 0));
           if (!e.hit) b.add(new THREE.Vector3((Math.random() - 0.5) * 1.2, 0.3, (Math.random() - 0.5) * 1.2));
           const isColony = e.t === 'shot';
@@ -991,7 +998,7 @@ export class Scene3D {
             line.geometry.dispose();
           }
           if (e.hit) to.userData.hit = 1;
-          this.float(e.hit ? (e.damage >= 99 ? 'kill' : `-${e.damage}`) : 'miss', to.position.clone().add(new THREE.Vector3(0, 1.1, 0)), e.hit ? (isColony ? 'hit-world' : 'hit-colony') : 'miss');
+          this.float(e.hit ? (e.damage >= 99 ? 'kill' : `-${e.damage}`) : 'miss', to.position.clone().add(new THREE.Vector3(0, 1.25, 0)), e.hit ? (isColony ? 'hit-world' : 'hit-colony') : 'miss');
           await this.wait(0.12);
           break;
         }
@@ -1222,7 +1229,7 @@ function buildingMesh(c: Campaign, b: Building, assets: Assets | null): THREE.Gr
 
 /** The gun each role carries, from the Blaster Kit, and how long it is drawn. */
 /** A colonist with their role's weapon (a Kenney blaster model when loaded). */
-function colonistMesh(role: keyof typeof ROLES, retired: boolean, assets: Assets | null): THREE.Group {
+function colonistMesh(role: keyof typeof ROLES, retired: boolean, portraitSeed: number, assets: Assets | null): THREE.Group {
   const gun = assets?.get(GUNS[role].key, 'colonyGun');
   let held: THREE.Object3D | null = null;
   if (gun) {
@@ -1230,7 +1237,12 @@ function colonistMesh(role: keyof typeof ROLES, retired: boolean, assets: Assets
     held = placed(gun, { w: (GUNS[role].length * Math.max(size.x, size.z)) / size.z, x: 0, y: -0.02, z: 0.06 });
     held.name = 'gunModel';
   }
-  return figureColonist(role, retired, held);
+  return figureColonist({ role, retired, ...lookOf(portraitSeed) }, held);
+}
+
+/** A creature that has just come onto the map looks toward the colony. */
+function faceCentre(g: THREE.Object3D, p: Vec) {
+  g.rotation.y = Math.atan2(CENTER.x - p.x, CENTER.y - p.y);
 }
 
 const GUNS: Record<keyof typeof ROLES, { key: FileKey; length: number }> = {

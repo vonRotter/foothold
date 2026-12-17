@@ -1,6 +1,8 @@
-// Colonists and creatures, built from primitives with real joints so they can walk, breathe and
-// aim. Two visual languages, as everywhere in the game: the colony is straight lines and plates
-// (armour, visor, signal colours); the world is curves, segments and glowing sense organs.
+// Colonists and creatures, built from a few chunky primitives with toon shading and an ink outline,
+// so they read at the size the battle camera shows them (a figure is about 50 pixels tall there).
+// Two visual languages, as everywhere in the game: the colony is rounded plates in signal colours,
+// one colour per role over the whole suit, with a face in the helmet; the world is curves, spikes
+// and big glowing eyes.
 //
 // Each figure keeps its joints in `userData.rig`; `animateFigure` moves them every frame from how
 // fast the figure is travelling (walk cycles follow the ground covered) and from short-lived
@@ -14,19 +16,65 @@ import { PAL } from './palette';
 
 type Rig = Record<string, THREE.Object3D>;
 
-const SUIT = 0xcfcabd;
-const ARMOR = 0xe8e4da;
-const UNDER = 0x2c3036;
-const VISOR = 0x9fe8ff;
+/** Height of a standing colonist's head centre; labels and shots are placed from it. */
+export const COLONIST_HEAD = 1.08;
 
-function mat(color: number, o: { rough?: number; metal?: number; emissive?: number; ei?: number } = {}) {
-  return new THREE.MeshStandardMaterial({
-    color,
-    roughness: o.rough ?? 0.7,
-    metalness: o.metal ?? 0,
-    emissive: o.emissive ?? 0x000000,
-    emissiveIntensity: o.ei ?? 0,
-  });
+const ARMOR = 0xf0ece2;
+const UNDER = 0x2e3238;
+const INK = 0x15121c;
+
+// ---------------------------------------------------------------- materials
+
+let gradient: THREE.DataTexture | null = null;
+/** Three soft bands: shadow, mid, lit (the same steps Couch Party Island uses). */
+function gradientMap(): THREE.DataTexture {
+  if (!gradient) {
+    const data = new Uint8Array([120, 120, 120, 255, 196, 196, 196, 255, 255, 255, 255, 255]);
+    gradient = new THREE.DataTexture(data, 3, 1);
+    gradient.minFilter = THREE.NearestFilter;
+    gradient.magFilter = THREE.NearestFilter;
+    gradient.needsUpdate = true;
+  }
+  return gradient;
+}
+
+const toonCache = new Map<string, THREE.MeshToonMaterial>();
+function toon(color: number | string, emissive = 0x000000, ei = 0): THREE.MeshToonMaterial {
+  const key = `${color}|${emissive}|${ei}`;
+  let m = toonCache.get(key);
+  if (!m) {
+    m = new THREE.MeshToonMaterial({ color, gradientMap: gradientMap(), emissive, emissiveIntensity: ei });
+    toonCache.set(key, m);
+  }
+  return m;
+}
+
+const inkCache = new Map<number, THREE.MeshBasicMaterial>();
+/**
+ * An outline drawn as an inverted hull: the same mesh, back faces only, pushed out along its
+ * normals by `thick` (world units). Unlike scaling a copy, this keeps an even line on any shape.
+ */
+function inkMat(thick: number): THREE.MeshBasicMaterial {
+  let m = inkCache.get(thick);
+  if (!m) {
+    m = new THREE.MeshBasicMaterial({ color: INK, side: THREE.BackSide });
+    m.onBeforeCompile = (sh) => {
+      sh.vertexShader = sh.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>\n transformed += normalize(normal) * ${thick.toFixed(4)};`);
+    };
+    m.customProgramCacheKey = () => `ink${thick}`;
+    inkCache.set(thick, m);
+  }
+  return m;
+}
+
+function outline(me: THREE.Mesh, thick: number) {
+  const s = me.scale;
+  // The push happens before the mesh's own scale: divide it out so the line keeps its width.
+  const h = new THREE.Mesh(me.geometry, inkMat(thick / Math.max(0.3, Math.min(s.x, s.y, s.z))));
+  h.name = 'ink';
+  h.raycast = () => {};
+  me.add(h);
+  return me;
 }
 
 function mesh(geo: THREE.BufferGeometry, m: THREE.Material, parent: THREE.Object3D, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0) {
@@ -46,91 +94,138 @@ function joint(parent: THREE.Object3D, x: number, y: number, z: number, name?: s
   return j;
 }
 
-/** A plate with bevelled edges (catches the light on its rims); r defaults to a quarter of the thinnest side. */
-function box(w: number, h: number, d: number, r = Math.min(w, h, d) * 0.25) {
-  return new RoundedBoxGeometry(w, h, d, 2, r);
+const geoCache = new Map<string, THREE.BufferGeometry>();
+function geo(key: string, make: () => THREE.BufferGeometry): THREE.BufferGeometry {
+  let g = geoCache.get(key);
+  if (!g) {
+    g = make();
+    geoCache.set(key, g);
+  }
+  return g;
 }
 
-/** A capsule from the joint downward, length `len` (centre to centre). */
-function limb(parent: THREE.Object3D, r: number, len: number, m: THREE.Material) {
-  return mesh(new THREE.CapsuleGeometry(r, len, 4, 8), m, parent, 0, -len / 2, 0);
+/** A plate with rounded edges. */
+function box(w: number, h: number, d: number, r = Math.min(w, h, d) * 0.3) {
+  return geo(`box${w},${h},${d},${r}`, () => new RoundedBoxGeometry(w, h, d, 3, r));
+}
+function ball(r: number, ws = 16, hs = 12) {
+  return geo(`ball${r},${ws},${hs}`, () => new THREE.SphereGeometry(r, ws, hs));
+}
+function capsule(r: number, len: number) {
+  return geo(`cap${r},${len}`, () => new THREE.CapsuleGeometry(r, len, 4, 10));
+}
+function cone(r: number, h: number) {
+  return geo(`cone${r},${h}`, () => new THREE.ConeGeometry(r, h, 10));
+}
+
+/** A capsule hanging from the joint, length `len` (centre to centre). */
+function limb(parent: THREE.Object3D, r: number, len: number, m: THREE.Material, ink = 0) {
+  const me = mesh(capsule(r, len), m, parent, 0, -len / 2, 0);
+  if (ink) outline(me, ink);
+  return me;
+}
+
+function darken(hex: number, f: number): number {
+  const c = new THREE.Color(hex);
+  return c.multiplyScalar(f).getHex();
+}
+
+/** Two round eyes with pupils and a shine, on a surface facing +z at `z`. */
+function eyes(parent: THREE.Object3D, x: number, y: number, z: number, r: number, white: THREE.Material, pupil: THREE.Material, slit = false) {
+  const shine = toon(0xffffff, 0xffffff, 0.6);
+  for (const s of [-1, 1]) {
+    const w = mesh(ball(r, 14, 10), white, parent, s * x, y, z);
+    w.scale.set(1, 1.15, 0.55);
+    const p = mesh(ball(r * 0.55, 10, 8), pupil, parent, s * x, y - r * 0.05, z + r * 0.32);
+    p.scale.set(slit ? 0.45 : 1, slit ? 1.5 : 1.1, 0.5);
+    mesh(ball(r * 0.2, 8, 6), shine, parent, s * x + r * 0.3, y + r * 0.35, z + r * 0.48);
+  }
 }
 
 // ---------------------------------------------------------------- colonists
 
-export function colonistMesh(role: keyof typeof ROLES, retired: boolean, gun: THREE.Object3D | null): THREE.Group {
+export interface ColonistLook {
+  role: keyof typeof ROLES;
+  retired: boolean;
+  /** CSS colours, as the portrait draws them. */
+  skin: string;
+  hair: string;
+}
+
+export function colonistMesh(look: ColonistLook, gun: THREE.Object3D | null): THREE.Group {
   const g = new THREE.Group();
   const fig = new THREE.Group();
   fig.name = 'figure';
   g.add(fig);
-  const roleColor = retired ? PAL.retired : PAL[role];
-  const suit = mat(retired ? 0x9c9a94 : SUIT, { rough: 0.85 });
-  const armor = mat(retired ? 0xa9a7a1 : ARMOR, { rough: 0.45, metal: 0.15 });
-  const under = mat(UNDER, { rough: 0.8 });
-  const accent = mat(roleColor, { rough: 0.45, emissive: roleColor, ei: 0.18 });
-  const visor = mat(0x0f1c24, { rough: 0.15, metal: 0.4, emissive: retired ? 0x404040 : VISOR, ei: 0.55 });
+  const roleColor = look.retired ? PAL.retired : PAL[look.role];
+  const suit = toon(roleColor);
+  const suitDark = toon(darken(roleColor, 0.62));
+  const armor = toon(look.retired ? 0xb8b6b0 : ARMOR);
+  const under = toon(UNDER);
+  const skin = toon(look.skin);
+  const hair = toon(look.hair);
+  const glow = toon(roleColor, roleColor, 0.9);
+  const T = 0.014; // outline width
   const rig: Rig = {};
 
-  const hips = (rig.hips = joint(fig, 0, 0.5, 0));
-  mesh(box(0.3, 0.13, 0.19), under, hips, 0, 0, 0);
-  mesh(box(0.32, 0.05, 0.2), accent, hips, 0, 0.05, 0); // belt
-  mesh(box(0.08, 0.07, 0.06), armor, hips, 0.13, 0.01, 0.1); // pouch
+  const hips = (rig.hips = joint(fig, 0, 0.42, 0));
+  outline(mesh(box(0.3, 0.15, 0.21), under, hips, 0, 0, 0), T);
+  mesh(box(0.33, 0.06, 0.23), suitDark, hips, 0, 0.06, 0); // belt
   for (const side of [-1, 1]) {
-    const hip = (rig[side < 0 ? 'legL' : 'legR'] = joint(hips, side * 0.085, -0.04, 0));
-    limb(hip, 0.068, 0.17, suit);
-    mesh(box(0.12, 0.13, 0.05), armor, hip, 0, -0.12, 0.06); // thigh plate
-    const knee = (rig[side < 0 ? 'kneeL' : 'kneeR'] = joint(hip, 0, -0.23, 0));
-    mesh(box(0.1, 0.08, 0.06), armor, knee, 0, 0, 0.05); // knee pad
-    limb(knee, 0.058, 0.15, suit);
-    mesh(box(0.12, 0.09, 0.2, 0.035), under, knee, 0, -0.21, 0.03); // boot
-    mesh(box(0.13, 0.025, 0.215, 0.01), mat(0x16181c, { rough: 0.9 }), knee, 0, -0.255, 0.03); // sole
-    mesh(box(0.1, 0.035, 0.05), armor, knee, 0, -0.19, 0.13); // toe cap
+    const hip = (rig[side < 0 ? 'legL' : 'legR'] = joint(hips, side * 0.085, -0.05, 0));
+    limb(hip, 0.074, 0.1, suit, T);
+    const knee = (rig[side < 0 ? 'kneeL' : 'kneeR'] = joint(hip, 0, -0.16, 0));
+    mesh(ball(0.06), armor, knee, 0, 0, 0.045); // knee pad
+    limb(knee, 0.066, 0.08, suit);
+    outline(mesh(box(0.15, 0.11, 0.22, 0.045), under, knee, 0, -0.155, 0.03), T); // boot
   }
-  const spine = (rig.spine = joint(hips, 0, 0.06, 0));
-  mesh(box(0.26, 0.14, 0.17), suit, spine, 0, 0.07, 0); // waist
-  const chest = (rig.chest = joint(spine, 0, 0.15, 0));
-  mesh(box(0.36, 0.24, 0.22), armor, chest, 0, 0.1, 0);
-  mesh(box(0.2, 0.06, 0.02), accent, chest, 0, 0.14, 0.115); // chest stripe
-  mesh(box(0.3, 0.3, 0.13), under, chest, 0, 0.1, -0.16); // backpack
-  mesh(box(0.22, 0.06, 0.04), accent, chest, 0, 0.2, -0.23);
-  if (role === 'engineer') {
-    for (const s of [-1, 1]) mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.28, 10), mat(0xc9a43a, { rough: 0.4, metal: 0.5 }), chest, s * 0.07, 0.1, -0.24);
+  const spine = (rig.spine = joint(hips, 0, 0.07, 0));
+  mesh(box(0.27, 0.12, 0.19), under, spine, 0, 0.04, 0); // waist
+  const chest = (rig.chest = joint(spine, 0, 0.12, 0));
+  outline(mesh(box(0.4, 0.3, 0.27, 0.08), suit, chest, 0, 0.13, 0), T);
+  mesh(box(0.27, 0.13, 0.05, 0.02), armor, chest, 0, 0.17, 0.125); // chest plate
+  mesh(box(0.1, 0.035, 0.02, 0.008), glow, chest, 0, 0.175, 0.152); // light strip
+  outline(mesh(box(0.3, 0.27, 0.13, 0.05), armor, chest, 0, 0.13, -0.18), T); // backpack
+  if (look.role === 'engineer') {
+    for (const s of [-1, 1]) outline(mesh(capsule(0.05, 0.16), suitDark, chest, s * 0.075, 0.15, -0.27), T);
   }
-  if (role === 'xenobiologist') {
-    mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.3, 4), under, chest, 0.1, 0.38, -0.18);
-    mesh(new THREE.SphereGeometry(0.025, 8, 6), mat(PAL.xenobiologist, { emissive: PAL.xenobiologist, ei: 0.8 }), chest, 0.1, 0.53, -0.18);
+  if (look.role === 'xenobiologist') {
+    mesh(geo('ant', () => new THREE.CylinderGeometry(0.01, 0.01, 0.34, 5)), under, chest, 0.1, 0.42, -0.2);
+    mesh(ball(0.035), toon(PAL.xenobiologist, PAL.xenobiologist, 1), chest, 0.1, 0.6, -0.2);
   }
-  if (role === 'marksman') mesh(box(0.34, 0.05, 0.06), accent, chest, 0, 0.25, 0.02, 0, 0, -0.5); // sash
-  // Head: helmet, visor band, role stripe.
-  const neck = (rig.neck = joint(chest, 0, 0.25, 0.01));
-  mesh(new THREE.CylinderGeometry(0.05, 0.06, 0.06, 8), under, neck, 0, 0.02, 0);
-  const head = (rig.head = joint(neck, 0, 0.13, 0));
-  mesh(new THREE.SphereGeometry(0.13, 16, 12), armor, head, 0, 0, 0).scale.set(1, 1.02, 1.08);
-  mesh(box(0.2, 0.07, 0.07), visor, head, 0, 0.005, 0.105);
-  mesh(box(0.035, 0.12, 0.22), accent, head, 0, 0.08, -0.01);
-  for (const s of [-1, 1]) mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.04, 10), under, head, s * 0.13, -0.01, 0, 0, 0, Math.PI / 2);
+  if (look.role === 'marksman') mesh(box(0.42, 0.06, 0.06, 0.02), suitDark, chest, 0, 0.17, 0.02, 0, 0, -0.55); // sash
+  // Head: a round helmet with the face showing through the front, and the face looking out.
+  const neck = (rig.neck = joint(chest, 0, 0.3, 0.01));
+  mesh(geo('neck', () => new THREE.CylinderGeometry(0.06, 0.07, 0.07, 10)), under, neck, 0, 0.02, 0);
+  const head = (rig.head = joint(neck, 0, 0.15, 0));
+  outline(mesh(ball(0.2, 20, 16), armor, head, 0, 0, -0.005), T);
+  mesh(ball(0.163, 18, 14), skin, head, 0, -0.01, 0.065); // face in the opening
+  mesh(geo('rim', () => new THREE.TorusGeometry(0.15, 0.024, 8, 24)), suit, head, 0, -0.01, 0.128);
+  // Fringe of hair under the helmet's brow.
+  mesh(box(0.2, 0.05, 0.05, 0.02), hair, head, 0, 0.1, 0.165, -0.35, 0, 0);
+  eyes(head, 0.058, 0.0, 0.205, 0.042, toon(0xffffff), toon(0x1a1622));
+  mesh(box(0.06, 0.13, 0.22, 0.025), suit, head, 0, 0.175, -0.02); // crest in the role colour
+  for (const s of [-1, 1]) mesh(geo('ear', () => new THREE.CylinderGeometry(0.05, 0.05, 0.05, 12)), suitDark, head, s * 0.195, 0, -0.01, 0, 0, Math.PI / 2);
   // Arms, posed to hold the weapon across the body.
   for (const side of [-1, 1]) {
-    const sh = (rig[side < 0 ? 'armL' : 'armR'] = joint(chest, side * 0.215, 0.18, 0));
-    mesh(box(0.13, 0.08, 0.15), accent, sh, side * 0.02, 0.04, 0, 0, 0, side * -0.25); // shoulder pad
-    limb(sh, 0.05, 0.13, suit);
-    const el = (rig[side < 0 ? 'elbowL' : 'elbowR'] = joint(sh, 0, -0.19, 0));
-    limb(el, 0.045, 0.12, suit);
-    const glove = mesh(new THREE.SphereGeometry(0.048, 12, 10), under, el, 0, -0.19, 0); // glove
-    glove.scale.set(0.95, 1.1, 1.05);
-    mesh(box(0.06, 0.03, 0.05), armor, el, 0, -0.15, 0.02); // cuff plate
+    const sh = (rig[side < 0 ? 'armL' : 'armR'] = joint(chest, side * 0.235, 0.23, 0));
+    outline(mesh(ball(0.095, 14, 10), armor, sh, side * 0.015, 0.025, 0), T).scale.set(1, 0.85, 1.1); // shoulder pad
+    limb(sh, 0.058, 0.09, suit, T);
+    const el = (rig[side < 0 ? 'elbowL' : 'elbowR'] = joint(sh, 0, -0.16, 0));
+    limb(el, 0.054, 0.07, suit);
+    outline(mesh(ball(0.068, 12, 10), under, el, 0, -0.15, 0), T); // glove
   }
-  const hold = (rig.gun = joint(chest, 0.08, 0.02, 0.2));
+  const hold = (rig.gun = joint(chest, 0.06, 0.06, 0.24));
   if (gun) hold.add(gun);
   else {
-    mesh(box(0.06, 0.08, 0.5), under, hold, 0, 0, 0.08);
-    mesh(box(0.04, 0.04, 0.16), accent, hold, 0, 0.05, 0.05);
+    outline(mesh(box(0.08, 0.1, 0.5, 0.025), under, hold, 0, 0, 0.08), T);
+    mesh(box(0.05, 0.05, 0.18, 0.015), suit, hold, 0, 0.06, 0.05);
   }
   // Rest pose: arms forward around the weapon.
-  rig.armR.rotation.set(-0.55, 0, 0.12);
-  rig.elbowR.rotation.set(-0.9, 0, 0);
-  rig.armL.rotation.set(-0.95, 0, -0.35);
-  rig.elbowL.rotation.set(-0.6, 0, 0);
+  rig.armR.rotation.set(-0.5, 0, 0.18);
+  rig.elbowR.rotation.set(-1.0, 0, 0);
+  rig.armL.rotation.set(-0.95, 0, -0.45);
+  rig.elbowL.rotation.set(-0.55, 0, 0);
 
   g.userData.rig = rig;
   g.userData.kind = 'colonist';
@@ -138,9 +233,9 @@ export function colonistMesh(role: keyof typeof ROLES, retired: boolean, gun: TH
   g.userData.moving = 0;
 
   // Overwatch: a square bracket floating above the head.
-  const ow = new THREE.LineSegments(new THREE.EdgesGeometry(box(0.34, 0.02, 0.34)), new THREE.LineBasicMaterial({ color: PAL.walk }));
+  const ow = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(0.42, 0.02, 0.42)), new THREE.LineBasicMaterial({ color: PAL.walk }));
   ow.name = 'overwatch';
-  ow.position.y = 1.4;
+  ow.position.y = 1.5;
   ow.visible = false;
   g.add(ow);
   return g;
@@ -148,20 +243,14 @@ export function colonistMesh(role: keyof typeof ROLES, retired: boolean, gun: TH
 
 // ---------------------------------------------------------------- creatures
 
-function sense(parent: THREE.Object3D, x: number, y: number, z: number, r: number) {
-  const m = mat(PAL.senseGlow, { rough: 0.3, emissive: PAL.senseGlow, ei: 1.1 });
-  return mesh(new THREE.SphereGeometry(r, 10, 8), m, parent, x, y, z);
-}
-
-/** Tapered tube along a curve: quills, tails, feelers, roots. */
+/** Tapered tube along a curve: tails, feelers, roots. */
 function tube(parent: THREE.Object3D, pts: THREE.Vector3[], r: number, m: THREE.Material) {
   const curve = new THREE.CatmullRomCurve3(pts);
-  const geo = new THREE.TubeGeometry(curve, 10, r, 6);
-  // Taper toward the tip.
-  const pos = geo.attributes.position;
+  const g = new THREE.TubeGeometry(curve, 10, r, 7);
+  const pos = g.attributes.position;
   const v = new THREE.Vector3();
   const segs = 10;
-  const ring = 7;
+  const ring = 8;
   for (let i = 0; i <= segs; i++) {
     const p = curve.getPointAt(i / segs);
     const k = 1 - (i / segs) * 0.85;
@@ -171,94 +260,102 @@ function tube(parent: THREE.Object3D, pts: THREE.Vector3[], r: number, m: THREE.
       pos.setXYZ(idx, v.x, v.y, v.z);
     }
   }
-  geo.computeVertexNormals();
-  return mesh(geo, m, parent);
+  g.computeVertexNormals();
+  return mesh(g, m, parent);
 }
 
+const C = 0.02; // creature outline width: a little heavier than the colonists'
+
 function grazer(body: THREE.Group, rig: Rig) {
-  const skin = mat(PAL.grazer, { rough: 0.5, emissive: 0x2a0818, ei: 0.4 });
-  const belly = mat(0xe2a0c0, { rough: 0.6 });
-  const dark = mat(0x4a1230, { rough: 0.5 });
-  const quill = mat(PAL.thornTip, { rough: 0.35, emissive: PAL.thornTip, ei: 0.25 });
-  const torso = (rig.torso = joint(body, 0, 0.48, 0));
-  mesh(new THREE.SphereGeometry(0.22, 18, 14), skin, torso, 0, 0, -0.02).scale.set(0.85, 0.78, 1.45);
-  mesh(new THREE.SphereGeometry(0.17, 14, 10), belly, torso, 0, -0.08, 0.02).scale.set(0.8, 0.6, 1.4);
-  // Dorsal quill fan.
-  for (let i = 0; i < 7; i++) {
-    const z = 0.18 - i * 0.07;
-    const lean = -0.35 - i * 0.06;
-    for (const s of [-1, 0, 1]) {
-      if (s && i % 2) continue;
-      tube(torso, [new THREE.Vector3(s * 0.05, 0.12, z), new THREE.Vector3(s * 0.1, 0.3, z + lean * 0.3), new THREE.Vector3(s * 0.14, 0.42 - i * 0.02, z + lean * 0.5)], 0.022, quill);
+  const skin = toon(PAL.grazer);
+  const belly = toon(0xf0b4d2);
+  const dark = toon(0x55163a);
+  const spike = toon(0x7a1e52);
+  const eyeM = toon(PAL.senseGlow, PAL.senseGlow, 0.7);
+  const pupil = toon(0x10202a);
+  const torso = (rig.torso = joint(body, 0, 0.52, 0));
+  outline(mesh(ball(0.25, 20, 16), skin, torso, 0, 0, -0.02), C).scale.set(0.92, 0.86, 1.3);
+  mesh(ball(0.2, 16, 12), belly, torso, 0, -0.07, 0.03).scale.set(0.85, 0.7, 1.25);
+  // Quills along the back, fanning out to both sides: the ones it flicks at you.
+  for (let i = 0; i < 4; i++) {
+    const z = 0.16 - i * 0.12;
+    for (const s of [-1, 1]) {
+      const q = outline(mesh(cone(0.05 - i * 0.004, 0.26 - i * 0.025), spike, torso, s * 0.07, 0.2 - i * 0.01, z, -0.75 - i * 0.08, 0, s * 0.55), C * 0.6);
+      q.position.y += 0.05;
     }
   }
-  // Neck and head, with the sense organ as a glowing frill.
-  const neck = (rig.neck = joint(torso, 0, 0.06, 0.26));
-  tube(neck, [new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 0.12, 0.1), new THREE.Vector3(0, 0.2, 0.2)], 0.075, skin);
-  const head = (rig.head = joint(neck, 0, 0.2, 0.2));
-  mesh(new THREE.SphereGeometry(0.1, 14, 10), skin, head, 0, 0, 0.03).scale.set(0.85, 0.8, 1.3);
-  mesh(new THREE.ConeGeometry(0.05, 0.14, 8), dark, head, 0, -0.03, 0.17, Math.PI / 2, 0, 0);
-  for (const s of [-1, 1]) {
-    for (let i = 0; i < 3; i++) sense(head, s * (0.07 + i * 0.025), 0.05 + i * 0.03, 0.02 - i * 0.04, 0.022 - i * 0.004);
+  // Neck and a big head that looks at you, with glowing eyes and a frill of sense nubs.
+  const neck = (rig.neck = joint(torso, 0, 0.08, 0.28));
+  outline(mesh(capsule(0.085, 0.12), skin, neck, 0, 0.08, 0.04, 0.5, 0, 0), C);
+  const head = (rig.head = joint(neck, 0, 0.2, 0.12));
+  outline(mesh(ball(0.16, 18, 14), skin, head, 0, 0, 0), C).scale.set(1, 0.92, 1.05);
+  outline(mesh(ball(0.1, 14, 10), skin, head, 0, -0.06, 0.12), C).scale.set(0.9, 0.7, 1.1); // snout
+  mesh(ball(0.02), dark, head, -0.035, -0.04, 0.225);
+  mesh(ball(0.02), dark, head, 0.035, -0.04, 0.225);
+  eyes(head, 0.075, 0.045, 0.125, 0.055, eyeM, pupil, true);
+  const nub = toon(PAL.senseGlow, PAL.senseGlow, 1.2);
+  for (let i = 0; i < 3; i++) {
+    const a = (i - 1) * 0.45;
+    tube(head, [new THREE.Vector3(Math.sin(a) * 0.08, 0.12, -0.02), new THREE.Vector3(Math.sin(a) * 0.14, 0.24, -0.06)], 0.018, skin);
+    mesh(ball(0.032), nub, head, Math.sin(a) * 0.145, 0.25, -0.065);
   }
-  // Four long digitigrade legs.
-  for (const [name, x, z] of [['legFL', -0.13, 0.17], ['legFR', 0.13, 0.17], ['legBL', -0.13, -0.2], ['legBR', 0.13, -0.2]] as const) {
-    const hip = (rig[name] = joint(torso, x, -0.06, z));
+  // Four long legs with dark shins.
+  for (const [name, x, z] of [['legFL', -0.14, 0.17], ['legFR', 0.14, 0.17], ['legBL', -0.14, -0.2], ['legBR', 0.14, -0.2]] as const) {
+    const hip = (rig[name] = joint(torso, x, -0.08, z));
     const back = z < 0;
-    mesh(new THREE.SphereGeometry(0.07, 10, 8), skin, hip, 0, -0.02, 0).scale.set(0.8, 1, 1.1);
-    limb(hip, 0.045, 0.16, skin).rotation.x = back ? 0.35 : -0.15;
-    const knee = (rig[name + 'K'] = joint(hip, 0, -0.2, back ? -0.06 : 0.03));
-    knee.rotation.x = back ? -0.7 : 0.35;
-    limb(knee, 0.03, 0.18, dark);
-    mesh(new THREE.ConeGeometry(0.04, 0.08, 6), dark, knee, 0, -0.26, 0.02, Math.PI, 0, 0);
+    outline(mesh(ball(0.085, 12, 10), skin, hip, 0, -0.01, 0), C).scale.set(0.85, 1.1, 1.1);
+    limb(hip, 0.055, 0.14, skin, C).rotation.x = back ? 0.3 : -0.12;
+    const knee = (rig[name + 'K'] = joint(hip, 0, -0.2, back ? -0.05 : 0.025));
+    knee.rotation.x = back ? -0.6 : 0.3;
+    limb(knee, 0.04, 0.15, dark, C);
+    mesh(ball(0.05, 10, 8), dark, knee, 0, -0.24, 0.015).scale.set(1, 0.6, 1.3); // hoof
   }
-  const tail = (rig.tail = joint(torso, 0, 0.02, -0.3));
-  tube(tail, [new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 0.05, -0.18), new THREE.Vector3(0, 0.16, -0.32)], 0.045, skin);
+  const tail = (rig.tail = joint(torso, 0, 0.04, -0.32));
+  tube(tail, [new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 0.06, -0.16), new THREE.Vector3(0, 0.2, -0.28)], 0.055, skin);
 }
 
 function rootcrawler(body: THREE.Group, rig: Rig) {
-  const shell = mat(PAL.rootcrawler, { rough: 0.4, metal: 0.1 });
-  const plate = mat(0xa8763f, { rough: 0.45 });
-  const soft = mat(0x5e2c4a, { rough: 0.65, emissive: 0x1e0614, ei: 0.4 });
-  const root = mat(0x3f2a1c, { rough: 0.9 });
+  const shell = toon(PAL.rootcrawler);
+  const plate = toon(0xc08a50);
+  const soft = toon(0x6e3456);
+  const root = toon(0x3f2a1c);
+  const eyeM = toon(PAL.senseGlow, PAL.senseGlow, 0.7);
+  const pupil = toon(0x10202a);
   const torso = (rig.torso = joint(body, 0, 0.3, 0));
   // Segmented carapace, front to back; each segment can sway.
-  const segs: THREE.Object3D[] = [];
   let parent: THREE.Object3D = torso;
-  for (let i = 0; i < 5; i++) {
-    const r = 0.27 - i * 0.035;
-    const seg = joint(parent, 0, i ? -0.015 : 0, i ? -0.22 + i * 0.01 : 0.22);
-    mesh(new THREE.SphereGeometry(r, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.55), i % 2 ? plate : shell, seg, 0, -0.02, 0).scale.set(1.05, 0.85, 0.9);
-    mesh(new THREE.SphereGeometry(r * 0.9, 12, 8), soft, seg, 0, -0.06, 0).scale.set(1, 0.5, 0.9);
-    // Ridge spines along the top.
-    mesh(new THREE.ConeGeometry(0.035, 0.12, 6), plate, seg, 0, r * 0.82, -0.02, -0.4, 0, 0);
-    // A pair of legs per segment.
-    for (const s of [-1, 1]) {
-      const hip = (rig[`leg${i}${s < 0 ? 'L' : 'R'}`] = joint(seg, s * r * 0.85, -0.02, 0));
-      hip.rotation.z = s * 0.9;
-      limb(hip, 0.028, 0.14, shell);
+  for (let i = 0; i < 4; i++) {
+    const r = 0.29 - i * 0.045;
+    const seg = (rig[`seg${i}`] = joint(parent, 0, i ? -0.01 : 0, i ? -0.25 + i * 0.015 : 0.2));
+    outline(mesh(ball(r, 18, 12), i % 2 ? plate : shell, seg, 0, 0, 0), C).scale.set(1.05, 0.78, 0.92);
+    mesh(ball(r * 0.85, 14, 10), soft, seg, 0, -0.08, 0).scale.set(1, 0.5, 0.9);
+    // A spike on top of each segment.
+    outline(mesh(cone(0.05, 0.16), plate, seg, 0, r * 0.82, -0.03, -0.45, 0, 0), C * 0.7);
+    // A pair of legs on the front three segments.
+    if (i < 3) for (const s of [-1, 1]) {
+      const hip = (rig[`leg${i}${s < 0 ? 'L' : 'R'}`] = joint(seg, s * r * 0.8, -0.04, 0));
+      hip.rotation.z = s * 1.0;
+      limb(hip, 0.034, 0.13, shell, C);
       const knee = joint(hip, 0, -0.17, 0);
       knee.rotation.z = -s * 1.5;
-      limb(knee, 0.022, 0.16, root);
+      limb(knee, 0.026, 0.14, root, C);
     }
-    segs.push(seg);
     parent = seg;
   }
-  rig.segs = segs[0];
-  segs.forEach((s, i) => (rig[`seg${i}`] = s));
-  // Head: mandibles and a sense pit.
-  const head = (rig.head = joint(segs[0], 0, 0.02, 0.24));
-  mesh(new THREE.SphereGeometry(0.14, 14, 10), shell, head, 0, 0, 0).scale.set(1.1, 0.8, 0.9);
-  sense(head, 0, 0.06, 0.1, 0.05);
+  // Head: a broad face with two glowing eyes, a sense pit between them, and mandibles.
+  const head = (rig.head = joint(rig.seg0, 0, 0.03, 0.25));
+  outline(mesh(ball(0.17, 18, 14), shell, head, 0, 0, 0), C).scale.set(1.15, 0.85, 0.9);
+  eyes(head, 0.085, 0.045, 0.125, 0.05, eyeM, pupil);
+  mesh(ball(0.035), toon(PAL.senseGlow, PAL.senseGlow, 1.2), head, 0, 0.1, 0.11);
   for (const s of [-1, 1]) {
-    sense(head, s * 0.07, 0.03, 0.09, 0.025);
-    const mand = (rig[s < 0 ? 'mandL' : 'mandR'] = joint(head, s * 0.07, -0.05, 0.1));
-    tube(mand, [new THREE.Vector3(0, 0, 0), new THREE.Vector3(s * 0.06, -0.01, 0.1), new THREE.Vector3(-s * 0.01, -0.02, 0.17)], 0.025, plate);
+    const mand = (rig[s < 0 ? 'mandL' : 'mandR'] = joint(head, s * 0.08, -0.07, 0.11));
+    tube(mand, [new THREE.Vector3(0, 0, 0), new THREE.Vector3(s * 0.07, -0.01, 0.1), new THREE.Vector3(-s * 0.01, -0.02, 0.18)], 0.032, plate);
   }
-  // Roots trailing from the underside: it pulls itself through the ground.
-  for (let i = 0; i < 5; i++) {
-    const a = (i / 5) * Math.PI * 2;
-    tube(segs[4], [new THREE.Vector3(Math.cos(a) * 0.08, -0.08, 0), new THREE.Vector3(Math.cos(a) * 0.16, -0.18, -0.12), new THREE.Vector3(Math.cos(a) * 0.12, -0.26, -0.28)], 0.02, root);
+  // Roots trailing from the tail: it pulls itself through the ground.
+  const last = rig.seg3;
+  for (let i = 0; i < 4; i++) {
+    const a = (i / 4) * Math.PI * 2 + 0.4;
+    tube(last, [new THREE.Vector3(Math.cos(a) * 0.07, -0.06, -0.05), new THREE.Vector3(Math.cos(a) * 0.15, -0.16, -0.16), new THREE.Vector3(Math.cos(a) * 0.1, -0.24, -0.3)], 0.024, root);
   }
 }
 
@@ -276,18 +373,23 @@ export function creatureMesh(k: Creature): THREE.Group {
   g.userData.walk = 0;
   g.userData.moving = 0;
   // The mound it leaves while underground.
-  const moundMat = mat(PAL.mound, { rough: 1 });
+  const moundMat = toon(PAL.mound);
   const mound = new THREE.Group();
   mound.name = 'mound';
-  const m = mesh(new THREE.SphereGeometry(0.45, 18, 8, 0, Math.PI * 2, 0, Math.PI / 2), moundMat, mound);
+  const m = outline(mesh(geo('mound', () => new THREE.SphereGeometry(0.45, 18, 8, 0, Math.PI * 2, 0, Math.PI / 2)), moundMat, mound), C);
   m.scale.y = 0.35;
   for (let i = 0; i < 6; i++) {
     const a = (i / 6) * Math.PI * 2;
-    mesh(new THREE.DodecahedronGeometry(0.06 + (i % 3) * 0.02), moundMat, mound, Math.cos(a) * 0.42, 0.03, Math.sin(a) * 0.42);
+    mesh(geo(`clod${i % 3}`, () => new THREE.DodecahedronGeometry(0.06 + (i % 3) * 0.02)), moundMat, mound, Math.cos(a) * 0.42, 0.03, Math.sin(a) * 0.42);
   }
   mound.visible = false;
   g.add(mound);
   return g;
+}
+
+/** Height above the ground for a creature's health label. */
+export function creatureLabelHeight(species: Creature['species']): number {
+  return species === 'grazer' ? 1.2 : 0.82;
 }
 
 export function setBurrowed(g: THREE.Group, burrowed: boolean) {
@@ -326,17 +428,18 @@ export function animateFigure(g: THREE.Group, dt: number, time: number) {
     rig.legR.rotation.x = -s * 0.6 * mv;
     rig.kneeL.rotation.x = Math.max(0, -Math.cos(w)) * 0.8 * mv;
     rig.kneeR.rotation.x = Math.max(0, Math.cos(w)) * 0.8 * mv;
-    rig.hips.position.y = 0.5 + Math.abs(Math.cos(w)) * 0.025 * mv;
+    rig.hips.position.y = 0.42 + Math.abs(Math.cos(w)) * 0.03 * mv;
     rig.spine.rotation.x = 0.12 * mv + breathe - atk * 0.08 + hit * 0.25;
     rig.chest.scale.setScalar(1 + breathe);
-    rig.head.rotation.y = Math.sin(time * 0.5 + g.id) * 0.25 * (1 - mv);
+    rig.head.rotation.y = Math.sin(time * 0.5 + g.id) * 0.3 * (1 - mv);
+    rig.head.rotation.x = -hit * 0.3;
     // Aim: raise the weapon to the shoulder; recoil kicks it back at the start.
     const raise = Math.min(1, atk * 2);
-    rig.gun.position.set(0.08 - raise * 0.03, 0.02 + raise * 0.1, 0.2 - (atk > 0.85 ? (atk - 0.85) * 0.6 : 0));
+    rig.gun.position.set(0.06 - raise * 0.02, 0.06 + raise * 0.1, 0.24 - (atk > 0.85 ? (atk - 0.85) * 0.6 : 0));
     // Shoulders lift and elbows straighten together, so the hands stay on the weapon.
-    rig.armR.rotation.x = -0.55 - raise * 0.3;
+    rig.armR.rotation.x = -0.5 - raise * 0.3;
     rig.armL.rotation.x = -0.95 - raise * 0.35;
-    rig.elbowL.rotation.x = -0.6 + raise * 0.55;
+    rig.elbowL.rotation.x = -0.55 + raise * 0.5;
     return;
   }
   const t = time * 1.3 + (g.userData.seed as number);
@@ -344,20 +447,20 @@ export function animateFigure(g: THREE.Group, dt: number, time: number) {
     const legs: [string, number][] = [['legFL', 0], ['legBR', 0], ['legFR', Math.PI], ['legBL', Math.PI]];
     for (const [n, ph] of legs) {
       rig[n].rotation.x = Math.sin(w + ph) * 0.7 * mv;
-      rig[n + 'K'].rotation.x = (n.startsWith('legB') ? -0.7 : 0.35) + Math.max(0, Math.cos(w + ph)) * 0.6 * mv;
+      rig[n + 'K'].rotation.x = (n.startsWith('legB') ? -0.6 : 0.3) + Math.max(0, Math.cos(w + ph)) * 0.6 * mv;
     }
-    rig.torso.position.y = 0.48 + Math.sin(t * 2.2) * 0.012 + Math.abs(Math.sin(w)) * 0.04 * mv;
+    rig.torso.position.y = 0.52 + Math.sin(t * 2.2) * 0.012 + Math.abs(Math.sin(w)) * 0.04 * mv;
     rig.torso.rotation.x = 0.08 * mv - atk * 0.25;
-    rig.neck.rotation.x = Math.sin(t * 1.7) * 0.12 + atk * 0.7 - hit * 0.4;
+    rig.neck.rotation.x = Math.sin(t * 1.7) * 0.1 + atk * 0.6 - hit * 0.4;
     rig.head.rotation.y = Math.sin(t * 0.9) * 0.35 * (1 - mv);
     rig.tail.rotation.y = Math.sin(t * 3 + w) * 0.4;
     rig.torso.scale.y = 1 + Math.sin(t * 3) * 0.03;
   } else {
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; rig[`seg${i}`]; i++) {
       rig[`seg${i}`].rotation.y = Math.sin(t * 1.4 - i * 0.7 + w * 0.5) * (0.06 + 0.1 * mv);
       for (const [side, ph] of [['L', 0], ['R', Math.PI]] as const) {
         const leg = rig[`leg${i}${side}`];
-        leg.rotation.x = Math.sin(w * 1.4 + i * 1.1 + ph) * 0.5 * mv + Math.sin(t + i) * 0.05;
+        if (leg) leg.rotation.x = Math.sin(w * 1.4 + i * 1.1 + ph) * 0.5 * mv + Math.sin(t + i) * 0.05;
       }
     }
     rig.torso.position.y = 0.3 + Math.sin(t * 1.8) * 0.01;

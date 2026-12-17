@@ -1,9 +1,7 @@
 import { makeRng, int } from '../sim/rng';
 import type { Colonist } from '../sim/types';
-import { PAL } from '../render/palette';
+import { PAL, SKIN, HAIR } from '../render/palette';
 
-const SKIN = ['#d9b89a', '#b98d6a', '#8a5f42', '#e6c9ad', '#6b4630'];
-const HAIR = ['#1d1a17', '#4a3423', '#8a6a3e', '#b8b0a2', '#2c2a2e'];
 
 function hex(n: number): string {
   return `#${n.toString(16).padStart(6, '0')}`;
