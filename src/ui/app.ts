@@ -347,6 +347,9 @@ export class App {
       <p class="muted">${esc(intent.reason)}</p>
       <p>Arrival schedule. Waves come on these turns whatever you kill; you will see where they come from when they arrive.</p>
       <div class="schedule">${sched}</div>
+      ${c.attack === 1
+        ? '<p class="rule-note">First mission: <b>no one dies for good</b>. A colonist who bleeds out is carried back badly hurt, and a wrecked habitat is rebuilt. From mission 2 on, losses are permanent.</p>'
+        : '<p class="rule-note warn">From now on, <b>losses are permanent</b>: a colonist who bleeds out dies, and what they destroy stays destroyed.</p>'}
       ${unspent > 0 ? `<p class="muted">${unspent} build points are unspent. They do not carry over.</p>` : ''}
       <div class="actions"><button class="btn" data-act="back">Keep building</button><button class="btn primary" data-act="go">Deploy</button></div>
     `, { back: () => this.closeModal(), go: () => this.enterDeploy() });
@@ -423,23 +426,44 @@ export class App {
     this.scene.buildTerrain(this.c);
     const name = (id: string) => this.c.colonists.find((x) => x.id === id)!.name;
     const intentText = s.intent.kind === 'building' ? buildingName(this.c, s.intent.buildingId) : 'the colonists';
-    const headline = {
+    const first = (id: string) => name(id).split(' ')[0];
+    const list = (xs: string[]) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`);
+    const died = s.died.map(first);
+    const lost = (s.lost ?? []).map((id) => buildingName(this.c, id));
+    const rebuilt = (s.rebuilt ?? []).map((id) => buildingName(this.c, id));
+    // The headline says what was lost for good, not only who won the fight.
+    let headline = {
       held: 'The colony held.',
       withdrew: 'They pulled back.',
       intent_reached: `They reached ${intentText}.`,
-      fallen: 'The colony fell.',
+      fallen: s.died.length ? 'The colony fell.' : 'Everyone went down.',
     }[s.outcome];
+    if (s.outcome === 'intent_reached' && lost.length) headline = `They destroyed ${list(lost)}. It is gone for good.`;
+    if (s.outcome === 'intent_reached' && rebuilt.length) headline = `They wrecked ${list(rebuilt)}. This time it can be rebuilt.`;
+    if (died.length && s.outcome !== 'fallen') headline = `${headline.replace(/\.$/, '')}, but ${list(died)} ${died.length > 1 ? 'are' : 'is'} dead.`;
     const rows: string[] = [];
     rows.push(`<tr><td>Came for</td><td>${esc(intentText)}</td></tr>`);
     rows.push(`<tr><td>Killed</td><td>${s.kills} of ${s.creatures}</td></tr>`);
+    for (const id of s.died) rows.push(`<tr><td>${esc(name(id))}</td><td class="loss">Dead. Gone for good.</td></tr>`);
     for (const sc of s.newScars) {
       const col = this.c.colonists.find((x) => x.id === sc.colonistId)!;
       const extra = col.retired ? ' The same wound twice. They will not fight again.' : '';
-      rows.push(`<tr><td>${esc(name(sc.colonistId))}</td><td>Downed. Survived with a scar: <b>${SCARS[sc.scar].name}</b> (${SCARS[sc.scar].effect}).${extra}</td></tr>`);
+      const how = s.carried?.includes(sc.colonistId)
+        ? `Would have bled out. Carried back badly hurt (${col.hp} HP), with a scar`
+        : 'Downed. Survived with a scar';
+      rows.push(`<tr><td>${esc(name(sc.colonistId))}</td><td>${how}: <b>${SCARS[sc.scar].name}</b> (${SCARS[sc.scar].effect}).${extra}</td></tr>`);
     }
-    for (const id of s.died) rows.push(`<tr><td>${esc(name(id))}</td><td>Dead.</td></tr>`);
+    for (const id of s.lost ?? []) rows.push(`<tr><td>${esc(capitalize(buildingName(this.c, id)))}</td><td class="loss">Destroyed for good.</td></tr>`);
+    for (const id of s.rebuilt ?? []) {
+      const bld = this.c.buildings.find((x) => x.id === id)!;
+      rows.push(`<tr><td>${esc(capitalize(buildingName(this.c, id)))}</td><td>Rebuilt from the wreck at ${bld.hp}/${bld.maxHp}. Repair it in the build phase.</td></tr>`);
+    }
+    if (s.storesLost) rows.push(`<tr><td>Stores</td><td class="loss">${s.storesLost} lost with the habitat, for good.</td></tr>`);
     if (s.cargo) rows.push(`<tr><td>Cargo</td><td>Brought in ${s.cargo} stores from the pods outside.</td></tr>`);
-    if (this.c.lastGrowth) rows.push(`<tr><td>The world</td><td>Thorn spread across ${this.c.lastGrowth} more tiles while you buried the dead.</td></tr>`);
+    if (this.c.lastGrowth) rows.push(`<tr><td>The world</td><td>Thorn spread across ${this.c.lastGrowth} more tiles while you ${s.died.length ? 'buried the dead' : 'regrouped'}.</td></tr>`);
+    if (s.attack === 1 && ((s.carried?.length ?? 0) > 0 || rebuilt.length)) {
+      rows.push('<tr><td>Next time</td><td class="loss">That was the first mission. From mission 2 on, a colonist who bleeds out dies, and what they destroy stays destroyed.</td></tr>');
+    }
     const over = campaignOver(this.c);
     if (over) this.clearSave();
     else this.autosave();

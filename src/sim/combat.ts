@@ -3,6 +3,7 @@
 
 import {
   BLEED_TURNS,
+  GENTLE_MISSIONS,
   EARLY_TURNS,
   OVERWATCH_PENALTY,
   PARTS,
@@ -59,6 +60,7 @@ export type BattleEvent =
   | { t: 'gnaw'; from: string; building: string; damage: number }
   | { t: 'damage'; id: string; amount: number }
   | { t: 'death'; id: string }
+  | { t: 'carried'; id: string }
   | { t: 'downed'; id: string }
   | { t: 'surface'; id: string; at: Vec }
   | { t: 'arrive'; id: string; at: Vec }
@@ -105,6 +107,11 @@ export function creatureOf(b: Battle, id: string): Creature {
   const x = b.creatures.find((k) => k.id === id);
   if (!x) throw new Error(`no creature ${id}`);
   return x;
+}
+
+/** In the first mission no loss is permanent (see GENTLE_MISSIONS). */
+export function gentleMission(attack: number): boolean {
+  return attack <= GENTLE_MISSIONS;
 }
 
 function has(c: Campaign, id: AdaptationId): boolean {
@@ -762,7 +769,19 @@ function damageUnit(c: Campaign, out: Out, u: UnitState, amount: number) {
   u.stabilized = false;
   u.bleed = BLEED_TURNS + (c.buildings.some((x) => x.kind === 'infirmary' && !x.destroyed) ? 1 : 0);
   out.push({ t: 'downed', id: u.colonistId });
-  out.log(`${col.name} is down. ${u.bleed} turns to bleed out.`, 'colony');
+  const first = col.name.split(' ')[0];
+  out.log(`${col.name} is down. ${u.bleed} turns to bleed out: move someone next to ${first} and Stabilise.`, 'colony');
+}
+
+/** First mission only: instead of bleeding out, they are carried back to the habitat, badly hurt. */
+function carryBack(c: Campaign, out: Out, u: UnitState) {
+  const b = battleOf(c);
+  const col = colonistOf(c, u.colonistId);
+  col.hp = 0;
+  b.units = b.units.filter((x) => x !== u);
+  b.carried = [...(b.carried ?? []), col.id];
+  out.push({ t: 'carried', id: col.id });
+  out.log(`${col.name} would have bled out. The others carry them back to the habitat, badly hurt. In the first mission no one dies; from mission 2 on, they would.`, 'world');
 }
 
 function killColonist(c: Campaign, out: Out, u: UnitState, text: string) {
@@ -805,7 +824,9 @@ export function endTurn(c: Campaign): BattleEvent[] {
   for (const u of [...b.units]) {
     if (!u.downed || u.stabilized) continue;
     u.bleed -= 1;
-    if (u.bleed <= 0) killColonist(c, out, u, `${colonistOf(c, u.colonistId).name} bleeds out.`);
+    if (u.bleed > 0) continue;
+    if (gentleMission(b.attack)) carryBack(c, out, u);
+    else killColonist(c, out, u, `${colonistOf(c, u.colonistId).name} bleeds out.`);
   }
   if (checkEnd(c, out)) return out.events;
 
@@ -983,10 +1004,14 @@ function gnaw(c: Campaign, out: Out, k: Creature, bld: Building) {
     out.push({ t: 'destroyed', building: bld.id });
     out.push({ t: 'terrain' });
     out.log(`${capitalise(buildingName(c, bld.id))} is destroyed.`, 'world');
-    if (bld.kind === 'habitat' && c.stores > 0) {
+    if (gentleMission(battleOf(c).attack)) {
+      out.log(`In the first mission it is not lost for good: it will be rebuilt from the wreck, and its stores are saved. From mission 2 on, what is destroyed stays destroyed.`, 'world');
+    } else if (bld.kind === 'habitat' && c.stores > 0) {
       const lost = Math.ceil(c.stores / 2);
       c.stores -= lost;
-      out.log(`Half the ship's stores go with it: ${lost} lost.`, 'world');
+      const b = battleOf(c);
+      b.storesLost = (b.storesLost ?? 0) + lost;
+      out.log(`Half the ship's stores go with it: ${lost} lost for good.`, 'world');
     }
   }
 }

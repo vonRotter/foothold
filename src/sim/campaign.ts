@@ -1,8 +1,8 @@
 // The campaign: one map, the same colonists, three attacks. Nothing resets.
 // The game starts in a build phase; each mission is followed by another one.
 
-import { battleOf } from './combat';
-import { BUILDINGS, COSTS, PODS, REPAIR_HP, ROLES, ROSTER, SCAR_ORDER, START_STORES, STARTING_BASE, TOTAL_ATTACKS } from './data';
+import { battleOf, gentleMission } from './combat';
+import { BUILDINGS, REBUILT_HP_SHARE, COSTS, PODS, REPAIR_HP, ROLES, ROSTER, SCAR_ORDER, START_STORES, STARTING_BASE, TOTAL_ATTACKS } from './data';
 import { chooseAdaptation } from './mind';
 import { CENTER, COLONY_RADIUS, canPlaceBuilding, chebyshev, dist, inBounds, inColony, parseMap, placeBuilding, samePos, tileAt } from './map';
 import { makeRng, next, pick } from './rng';
@@ -77,12 +77,20 @@ export function concludeAttack(c: Campaign): AttackSummary {
     newScars: [],
     adaptation: null,
     cargo: b.cargo ?? 0,
+    carried: [],
+    lost: [],
+    rebuilt: [],
+    storesLost: b.storesLost ?? 0,
   };
+  const gentle = gentleMission(b.attack);
 
   // Everyone who died during the battle.
   for (const col of c.colonists) if (col.status === 'dead' && !c.history.some((h) => h.died.includes(col.id))) summary.died.push(col.id);
 
-  if (b.outcome === 'fallen') {
+  // Mission 1: whoever would have bled out was carried back. They count as downed (a scar).
+  const carried = (b.carried ?? []).map((id) => ({ colonistId: id, everDowned: true }));
+  summary.carried!.push(...(b.carried ?? []));
+  if (b.outcome === 'fallen' && !gentle) {
     // No one left standing: the downed are taken where they lie.
     for (const u of b.units) {
       const col = c.colonists.find((x) => x.id === u.colonistId)!;
@@ -91,7 +99,11 @@ export function concludeAttack(c: Campaign): AttackSummary {
       summary.died.push(col.id);
     }
   } else {
-    for (const u of b.units) {
+    if (b.outcome === 'fallen') {
+      // Mission 1: no one left standing, but the downed are carried back, not taken.
+      for (const u of b.units) if (u.downed && !summary.carried!.includes(u.colonistId)) summary.carried!.push(u.colonistId);
+    }
+    for (const u of [...b.units, ...carried]) {
       if (!u.everDowned) continue;
       const col = c.colonists.find((x) => x.id === u.colonistId)!;
       col.downings += 1;
@@ -102,6 +114,18 @@ export function concludeAttack(c: Campaign): AttackSummary {
       summary.newScars.push({ colonistId: col.id, scar });
       col.hp = Math.max(1, col.hp);
     }
+  }
+
+  // What the world destroyed: gone for good, except in the first mission, where it is rebuilt.
+  for (const bld of c.buildings) {
+    if (!bld.destroyed || c.history.some((h) => h.lost?.includes(bld.id))) continue;
+    if (gentle) {
+      bld.destroyed = false;
+      bld.hp = Math.max(1, Math.round(bld.maxHp * REBUILT_HP_SHARE));
+      for (let y = bld.pos.y; y < bld.pos.y + bld.size; y++) for (let x = bld.pos.x; x < bld.pos.x + bld.size; x++) tileAt(c.map, x, y).rubble = false;
+      placeBuilding(c.map, bld);
+      summary.rebuilt!.push(bld.id);
+    } else summary.lost!.push(bld.id);
   }
 
   c.kills.push(...b.kills);

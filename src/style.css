@@ -188,6 +188,10 @@ kbd { font: 12px var(--mono); color: var(--muted); }
 .mbox .quiet { margin-top: 14px; color: var(--muted); font-style: italic; }
 .mbox table { width: 100%; border-collapse: collapse; margin: 8px 0 12px; }
 .mbox td { padding: 4px 6px; border-bottom: 1px solid rgba(255,255,255,0.06); vertical-align: top; }
+.mbox td.loss { color: #ffb4ae; }
+.mbox .rule-note { border-left: 3px solid var(--tac); padding: 4px 10px; background: rgba(111, 195, 223, 0.08); }
+.mbox .rule-note.warn { border-left-color: var(--danger); background: rgba(224, 68, 58, 0.1); }
+.mbox .rule-note b { color: var(--text); }
 .mbox td:first-child { font-weight: 600; white-space: nowrap; }
 .mbox .actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px; }
 .mbox .btn { background: transparent; border: 1px solid var(--line-strong); padding: 9px 16px; cursor: pointer; }

@@ -316,6 +316,13 @@ export function adaptationDef(id: AdaptationId): AdaptationDef {
 export const TOTAL_ATTACKS = 3;
 export const START_STORES = 10;
 export const BLEED_TURNS = 3;
+/**
+ * The first mission teaches. In it, no loss is permanent: a colonist who would bleed out (or
+ * be left behind) is carried back badly hurt, and a destroyed building is rebuilt from the
+ * wreck at this share of its HP, with no stores lost. From the second mission on, losses stay.
+ */
+export const GENTLE_MISSIONS = 1;
+export const REBUILT_HP_SHARE = 0.5;
 /** Safety limit. Missions end when every scheduled wave has arrived and died. */
 export const TURN_LIMIT = 20;
 export const EARLY_TURNS = 3;

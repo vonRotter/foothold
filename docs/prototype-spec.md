@@ -64,7 +64,7 @@ Implemented in this order:
 
 ### 1.7 What losing an attack costs
 
-The description says losing means "what did they reach". The prototype makes that concrete. A reached building is destroyed and stays destroyed, so its function is gone. If the habitat falls, half the remaining stores go with it. A "colonists" intent is reached when half of those who started the attack are down or dead.
+The description says losing means "what did they reach". The prototype makes that concrete. A reached building is destroyed and stays destroyed, so its function is gone. If the habitat falls, half the remaining stores go with it. (Mission 1 is the exception: see §2, "The first mission is gentler".) A "colonists" intent is reached when half of those who started the attack are down or dead.
 
 ---
 
@@ -90,6 +90,7 @@ chance = aim + range + body part + cover + height + adaptations (+ overwatch)
 - **Cover:** taken from the neighbouring tile on the attacker's side. Rock, buildings, walls, and higher ground give full cover. Low walls, trees, thorn, and rubble give half. A wall with 2 or more growth contacts loses one level.
 - **Area weapons** (grenade, flamer) land on the chosen tile with no roll, hit everyone in a 3×3 area including colonists, and record no body part. Grenades destroy low walls and growth. Flamers burn growth and trees, and burned ground never grows back.
 - **Downed:** at 0 HP, a colonist bleeds out in 3 enemy turns (4 with an infirmary) unless an adjacent ally stabilises them. Survivors get a random scar after the battle.
+- **The first mission is gentler (owner's decision, for the 8 to 12 audience).** In mission 1 no loss is permanent: a colonist who would bleed out is carried back to the habitat with 1 HP and a scar, a mission-1 "fall" (everyone down) kills no one, and a destroyed habitat costs no stores and is rebuilt after the mission at half its HP. The briefing says so, the log says so when it happens, and the aftermath says that from mission 2 on these losses are permanent. Mission 2's briefing warns that losses are now permanent.
 
 ### Colonists
 

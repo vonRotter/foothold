@@ -1078,6 +1078,22 @@ export class Scene3D {
           this.units.delete(e.id);
           break;
         }
+        case 'carried': {
+          // First mission: the others carry them back to the habitat. They fade out, not fall.
+          const g = this.units.get(e.id);
+          if (!g) break;
+          g.userData.dead = true;
+          this.removeLabel(e.id);
+          this.float('carried back', g.position.clone().add(new THREE.Vector3(0, 1.1, 0)), 'cargo');
+          const y0 = g.position.y;
+          await this.tween(0.6, (k) => {
+            g.position.y = y0 + k * 0.4;
+            g.scale.setScalar(1 - k * 0.9);
+          });
+          this.scene.remove(g);
+          this.units.delete(e.id);
+          break;
+        }
         case 'downed': {
           const g = this.units.get(e.id);
           const fig = g?.getObjectByName('figure');

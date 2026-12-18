@@ -194,6 +194,10 @@ export interface Battle {
   noticed: AdaptationId[];
   /** Stores brought in from cargo pods during this mission. */
   cargo?: number;
+  /** Mission 1 only: colonists who would have bled out, carried back badly hurt instead. */
+  carried?: string[];
+  /** Stores lost with the habitat during this mission. */
+  storesLost?: number;
 }
 
 export interface Wave {
@@ -267,4 +271,12 @@ export interface AttackSummary {
   adaptation: Adaptation | null;
   /** Stores brought in from cargo pods during the mission. */
   cargo?: number;
+  /** Mission 1: colonists who would have died, carried back badly hurt instead. */
+  carried?: string[];
+  /** Buildings destroyed for good in this mission. */
+  lost?: string[];
+  /** Mission 1: the habitat fell and was rebuilt from the wreck. */
+  rebuilt?: string[];
+  /** Stores that went with the habitat. */
+  storesLost?: number;
 }
