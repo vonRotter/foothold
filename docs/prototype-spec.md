@@ -86,6 +86,7 @@ chance = aim + range + body part + cover + height + adaptations (+ overwatch)
 | Overwatch | −15 (−25 with a lost eye, −45 with a tremor) |
 
 - **Body parts:** torso +1 damage; legs −1 damage and slows (−3 move); sense organ −1 damage and blinds for 2 enemy turns (the creature wanders and only strikes what is adjacent); head kills outright.
+- **Leaning out:** a blocker of sight (wall, rock, building, thorn) diagonal to the shooter or the target is seen past. Someone standing right behind one (the blocker straight in front, on the line of fire) leans out to either side tile that is open and level, and sees from there. They stay on their tile, so they keep the blocker's cover, and the rule works the same for creatures, so whoever leans out can be shot back. One tile back from a wall there is no lean.
 - **Cover:** taken from the neighbouring tile on the attacker's side. Rock, buildings, walls, and higher ground give full cover. Low walls, trees, thorn, and rubble give half. A wall with 2 or more growth contacts loses one level.
 - **Area weapons** (grenade, flamer) land on the chosen tile with no roll, hit everyone in a 3×3 area including colonists, and record no body part. Grenades destroy low walls and growth. Flamers burn growth and trees, and burned ground never grows back.
 - **Downed:** at 0 HP, a colonist bleeds out in 3 enemy turns (4 with an infirmary) unless an adjacent ally stabilises them. Survivors get a random scar after the battle.

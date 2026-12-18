@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { newCampaign } from '../src/sim/campaign';
-import { coverAgainst, hasLos, parseMap, tileAt } from '../src/sim/map';
+import { coverAgainst, hasLos, leanSpots, parseMap, sightBlocker, tileAt } from '../src/sim/map';
 import { pathTo, reach, stepCost, type MoveOpts } from '../src/sim/path';
 
 const creature: MoveOpts = { mover: 'creature', blocked: new Set(), occupied: new Set() };
@@ -65,5 +65,55 @@ describe('map', () => {
     tileAt(m, 17, 33).growth = true;
     expect(hasLos(m, { x: 17, y: 31 }, { x: 17, y: 35 }, 15)).toBe(false);
     expect(hasLos(m, { x: 14, y: 26 }, { x: 20, y: 26 }, 15)).toBe(true);
+  });
+
+  it('right behind a full wall, a shooter leans out past it, keeps full cover, and can be shot back', () => {
+    const c = newCampaign(1);
+    const m = c.map;
+    // The starting north wall: full walls at (22,20) and (23,20), low walls east of them.
+    expect(tileAt(m, 23, 20).structure?.kind).toBe('wall');
+    const shooter = { x: 23, y: 21 };
+    const grazer = { x: 23, y: 14 };
+    // The shooter leans out to the open side and sees it, and it sees them: the rule is the same both ways.
+    expect(leanSpots(m, shooter, grazer).length).toBeGreaterThan(0);
+    expect(hasLos(m, shooter, grazer, 18)).toBe(true);
+    expect(hasLos(m, grazer, shooter, 18)).toBe(true);
+    // Leaning does not move them: the wall is still full cover against the grazer.
+    expect(coverAgainst(m, shooter, grazer)).toBe(2);
+    // Wall in both side tiles: no room to lean, and the message can name the wall.
+    tileAt(m, 22, 21).structure = { kind: 'wall', overgrowth: 0 };
+    tileAt(m, 24, 21).structure = { kind: 'wall', overgrowth: 0 };
+    expect(hasLos(m, shooter, grazer, 18)).toBe(false);
+    expect(sightBlocker(m, shooter, grazer)).toMatchObject({ kind: 'wall', pos: { x: 23, y: 20 } });
+  });
+
+  it('no lean when both sides are walled in, or when the wall is not right in front', () => {
+    const m = parseMap();
+    // A wall line three long on open ground, shooter behind its middle.
+    for (const x of [16, 17, 18]) tileAt(m, x, 30).structure = { kind: 'wall', overgrowth: 0 };
+    tileAt(m, 16, 31).structure = { kind: 'wall', overgrowth: 0 };
+    tileAt(m, 18, 31).structure = { kind: 'wall', overgrowth: 0 };
+    const boxed = { x: 17, y: 31 };
+    const ahead = { x: 17, y: 24 };
+    expect(leanSpots(m, boxed, ahead)).toEqual([]);
+    expect(hasLos(m, boxed, ahead, 18)).toBe(false);
+    const b = sightBlocker(m, boxed, ahead);
+    expect(b?.kind).toBe('wall');
+    expect(b?.pos).toEqual({ x: 17, y: 30 });
+    // One tile back from a wall is not "right behind" it: no lean.
+    const back = { x: 21, y: 33 };
+    tileAt(m, 21, 31).structure = { kind: 'wall', overgrowth: 0 };
+    expect(leanSpots(m, back, { x: 21, y: 25 })).toEqual([]);
+    expect(hasLos(m, back, { x: 21, y: 25 }, 18)).toBe(false);
+  });
+
+  it('a lone open side is enough to lean, and a solid side is not', () => {
+    const m = parseMap();
+    tileAt(m, 17, 30).structure = { kind: 'wall', overgrowth: 0 };
+    const d = { x: 17, y: 31 };
+    expect(leanSpots(m, d, { x: 17, y: 24 }).length).toBe(2);
+    tileAt(m, 16, 31).structure = { kind: 'wall', overgrowth: 0 };
+    expect(leanSpots(m, d, { x: 17, y: 24 })).toEqual([{ x: 18, y: 31 }]);
+    expect(hasLos(m, d, { x: 17, y: 24 }, 18)).toBe(true);
   });
 });
