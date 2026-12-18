@@ -6,7 +6,7 @@ import { BUILDINGS, REBUILT_HP_SHARE, COSTS, PODS, REPAIR_HP, ROLES, ROSTER, SCA
 import { chooseAdaptation } from './mind';
 import { CENTER, COLONY_RADIUS, canPlaceBuilding, chebyshev, dist, inBounds, inColony, parseMap, placeBuilding, samePos, tileAt } from './map';
 import { makeRng, next, pick } from './rng';
-import type { AttackSummary, Building, BuildingKind, BuildPhase, Campaign, Colonist, Job, ScarId, StructureKind, Vec } from './types';
+import type { AttackSummary, Building, BuildingKind, BuildPhase, Campaign, Colonist, Job, Placement, ScarId, StructureKind, Vec } from './types';
 
 export function newCampaign(seed: number): Campaign {
   const map = parseMap();
@@ -254,8 +254,51 @@ export function buildPointsTotal(c: Campaign, jobs = phase(c).jobs): number {
   return n;
 }
 
+/** The build points one colonist brings to the phase: their role's points if their job is Build. */
+export function pointsOf(c: Campaign, colonistId: string, jobs = phase(c).jobs): number {
+  const col = c.colonists.find((x) => x.id === colonistId);
+  return jobs[colonistId]?.kind === 'build' && col && col.status === 'active' ? ROLES[col.role].buildPoints : 0;
+}
+
+/** How many of this colonist's build points are already spent this phase. */
+export function pointsUsedBy(c: Campaign, colonistId: string): number {
+  let n = 0;
+  for (const p of phase(c).placed) n += p.paidBy?.[colonistId] ?? 0;
+  return n;
+}
+
+/** Build points still unspent, summed over the builders. Each builder's points are their own. */
 export function buildPointsLeft(c: Campaign): number {
-  return buildPointsTotal(c) - phase(c).spent;
+  let n = 0;
+  for (const col of c.colonists) n += Math.max(0, pointsOf(c, col.id) - pointsUsedBy(c, col.id));
+  return n;
+}
+
+/**
+ * Who pays `bp` build points: the builders in the order of the jobs list, each one's points used
+ * up before the next one's. Null if there are not enough. Changes nothing.
+ */
+function payers(c: Campaign, bp: number, partial = false): Record<string, number> | null {
+  const out: Record<string, number> = {};
+  let need = bp;
+  for (const col of c.colonists) {
+    if (need <= 0) break;
+    const left = pointsOf(c, col.id) - pointsUsedBy(c, col.id);
+    if (left <= 0) continue;
+    const n = Math.min(left, need);
+    out[col.id] = n;
+    need -= n;
+  }
+  return need > 0 && !partial ? null : out;
+}
+
+/**
+ * Saves from before build points had owners: give each placement its payers, in the order they
+ * were placed, as if they had been paid the way they are now.
+ */
+export function fillPayers(c: Campaign): void {
+  if (!c.build) return;
+  for (const p of c.build.placed) if (!p.paidBy) p.paidBy = payers(c, p.bp, true)!;
 }
 
 export function workshopStaffed(c: Campaign, jobs = phase(c).jobs): boolean {
@@ -277,7 +320,58 @@ export function canTrain(col: Colonist): boolean {
   return col.status === 'active' && col.scars.length > 0;
 }
 
-/** Change a colonist's job. Returns a reason if it cannot be done. */
+/**
+ * What changing this colonist's job would take back, newest first: everything their build points
+ * paid for (they no longer bring those points), and anything placed later on the same tiles,
+ * which stood on it. Empty if the new job keeps their points.
+ */
+export function jobTakesBack(c: Campaign, colonistId: string, job: Job): Placement[] {
+  const b = phase(c);
+  if (pointsOf(c, colonistId, { ...b.jobs, [colonistId]: job }) >= pointsUsedBy(c, colonistId)) return [];
+  const gone = new Set<number>();
+  b.placed.forEach((p, i) => {
+    if ((p.paidBy?.[colonistId] ?? 0) > 0) gone.add(i);
+  });
+  for (let i = 0; i < b.placed.length; i++) {
+    const p = b.placed[i];
+    if (!gone.has(i) || p.kind === 'repair') continue;
+    for (let j = i + 1; j < b.placed.length; j++) {
+      const q = b.placed[j];
+      if (q.kind !== 'repair' && samePos(q.pos, p.pos)) gone.add(j);
+    }
+  }
+  return [...gone].sort((x, y) => y - x).map((i) => b.placed[i]);
+}
+
+/** In a few words, what a list of placements is: "2 low walls and a repair". */
+export function placementsPhrase(list: Placement[]): string {
+  const n = { lowwall: 0, wall: 0, repair: 0, clear: 0 };
+  for (const p of list) {
+    if (p.kind === 'wall') n[p.wall === 'wall' ? 'wall' : 'lowwall'] += 1;
+    else n[p.kind] += 1;
+  }
+  const bits: string[] = [];
+  const count = (k: number, one: string, many: string) => k && bits.push(k === 1 ? `a ${one}` : `${k} ${many}`);
+  count(n.lowwall, 'low wall', 'low walls');
+  count(n.wall, 'full wall', 'full walls');
+  count(n.repair, 'repair', 'repairs');
+  count(n.clear, 'patch of cut thorn', 'patches of cut thorn');
+  return bits.length > 1 ? `${bits.slice(0, -1).join(', ')} and ${bits[bits.length - 1]}` : (bits[0] ?? 'nothing');
+}
+
+/** The message after a job change took work back. */
+export function takeBackMessage(c: Campaign, colonistId: string, list: Placement[]): string {
+  const first = (c.colonists.find((x) => x.id === colonistId)?.name ?? '').split(' ')[0];
+  const stores = list.reduce((s, p) => s + (p.kind === 'clear' ? 0 : p.stores + p.salvage), 0);
+  const back = stores ? ` ${stores} store${stores === 1 ? ' goes' : 's go'} back.` : '';
+  return `${first} stops building, so what ${first}'s build points paid for is taken back: ${placementsPhrase(list)}.${back}`;
+}
+
+/**
+ * Change a colonist's job. Returns a reason if it cannot be done. Build points belong to the
+ * builder who brings them, so taking a builder off Build takes back what their points paid for
+ * (see jobTakesBack; the interface says so before and after).
+ */
 export function setJob(c: Campaign, colonistId: string, job: Job): string | null {
   const b = phase(c);
   const col = c.colonists.find((x) => x.id === colonistId);
@@ -285,9 +379,10 @@ export function setJob(c: Campaign, colonistId: string, job: Job): string | null
   if (job.kind === 'train' && (!canTrain(col) || job.role === col.role)) return 'Only a scarred colonist can retrain, and only into a different role.';
   if (job.kind === 'staff' && !c.buildings.some((x) => x.id === job.buildingId && !x.destroyed)) return 'That building is not standing.';
   const jobs = { ...b.jobs, [colonistId]: job };
-  const total = buildPointsTotal(c, jobs);
-  if (total < b.spent) return `${b.spent} build points are already spent. Undo some work first.`;
-  if (!workshopStaffed(c, jobs) && b.placed.some((p) => p.kind === 'wall' && p.wall === 'wall')) return 'Full walls placed this phase need the workshop staffed. Undo them first.';
+  const back = jobTakesBack(c, colonistId, job);
+  const kept = b.placed.filter((p) => !back.includes(p));
+  if (!workshopStaffed(c, jobs) && kept.some((p) => p.kind === 'wall' && p.wall === 'wall')) return 'Full walls placed this phase need the workshop staffed. Undo them first.';
+  for (const p of back) undoPlacement(c, b.placed.indexOf(p));
   b.jobs = jobs;
   return null;
 }
@@ -332,12 +427,13 @@ export function placeWall(c: Campaign, p: Vec, wall: 'lowwall' | 'wall'): string
   if (why) return why;
   if (wall === 'wall' && !workshopStaffed(c)) return 'Full walls need a workshop staffed by the engineer.';
   const cost = COSTS[wall];
-  if (buildPointsLeft(c) < cost.bp) return 'No build points left. Put more people on Build.';
+  const by = payers(c, cost.bp);
+  if (!by) return 'No build points left. Put more people on Build.';
   const paid = pay(c, cost.stores);
   if (!paid) return notEnoughStores(c, cost.stores);
   const t = tileAt(c.map, p.x, p.y);
   b.spent += cost.bp;
-  b.placed.push({ kind: 'wall', pos: { ...p }, wall, bp: cost.bp, ...paid, replaced: t.structure?.kind ?? null });
+  b.placed.push({ kind: 'wall', pos: { ...p }, wall, bp: cost.bp, ...paid, replaced: t.structure?.kind ?? null, overgrowth: t.structure?.overgrowth ?? 0, rubble: t.rubble, paidBy: by });
   t.structure = { kind: wall, overgrowth: 0 };
   t.rubble = false;
   return null;
@@ -349,9 +445,10 @@ export function clearGrowth(c: Campaign, p: Vec): string | null {
   if (!inBounds(c.map, p.x, p.y) || chebyshev(p, CENTER) > COLONY_RADIUS + 4) return 'Too far out to work safely.';
   const t = tileAt(c.map, p.x, p.y);
   if (!t.growth) return 'No growth there.';
-  if (buildPointsLeft(c) < COSTS.clear.bp) return 'No build points left. Put more people on Build.';
+  const by = payers(c, COSTS.clear.bp);
+  if (!by) return 'No build points left. Put more people on Build.';
   b.spent += COSTS.clear.bp;
-  b.placed.push({ kind: 'clear', pos: { ...p }, bp: COSTS.clear.bp });
+  b.placed.push({ kind: 'clear', pos: { ...p }, bp: COSTS.clear.bp, paidBy: by });
   t.growth = false;
   return null;
 }
@@ -361,13 +458,14 @@ export function repairBuilding(c: Campaign, buildingId: string): string | null {
   const bld = c.buildings.find((x) => x.id === buildingId);
   if (!bld || bld.destroyed) return 'Nothing left to repair.';
   if (bld.hp >= bld.maxHp) return 'It is not damaged.';
-  if (buildPointsLeft(c) < COSTS.repair.bp) return 'No build points left. Put more people on Build.';
+  const by = payers(c, COSTS.repair.bp);
+  if (!by) return 'No build points left. Put more people on Build.';
   const paid = pay(c, COSTS.repair.stores);
   if (!paid) return notEnoughStores(c, COSTS.repair.stores);
   const hp = Math.min(REPAIR_HP, bld.maxHp - bld.hp);
   bld.hp += hp;
   b.spent += COSTS.repair.bp;
-  b.placed.push({ kind: 'repair', buildingId, hp, bp: COSTS.repair.bp, ...paid });
+  b.placed.push({ kind: 'repair', buildingId, hp, bp: COSTS.repair.bp, ...paid, paidBy: by });
   return null;
 }
 
@@ -398,7 +496,9 @@ function undoPlacement(c: Campaign, i: number) {
   b.spent -= pl.bp;
   if (pl.kind === 'wall') {
     const t = tileAt(c.map, pl.pos.x, pl.pos.y);
-    t.structure = pl.replaced ? { kind: pl.replaced, overgrowth: 0 } : null;
+    // Back exactly as it was: undoing must not mend an overgrown wall or clear rubble for free.
+    t.structure = pl.replaced ? { kind: pl.replaced, overgrowth: pl.overgrowth ?? 0 } : null;
+    if (pl.rubble) t.rubble = true;
     c.salvage += pl.salvage;
     c.stores += pl.stores;
   } else if (pl.kind === 'clear') {

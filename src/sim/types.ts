@@ -216,11 +216,17 @@ export type Job =
   | { kind: 'staff'; buildingId: string }
   | { kind: 'train'; role: RoleId };
 
-/** Something placed this build phase, kept so it can be undone until the next mission starts. */
-export type Placement =
-  | { kind: 'wall'; pos: Vec; wall: StructureKind; bp: number; salvage: number; stores: number; replaced: StructureKind | null }
+/**
+ * Something placed this build phase, kept so it can be undone until the next mission starts.
+ * `paidBy` says whose build points paid for it (colonist id to points). Build points belong to
+ * the builder who brings them: taking someone off Build takes back what their points paid for.
+ * Missing only in saves from before points had owners; loading fills it in.
+ */
+export type Placement = (
+  | { kind: 'wall'; pos: Vec; wall: StructureKind; bp: number; salvage: number; stores: number; replaced: StructureKind | null; overgrowth?: number; rubble?: boolean }
   | { kind: 'clear'; pos: Vec; bp: number }
-  | { kind: 'repair'; buildingId: string; hp: number; bp: number; salvage: number; stores: number };
+  | { kind: 'repair'; buildingId: string; hp: number; bp: number; salvage: number; stores: number }
+) & { paidBy?: Record<string, number> };
 
 export interface BuildPhase {
   jobs: Record<string, Job>;

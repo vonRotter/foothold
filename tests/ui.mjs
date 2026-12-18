@@ -133,6 +133,27 @@ const fs = await page.evaluate(() => ({
 check(fs.body >= 15 && fs.lbl >= 12 && fs.row >= 14, 'HUD text is at least 12 px, body text 15 px', JSON.stringify(fs));
 await page.screenshot({ path: `${SHOTS}ui-build.png` });
 
+// Build points belong to their builder: a wall paid with Ines's points comes down when her job changes.
+const storesBefore = await app(async () => {
+  const m = await import('/src/sim/campaign.ts');
+  const a = window.foothold;
+  const before = a.c.stores;
+  m.placeWall(a.c, { x: 18, y: 30 }, 'lowwall');
+  a.afterBuildChange();
+  return before;
+});
+await wait(200);
+const healOpt = await page.$eval('#jobs select[data-col="okafor"] option[value="heal"]', (o) => o.textContent);
+check(/takes back a low wall/.test(healOpt), 'the jobs list says, before it happens, that changing the job takes the wall back', healOpt);
+await page.selectOption('#jobs select[data-col="okafor"]', 'heal');
+await wait(300);
+const taken = await page.$eval('#toast', (t) => (t.hidden ? '' : t.textContent));
+check(/Ines stops building, so what Ines's build points paid for is taken back: a low wall\. 1 store goes back\./.test(taken), 'changing a builder\'s job says what was taken back', taken);
+const takenBack = await app(() => ({ wall: window.foothold.c.map.tiles[30 * window.foothold.c.map.w + 18].structure, stores: window.foothold.c.stores }));
+check(takenBack.wall === null && takenBack.stores === storesBefore, 'the wall is gone and its store is back', JSON.stringify(takenBack));
+await page.selectOption('#jobs select[data-col="okafor"]', 'build');
+await wait(200);
+
 console.log('• sound');
 await page.mouse.click(640, 400);
 const ctx = await page.evaluate(async () => {

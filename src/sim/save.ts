@@ -1,7 +1,7 @@
 // Saving is a snapshot of the campaign: all of its state is plain data (including the
 // random generator's state), so a restored campaign continues exactly as the original would.
 
-import { startingPods } from './campaign';
+import { fillPayers, startingPods } from './campaign';
 import type { AdaptationId, Campaign } from './types';
 
 /** Bump when the shape of Campaign changes in a way old saves cannot be read into. */
@@ -35,6 +35,8 @@ export function deserialize(text: string | null): SaveFile | null {
       c.stores += c.salvage;
       c.salvage = 0;
     }
+    // Saves from before build points had owners: say who paid for what was placed.
+    fillPayers(c);
     return { ...f, known: Array.isArray(f.known) ? f.known : [] };
   } catch {
     return null;

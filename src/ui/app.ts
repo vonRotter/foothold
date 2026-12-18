@@ -10,13 +10,18 @@ import {
   concludeAttack,
   dropBuilding,
   finishBuildPhase,
+  jobTakesBack,
   material,
   newCampaign,
   notEnoughStores,
   placeWall,
+  placementsPhrase,
+  pointsOf,
+  pointsUsedBy,
   repairBuilding,
   reportAvailable,
   setJob,
+  takeBackMessage,
   undoAt,
   undoLast,
   workshopStaffed,
@@ -830,7 +835,7 @@ export class App {
       <h2>Build, then hold</h2>
       <div class="help">
         <div><h4>Building</h4><p>Before each mission, put up walls, repair, or drop a building from orbit. Walls and repairs cost <b>build points</b> and <b>stores</b>; buildings cost stores. Each button shows its cost.</p></div>
-        <div><h4>Stores and jobs</h4><p><b>Stores</b> are the colony's one supply: each kill and each cargo pod adds some. After the first mission each colonist gets a <b>job</b>: Build (gives build points), Heal, Rest, or work in a building.</p></div>
+        <div><h4>Stores and jobs</h4><p><b>Stores</b> are the colony's one supply: each kill and each cargo pod adds some. After the first mission each colonist gets a <b>job</b>: Build (gives build points), Heal, Rest, or work in a building. A builder's points are their own: change their job and what their points paid for comes down again.</p></div>
         <div><h4>Your turn</h4><p>Each colonist has <b>two actions</b>. A <b>blue</b> tile costs one, a <b>yellow</b> tile both. Shooting ends that colonist's turn, so move first. <span class="k">Space</span> ends your turn.</p></div>
         <div><h4>Cover and walls</h4><p>Blue plates are full cover, yellow half. Walls block sight, but a colonist standing <b>right behind</b> one leans out to shoot and keeps its cover.</p></div>
         <div><h4>Shooting</h4><p>Click a <b>red-framed</b> enemy, then a body part (<span class="k">1</span>–<span class="k">4</span>). The number is the real chance. Hover an enemy to see why you can't hit it.</p></div>
@@ -1788,14 +1793,25 @@ export class App {
       const job = c.build!.jobs[col.id] ?? { kind: 'rest' };
       const opts = this.jobOptions(col.id).map((o) => `<option value="${o.value}" ${o.value === this.jobValue(job) ? 'selected' : ''}>${esc(o.label)}</option>`).join('');
       const scars = col.scars.length ? ` · ${col.scars.map((s) => SCARS[s].name).join(', ')}` : '';
-      return `<div class="job"><canvas data-portrait="${col.id}"></canvas><div class="who">${esc(col.name.split(' ')[0])}<span>${ROLES[col.role].name} · ${col.hp}/${col.maxHp}${esc(scars)}</span></div><select data-col="${col.id}">${opts}</select></div>`;
+      // Build points are the builder's own: show how many of theirs are spent.
+      const used = pointsUsedBy(c, col.id);
+      const pts = job.kind === 'build' ? ` · ${used}/${pointsOf(c, col.id)} points used` : '';
+      return `<div class="job"><canvas data-portrait="${col.id}"></canvas><div class="who">${esc(col.name.split(' ')[0])}<span>${ROLES[col.role].name} · ${col.hp}/${col.maxHp}${esc(scars)}${pts}</span></div><select data-col="${col.id}">${opts}</select></div>`;
     }).join('');
     el.innerHTML = `<h4>Jobs this phase</h4>${rows}`;
     el.querySelectorAll<HTMLCanvasElement>('canvas[data-portrait]').forEach((cv) => drawPortrait(cv, c.colonists.find((x) => x.id === cv.dataset.portrait)!));
     el.querySelectorAll<HTMLSelectElement>('select[data-col]').forEach((s) => (s.onchange = () => {
-      const why = setJob(c, s.dataset.col!, this.parseJob(s.value));
+      const id = s.dataset.col!;
+      const job = this.parseJob(s.value);
+      const back = jobTakesBack(c, id, job);
+      const why = setJob(c, id, job);
       if (why) this.toast(why);
-      else this.autosave();
+      else if (back.length) {
+        // Their points paid for this; without the points it comes down. Say so.
+        this.toast(takeBackMessage(c, id, back), 'info');
+        this.feed(takeBackMessage(c, id, back), 'colony');
+        this.afterBuildChange();
+      } else this.autosave();
       this.renderAll();
     }));
   }
@@ -1822,6 +1838,13 @@ export class App {
     }
     if (canTrain(col)) {
       for (const r of Object.keys(ROLES) as RoleId[]) if (r !== col.role) out.push({ value: `train:${r}`, label: `Retrain: ${ROLES[r].name.toLowerCase()}` });
+    }
+    // A builder whose points are spent: say what each other job would take back, before it happens.
+    if (c.build) {
+      for (const o of out) {
+        const back = jobTakesBack(c, colId, this.parseJob(o.value));
+        if (back.length) o.label += ` · takes back ${placementsPhrase(back)}`;
+      }
     }
     return out;
   }
