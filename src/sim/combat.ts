@@ -27,7 +27,10 @@ import {
   dist,
   hasLos,
   inBounds,
+  sightBlocker,
+  type SightBlocker,
   key,
+  lineTiles,
   samePos,
   tileAt,
   touchesBuilding,
@@ -433,14 +436,31 @@ export function moveProblem(c: Campaign, id: string, to: Vec): string | null {
   if (u.downed) return `${who} is down and cannot move.`;
   if (u.actions === 0) return `${who} has no actions left this turn. Shooting and overwatch end a colonist's turn.`;
   if (samePos(to, u.pos)) return `${who} is already there.`;
-  if (!inBounds(c.map, to.x, to.y) || !canStand(c.map, to)) return 'No one can stand there.';
+  if (!inBounds(c.map, to.x, to.y)) return 'No one can stand there.';
+  if (tileAt(c.map, to.x, to.y).base === 'water') return `Deep water: no one can wade it. ${fordAdvice(c, u.pos)}`;
+  if (!canStand(c.map, to)) return 'No one can stand there.';
   if (occupiedAt(b, to)) return 'Someone is already standing there.';
   const range = moveRange(c, id);
   if (range.walk.some((p) => samePos(p, to)) || range.dash.some((p) => samePos(p, to))) return null;
   if (col.scars.includes('shell_shock') && liveCreatures(b).some((k) => !k.burrowed && adjacent(k.pos, to))) return `Shell shock: ${who} will not stop next to a creature.`;
+  // The river between: say so, and where to cross.
+  if (lineTiles(u.pos, to).some((p) => tileAt(c.map, p.x, p.y).base === 'water')) return `Out of reach: the river is in the way. ${fordAdvice(c, u.pos)}`;
   if (u.actions === 1) return `Out of reach with one action left. ${who} can only use the blue tiles now.`;
   if (!unitStats(col).canDash) return `Out of reach. Burned lungs: ${who} cannot dash, so only the blue tiles are in reach.`;
   return 'Out of reach. Blue tiles cost one action; yellow tiles cost both.';
+}
+
+/** Where the nearest ford is, from here, for messages about the river. */
+export function fordAdvice(c: Campaign, from: Vec): string {
+  let best: Vec | null = null;
+  for (let y = 0; y < c.map.h; y++)
+    for (let x = 0; x < c.map.w; x++)
+      if (tileAt(c.map, x, y).base === 'ford' && (!best || dist(from, { x, y }) < dist(from, best))) best = { x, y };
+  if (!best) return '';
+  const dx = best.x - from.x;
+  const dy = best.y - from.y;
+  const dir = [dy < -2 ? 'north' : dy > 2 ? 'south' : '', dx < -2 ? 'west' : dx > 2 ? 'east' : ''].join('');
+  return `Cross at a ford, where stepping stones mark the shallows: the nearest is ${dir ? `${Math.round(dist(from, best))} tiles ${dir}` : 'right here'}.`;
 }
 
 export function moveUnit(c: Campaign, id: string, to: Vec): BattleEvent[] | null {
@@ -522,8 +542,32 @@ export function targetProblem(c: Campaign, id: string, weapon: WeaponId, targetI
   const d = dist(at, k.pos);
   if (d > w.range) return `Out of range: it is ${Math.round(d)} tiles away and the ${w.name.toLowerCase()} reaches ${w.range}.`;
   if (d > st.sight) return `Too far for ${who} to see: ${st.sight} tiles with a lost eye.`;
-  if (!hasLos(c.map, at, k.pos, st.sight)) return 'No line of sight: rock, a wall, a building, thorn or higher ground is in the way.';
+  const block = sightBlocker(c.map, at, k.pos);
+  if (block) return blockedShot(c, block, at, k.pos, who);
   return null;
+}
+
+/** "A wall", "Rock", "The habitat": what blocks a line of sight, for messages. */
+export function blockerName(c: Campaign, b: SightBlocker): string {
+  if (b.kind === 'building' && b.buildingId) return capitalise(buildingName(c, b.buildingId));
+  return { wall: 'A wall', rock: 'Rock', building: 'A building', thorn: 'Thorn', ground: 'Higher ground' }[b.kind];
+}
+
+/**
+ * Why a shot is blocked, naming what is in the way and what to do about it. Distinct from
+ * being out of range: the target is close enough, but something stands between.
+ */
+function blockedShot(c: Campaign, b: SightBlocker, from: Vec, to: Vec, who: string): string {
+  const what = blockerName(c, b);
+  const straight = b.pos.x === from.x || b.pos.y === from.y;
+  if (adjacent(b.pos, from) && straight) {
+    // Right in front, and still blocked: both side tiles are closed, so there is nowhere to lean out.
+    return `${what} is right in front of ${who}, and both sides are closed, so ${who} cannot lean out past it. Move to a spot with an open side.`;
+  }
+  if (adjacent(b.pos, to)) return `No clear shot: it is right behind ${what.charAt(0).toLowerCase() + what.slice(1)}. Move to see it from another side.`;
+  if (b.kind === 'ground') return `No clear shot: higher ground is in the way. Move, or get up high.`;
+  const n = Math.round(dist(from, b.pos));
+  return `No clear shot: ${what.charAt(0).toLowerCase() + what.slice(1)} is in the way, ${n} tiles out. Stand right next to it to lean out past it, or move around it.`;
 }
 
 export function shotBreakdown(c: Campaign, id: string, weapon: WeaponId, targetId: string, part: BodyPart, reaction = false, from?: Vec): ShotBreakdown {

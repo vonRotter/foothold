@@ -55,7 +55,10 @@ kbd { font: 12px var(--mono); color: var(--muted); }
 #objective .row { display: flex; justify-content: space-between; gap: 12px; color: var(--muted); font-size: 14px; }
 #objective .row b { color: var(--text); font-weight: 600; }
 #objective .wave { color: var(--world); }
-#objective .meter { height: 4px; background: rgba(255,255,255,0.08); margin: 4px 0 6px; }
+#objective .meter { height: 8px; background: rgba(255,255,255,0.1); margin: 4px 0 2px; }
+#objective .meter.low > div, #objective .meter.hit > div { background: var(--danger); }
+#objective .meter.hit { animation: hitpulse 1s ease-in-out 3; }
+@keyframes hitpulse { 50% { box-shadow: 0 0 0 2px rgba(224, 68, 58, 0.6); } }
 #objective .meter > div { height: 100%; background: var(--colony); }
 
 /* ---------------------------------------------------------------- top right: hostiles + log */
@@ -165,6 +168,7 @@ kbd { font: 12px var(--mono); color: var(--muted); }
 .part .pct { font: 700 24px var(--mono); }
 .part .pname { font-weight: 600; font-size: 14px; }
 .part .eff { color: var(--muted); font-size: 13px; }
+.part .eff .kill { color: #ffd3a8; font-weight: 600; }
 .part kbd { float: right; }
 .breakdown { margin-top: 8px; font: 13px var(--mono); color: var(--muted); display: flex; flex-wrap: wrap; gap: 4px 10px; }
 .breakdown .neg { color: #e6a3a0; }
@@ -222,7 +226,10 @@ kbd { font: 12px var(--mono); color: var(--muted); }
 #tooltip .colony { color: #ffc070; }
 #tooltip .bad { color: #ffb4ae; }
 #tooltip .good { color: #a8e0b4; }
-#toast { position: absolute; bottom: 92px; left: 50%; transform: translateX(-50%); background: var(--panel-solid); border: 1px solid var(--danger); padding: 6px 12px; z-index: 25; }
+#toast { position: absolute; bottom: 140px; left: 50%; transform: translateX(-50%); max-width: min(640px, calc(100vw - 24px)); background: var(--panel-solid); border: 1px solid var(--danger); border-left: 3px solid var(--danger); padding: 6px 12px; z-index: 25; font-size: 15px; pointer-events: none; }
+#toast.info { border-color: var(--tac); }
+#hint .alert { color: #ffb4ae; margin-bottom: 3px; }
+#hint .alert b { color: #ffd0c4; }
 
 @media (max-width: 900px) {
   #squad { width: 200px; }

@@ -24,6 +24,7 @@ import {
 import {
   areaTiles,
   beginBattle,
+  blockerName,
   buildingName,
   canDeployAt,
   canStabilize,
@@ -52,7 +53,7 @@ import {
   type BattleEvent,
 } from '../sim/combat';
 import { ADAPTATIONS, BUILDINGS, COSTS, DROPPABLE, PARTS, PART_ORDER, REPAIR_HP, ROLES, SCARS, SPECIES, WEAPONS } from '../sim/data';
-import { CENTER, COLONY_RADIUS, adjacent, coverAgainst, inColony, samePos, tileAt } from '../sim/map';
+import { CENTER, COLONY_RADIUS, adjacent, coverAgainst, inColony, samePos, sightBlocker, tileAt } from '../sim/map';
 import { chooseIntent, dissectionReport } from '../sim/mind';
 import { canStand, pathTo, reach } from '../sim/path';
 import type { AdaptationId, AttackSummary, BodyPart, BuildingKind, Campaign, Job, RoleId, Vec, WeaponId } from '../sim/types';
@@ -73,6 +74,10 @@ const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getEleme
 
 function capitalize(s: string): string {
   return s.charAt(0).toUpperCase() + s.slice(1);
+}
+
+function lowerFirst(s: string): string {
+  return s.charAt(0).toLowerCase() + s.slice(1);
 }
 
 function esc(s: string): string {
@@ -115,6 +120,11 @@ export class App {
   lastPainted: string | null = null;
 
   lastSummary: AttackSummary | null = null;
+  /** Buildings gnawed during the last enemy phase, for the warning line. */
+  private gnawed = new Set<string>();
+  /** End-turn presses the player has confirmed with colonists still able to act. */
+  private endTurnConfirms = 0;
+  private endTurnArmed = false;
   /** The first wave's approach as last shown in the build phase, to say when building changes it. */
   private predicted: string | null = null;
   logOpen = false;
@@ -143,6 +153,17 @@ export class App {
       if (b && !b.disabled) sfx('click');
     }, { capture: true });
     this.scene.onCameraMove = () => this.followCamera();
+    this.scene.labelAvoid = () =>
+      [...document.querySelectorAll('#feed div:not(.fade)')].map((d) => {
+        const r = d.getBoundingClientRect();
+        return { x0: r.left, y0: r.top, x1: r.right, y1: r.bottom };
+      });
+    // A message stays until the player does something else (or about six seconds pass).
+    for (const ev of ['keydown', 'pointerdown'] as const) {
+      window.addEventListener(ev, () => {
+        if (performance.now() - this.toastAt > 300) $('toast').hidden = true;
+      }, { capture: true });
+    }
     this.pad = new Pad({
       cursor: (dx, dy) => this.padMove(dx, dy),
       pan: (r, f) => this.scene.nudge(r * 14, f * 14),
@@ -388,11 +409,14 @@ export class App {
 
   async run(events: BattleEvent[] | null) {
     if (!events) return;
+    this.endTurnArmed = false;
     this.busy = true;
     this.target = null;
     this.renderAll();
     await this.scene.play(this.c, events, (e) => {
       this.eventSound(e);
+      if (e.t === 'phase' && e.phase === 'enemy') this.gnawed.clear();
+      if (e.t === 'gnaw') this.gnawed.add(e.building);
       if (e.t === 'log') this.feed(e.text, e.tone ?? 'neutral');
       if (e.t === 'phase') this.logRule(e.phase === 'enemy' ? `Turn ${e.turn} · the world moves` : `Turn ${e.turn}`);
       if (e.t === 'phase' || e.t === 'arrive') {
@@ -546,7 +570,7 @@ export class App {
       this.renderAll();
     } else if (k === ' ' || k === 'enter') {
       e.preventDefault();
-      void this.run(endTurn(this.c));
+      this.requestEndTurn();
     } else if (k === 'f') {
       this.scene.speed = this.scene.speed === 1 ? 2.5 : 1;
       this.renderCorner();
@@ -561,6 +585,26 @@ export class App {
     } else if (k === 'o' && this.selected) {
       void this.run(overwatch(this.c, this.selected));
     }
+  }
+
+  /**
+   * End the turn. With colonists still able to act, the first press only says so and a second
+   * press ends it; once the player has confirmed a few times, it stops asking.
+   */
+  private requestEndTurn() {
+    const b = this.c.battle;
+    if (!b || b.phase !== 'player' || this.busy) return;
+    const idle = b.units.filter((u) => !u.downed && u.actions > 0);
+    if (idle.length && this.endTurnConfirms < 3 && !this.endTurnArmed) {
+      this.endTurnArmed = true;
+      const names = idle.map((u) => this.c.colonists.find((x) => x.id === u.colonistId)!.name.split(' ')[0]);
+      const list = names.length < 2 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+      this.toast(`${list} can still act this turn. Press Space (or End turn) again to end it anyway.`, 'info');
+      return;
+    }
+    if (idle.length && this.endTurnArmed) this.endTurnConfirms += 1;
+    this.endTurnArmed = false;
+    void this.run(endTurn(this.c));
   }
 
   private onPointerMove(e: PointerEvent) {
@@ -809,7 +853,7 @@ export class App {
       else if (this.target) html = ''; // The target panel says what to do and covers this spot.
       else if (this.aim.kind === 'throw') html = `Click a tile within ${WEAPONS[this.aim.weapon].range} tiles to throw. <b>Esc</b> or right-click to cancel.`;
       else if (!u || !col) html = 'Select a colonist: click them or press <b>Tab</b>.';
-      else if (u.downed) html = `${who} is down. A colonist standing next to them can <b>stabilise</b> them.`;
+      else if (u.downed) html = u.stabilized ? `${who} is down but stable. They will get up after the mission.` : `${who} is down. Move someone next to ${who} and press <b>Stabilise</b>.`;
       else if (u.actions === 0) {
         const waiting = b.units.filter((x) => !x.downed && x.actions > 0).length;
         html = waiting
@@ -818,12 +862,13 @@ export class App {
       }
       else {
         const shootable = liveCreatures(b).some((k) => !k.burrowed && this.weaponsFor(k.id).length);
-        const nearest = liveCreatures(b).filter((k) => !k.burrowed).map((k) => Math.hypot(k.pos.x - u.pos.x, k.pos.y - u.pos.y)).sort((p, q) => p - q)[0];
         const acts = u.actions === 2 ? '<b>2 actions</b>: click a blue tile to move, yellow to dash' : '<b>1 action</b> left: move to a blue tile';
+        const why = shootable ? null : this.noShotReason(u.colonistId);
+        const ow = this.abilities().findIndex((x) => x.name === 'Overwatch') + 1;
         const shoot = shootable
           ? ', or click a <b>red-framed</b> enemy to shoot (ends the turn).'
-          : nearest !== undefined
-            ? `. <span class="warn">Nothing in range yet (nearest creature ${Math.round(nearest)} tiles).</span> Move, or <b>O</b> to keep watch: ${who} shoots the first creature that comes into sight.`
+          : why
+            ? `. <span class="warn">${esc(why.short)}</span> ${why.blocked ? 'Move' : 'Move closer'}, or press <b>${ow}</b> for Overwatch: ${who} shoots the first creature that comes into sight.`
             : '.';
         html = `${who}: ${acts}${shoot}`;
         // A cargo pod within reach is worth a mention, when there is nothing to shoot.
@@ -833,9 +878,56 @@ export class App {
           if (pod) html += ` <span class="cargo">A cargo pod is in reach (+${pod.stores} stores): walk onto it.</span>`;
         }
       }
+      // Warnings come first, whoever is selected: someone bleeding out, the target under attack.
+      const warn = this.mode === 'battle' && b.phase === 'player' && !this.busy && !this.target ? this.battleWarning() : '';
+      if (warn) html = `<div class="alert">${warn}</div>${html}`;
     }
     el.hidden = !html;
     el.innerHTML = html;
+    this.placeToast();
+  }
+
+  /**
+   * Why the selected colonist has nothing to shoot, about the nearest creature: out of range
+   * (with the reach), or what blocks the view. `full` is the whole reason, for a toast.
+   */
+  private noShotReason(colonistId: string): { short: string; full: string; blocked: boolean } | null {
+    const b = this.c.battle!;
+    const u = b.units.find((x) => x.colonistId === colonistId)!;
+    const st = unitStats(this.c.colonists.find((x) => x.id === colonistId)!);
+    const guns = st.weapons.filter((w) => !WEAPONS[w].area && !WEAPONS[w].melee).sort((p, q) => WEAPONS[q].range - WEAPONS[p].range);
+    const near = liveCreatures(b).filter((k) => !k.burrowed).sort((p, q) => Math.hypot(p.pos.x - u.pos.x, p.pos.y - u.pos.y) - Math.hypot(q.pos.x - u.pos.x, q.pos.y - u.pos.y))[0];
+    if (!near || !guns.length) return null;
+    const w = guns[0];
+    const d = Math.round(Math.hypot(near.pos.x - u.pos.x, near.pos.y - u.pos.y));
+    const full = targetProblem(this.c, colonistId, w, near.id) ?? '';
+    const block = Math.hypot(near.pos.x - u.pos.x, near.pos.y - u.pos.y) <= Math.min(WEAPONS[w].range, st.sight) ? sightBlocker(this.c.map, u.pos, near.pos) : null;
+    if (block) return { short: `No clear shot: ${lowerFirst(blockerName(this.c, block))} is in the way of the nearest creature (${d} tiles).`, full, blocked: true };
+    return { short: `Nothing in range yet: the nearest creature is ${d} tiles away, and the ${WEAPONS[w].name.toLowerCase()} reaches ${WEAPONS[w].range}.`, full, blocked: false };
+  }
+
+  /** The most urgent warning in battle, for the top of the hint line, or ''. */
+  private battleWarning(): string {
+    const c = this.c;
+    const b = c.battle!;
+    const bleeding = b.units.filter((x) => x.downed && !x.stabilized).sort((p, q) => p.bleed - q.bleed);
+    if (bleeding.length) {
+      const u = bleeding[0];
+      const who = esc(c.colonists.find((x) => x.id === u.colonistId)!.name.split(' ')[0]);
+      const then = b.attack === 1 ? 'they will be carried back badly hurt' : 'they die';
+      const more = bleeding.length > 1 ? ` (${bleeding.length - 1} more down)` : '';
+      return `${who} is bleeding out: ${u.bleed} turn${u.bleed === 1 ? '' : 's'} left${more}. Move someone next to ${who} and press <b>Stabilise</b>, or ${then}.`;
+    }
+    if (b.intent.kind === 'building') {
+      const id = b.intent.buildingId;
+      const bld = c.buildings.find((x) => x.id === id);
+      if (bld && !bld.destroyed && (this.gnawed.has(id) || bld.hp * 2 < bld.maxHp)) {
+        const name = capitalize(buildingName(c, id));
+        const then = b.attack === 1 ? 'If it falls, the mission is lost.' : 'If it falls, it is gone for good.';
+        return `${name} ${this.gnawed.has(id) ? 'is under attack' : 'is badly damaged'}: ${bld.hp}/${bld.maxHp}. ${then}`;
+      }
+    }
+    return '';
   }
 
   /**
@@ -848,14 +940,16 @@ export class App {
     const build = c.build!;
     const left = buildPointsLeft(c);
     const pts = `${left} build point${left === 1 ? '' : 's'}`;
+    const tool = this.tool ? `<b>${esc(this.buildTools().find((t) => t.tool === this.tool)?.name ?? '')}</b>: ` : '';
     if (this.tool === 'lowwall' || this.tool === 'wall') {
-      if (left < COSTS[this.tool].bp) return 'No build points left. <b>Esc</b> to put the tool down, then <b>Next mission</b>.';
-      if (material(c) < COSTS[this.tool].stores) return 'No stores left for walls. Click a new wall to take it back, or <b>Esc</b> to put the tool down.';
-      return `Click or drag on the ground inside the dashed line to build. Click a new wall again to take it back. ${pts} left.`;
+      const st = material(c);
+      if (left < COSTS[this.tool].bp) return `${tool}no build points left. <b>Esc</b> to put the tool down, then <b>Next mission</b>.`;
+      if (st < COSTS[this.tool].stores) return `${tool}no stores left for walls. Click a new wall to take it back, or <b>Esc</b> to put the tool down.`;
+      return `${tool}click or drag inside the dashed line. ${COSTS[this.tool].stores} store${COSTS[this.tool].stores === 1 ? '' : 's'} each; ${pts} and ${st} store${st === 1 ? '' : 's'} left. Click a new wall to take it back. <b>Esc</b> to put the tool down.`;
     }
-    if (this.tool === 'clear') return 'Click the pink thorn to cut it back: it eats the cover walls give. <b>Esc</b> to put the tool down.';
-    if (this.tool === 'repair') return 'Click a damaged building to repair it. <b>Esc</b> to put the tool down.';
-    if (this.tool?.startsWith('drop:')) return 'Click clear, level ground inside the dashed line to drop it there. <b>Esc</b> to put it down.';
+    if (this.tool === 'clear') return `${tool}click the pink thorn to cut it back: it eats the cover walls give. Free, ${pts} left. <b>Esc</b> to put the tool down.`;
+    if (this.tool === 'repair') return `${tool}click a damaged building to repair it. <b>Esc</b> to put the tool down.`;
+    if (this.tool?.startsWith('drop:')) return `${tool}click clear, level ground inside the dashed line to drop it there. <b>Esc</b> to put it down.`;
     const walls = build.placed.filter((p) => p.kind === 'wall').length;
     const stores = material(c);
     const from = this.c.map.approaches.find((a) => a.id === predictFirstWave(c).approach)!.name;
@@ -1113,7 +1207,7 @@ export class App {
       case 'y':
         if (this.mode === 'build') return this.briefing();
         if (this.mode === 'deploy') return void this.startMission();
-        if (battle) return void this.run(endTurn(this.c));
+        if (battle) return this.requestEndTurn();
         return;
       case 'lb':
       case 'rb':
@@ -1174,7 +1268,7 @@ export class App {
     const list = liveCreatures(b)
       .filter((k) => !k.burrowed && this.weaponsFor(k.id).length > 0)
       .sort((p, q) => Math.hypot(p.pos.x - u.pos.x, p.pos.y - u.pos.y) - Math.hypot(q.pos.x - u.pos.x, q.pos.y - u.pos.y));
-    if (!list.length) return this.toast('No enemy in range or sight. Move closer, or use Overwatch.');
+    if (!list.length) return this.toast(this.noShotReason(u.colonistId)?.full || 'Nothing to shoot yet.');
     const i = list.findIndex((k) => k.id === this.target);
     this.openTarget(list[(i + 1) % list.length].id);
   }
@@ -1247,13 +1341,36 @@ export class App {
     if (u && cycle) this.scene.focus(u.pos);
   }
 
-  private toast(text: string) {
-    sfx('deny');
+  private toastAt = -1e9;
+  private toastTimer = 0;
+
+  /**
+   * A short message just above the hint line (or the target panel). It stays about six
+   * seconds, or until the next key or click. 'deny' is a refusal (red, with a sound).
+   */
+  private toast(text: string, kind: 'deny' | 'info' = 'deny') {
+    if (!text) return;
+    if (kind === 'deny') sfx('deny');
     const el = $('toast');
     el.textContent = text;
+    el.className = kind;
     el.hidden = false;
-    clearTimeout((el as unknown as { _t: number })._t);
-    (el as unknown as { _t: number })._t = window.setTimeout(() => (el.hidden = true), 2400);
+    this.toastAt = performance.now();
+    this.placeToast();
+    clearTimeout(this.toastTimer);
+    this.toastTimer = window.setTimeout(() => (el.hidden = true), 6000);
+  }
+
+  /** Keep the toast above whatever sits over the bar: the hint line or the target panel. */
+  private placeToast() {
+    const el = $('toast');
+    if (el.hidden) return;
+    let top = window.innerHeight - 92;
+    for (const id of ['hint', 'targetpanel']) {
+      const x = $(id);
+      if (!x.hidden) top = Math.min(top, x.getBoundingClientRect().top);
+    }
+    el.style.bottom = `${window.innerHeight - top + 8}px`;
   }
 
   /** A short message at the top of the screen that fades; everything also goes to the log. */
@@ -1340,7 +1457,11 @@ export class App {
     if (!b) return;
     const what = b.intent.kind === 'building' ? buildingName(c, b.intent.buildingId) : 'the colonists';
     const bld = b.intent.kind === 'building' ? c.buildings.find((x) => x.id === (b.intent as { buildingId: string }).buildingId) : null;
-    const meter = bld ? `<div class="meter"><div style="width:${(100 * bld.hp) / bld.maxHp}%"></div></div>` : '';
+    const low = !!bld && bld.hp * 2 < bld.maxHp;
+    const hit = !!bld && this.gnawed.has(bld.id) && this.mode === 'battle';
+    const meter = bld
+      ? `<div class="meter${low ? ' low' : ''}${hit ? ' hit' : ''}"><div style="width:${(100 * bld.hp) / bld.maxHp}%"></div></div><div class="row"><span>${esc(capitalize(what))}${hit ? ' · under attack' : ''}</span><b class="${low || hit ? 'empty' : ''}">${bld.destroyed ? 'destroyed' : `${bld.hp}/${bld.maxHp}`}</b></div>`
+      : '';
     if (this.mode === 'deploy') {
       el.innerHTML = `
         <div class="kicker">Mission ${b.attack} of ${c.totalAttacks} · deployment</div>
@@ -1453,7 +1574,9 @@ export class App {
             // Nothing to shoot: say so, and stay ready to move.
             this.aim = { kind: 'move' };
             const near = liveCreatures(b).filter((q) => !q.burrowed).sort((p, q) => Math.hypot(p.pos.x - u.pos.x, p.pos.y - u.pos.y) - Math.hypot(q.pos.x - u.pos.x, q.pos.y - u.pos.y))[0];
-            this.toast(near ? `Nothing to shoot with the ${def.name.toLowerCase()}. Nearest: ${targetProblem(this.c, u.colonistId, w, near.id)} Move closer, or use Overwatch.` : 'Nothing to shoot yet.');
+            const why = near ? targetProblem(this.c, u.colonistId, w, near.id) ?? '' : '';
+            const ow = this.abilities().findIndex((x) => x.name === 'Overwatch') + 1;
+            this.toast(near ? `Nothing to shoot with the ${def.name.toLowerCase()}. ${why}${/^Out of range/.test(why) ? ` Move closer, or press ${ow} for Overwatch.` : ''}` : 'Nothing to shoot yet.');
           }
           this.renderAll();
         },
@@ -1497,8 +1620,8 @@ export class App {
     const out: ReturnType<App['buildTools']> = [
       { tool: 'lowwall', name: 'Low wall', icon: 'lowwall', cost: st(COSTS.lowwall.stores), sub: `Half cover, can be vaulted. Costs ${pts(COSTS.lowwall.bp)} and ${st(COSTS.lowwall.stores)}. Drag to paint; click again to undo.`, disabled: false, why: have < COSTS.lowwall.stores ? short(COSTS.lowwall.stores) : noPts(COSTS.lowwall.bp) },
       { tool: 'wall', name: 'Full wall', icon: 'wall', cost: st(COSTS.wall.stores), sub: `Full cover, blocks movement and sight; a colonist right behind it leans out to shoot. Costs ${pts(COSTS.wall.bp)} and ${st(COSTS.wall.stores)}.`, disabled: !ws, why: !ws ? 'Needs a workshop, with the engineer\'s job set to Staff workshop.' : have < COSTS.wall.stores ? short(COSTS.wall.stores) : noPts(COSTS.wall.bp) },
-      { tool: 'clear', name: 'Clear thorn', icon: 'clear', cost: 'free', sub: `Cut back the world's growth. Costs ${pts(COSTS.clear.bp)}, no stores.`, disabled: false, why: noPts(COSTS.clear.bp) },
-      { tool: 'repair', name: 'Repair', icon: 'repair', cost: st(COSTS.repair.stores), sub: `Click a building: +${REPAIR_HP} HP for ${pts(COSTS.repair.bp)} and ${st(COSTS.repair.stores)}.`, disabled: false, why: have < COSTS.repair.stores ? short(COSTS.repair.stores) : noPts(COSTS.repair.bp) },
+      { tool: 'clear', name: 'Clear thorn', icon: 'clear', cost: 'free', sub: `Cut back the world's growth. Costs ${pts(COSTS.clear.bp)}, no stores.`, disabled: !!noPts(COSTS.clear.bp), why: noPts(COSTS.clear.bp) },
+      { tool: 'repair', name: 'Repair', icon: 'repair', cost: st(COSTS.repair.stores), sub: `Click a building: +${REPAIR_HP} HP for ${pts(COSTS.repair.bp)} and ${st(COSTS.repair.stores)}.`, disabled: have < COSTS.repair.stores || left < COSTS.repair.bp, why: have < COSTS.repair.stores ? short(COSTS.repair.stores) : noPts(COSTS.repair.bp) },
     ];
     for (const kind of DROPPABLE) {
       const def = BUILDINGS[kind];
@@ -1541,7 +1664,8 @@ export class App {
         add({
           ...t,
           disabled: false,
-          off: t.disabled,
+          // Greyed whenever it cannot act now; walls stay selectable, to click new ones away.
+          off: t.disabled || !!t.why,
           sub: t.why ? `${t.sub}\n${t.why}` : t.sub,
           active: this.tool === t.tool,
           key: String(i + 1),
@@ -1554,7 +1678,6 @@ export class App {
         if (i >= 0) bar.querySelectorAll('.ab')[i]?.classList.add('padfocus');
       }
       add({ name: 'Undo', icon: 'undo', sub: 'Undo the last thing placed this phase (Z). Drops cannot be undone.', disabled: !this.c.build?.placed.length, active: false, key: 'Z', onClick: () => undoLast(this.c) && this.afterBuildChange() });
-      if (this.tool) bar.insertAdjacentHTML('beforeend', `<div class="bar-note">${esc(this.buildTools().find((t) => t.tool === this.tool)?.name ?? '')} · Esc to put down</div>`);
       return;
     }
     if (this.mode === 'deploy') return;
@@ -1590,7 +1713,7 @@ export class App {
       };
       el.appendChild(sp);
       const b = this.c.battle!;
-      btn('End turn', 'Space', 'endturn', () => void this.run(endTurn(this.c)), this.busy || b.phase !== 'player');
+      btn('End turn', 'Space', 'endturn', () => this.requestEndTurn(), this.busy || b.phase !== 'player');
     }
   }
 
@@ -1613,7 +1736,8 @@ export class App {
     const flags = [k.slowed ? 'slowed' : '', k.blinded > 0 ? 'blind' : '', k.burning ? 'burning' : ''].filter(Boolean).join(', ');
     const parts = PART_ORDER.map((part, i) => {
       const bd = shotBreakdown(this.c, this.selected!, w, k.id, part);
-      const dmg = bd.damage >= 99 ? 'kills' : `${bd.damage} dmg`;
+      // Say when a hit is enough to kill, not only for the head: a torso hit often is.
+      const dmg = bd.damage >= 99 ? 'kills' : bd.damage >= k.hp ? `${bd.damage} dmg · <b class="kill">kills</b>` : `${bd.damage} dmg`;
       const focus = this.pad.active && part === this.hoverPart ? ' padfocus' : '';
       return `<button class="part${focus}" data-part="${part}"><kbd>${i + 1}</kbd><div class="pname">${PARTS[part].name}</div><div class="pct">${bd.chance}%</div><div class="eff">${dmg}${bd.effect && bd.effect !== 'kills' ? ` · ${bd.effect}` : ''}</div></button>`;
     }).join('');
@@ -1628,6 +1752,7 @@ export class App {
       <div class="breakdown">${brk(this.hoverPart)}</div>
       <div class="howto">${this.pad.active ? '<b>◀ ▶</b> pick a body part, <b>A</b> to shoot, <b>LT</b>/<b>RT</b> weapon, <b>X</b> next enemy, <b>B</b> cancel' : 'Click a body part or press <b>1</b>–<b>4</b> to shoot. <b>Esc</b> or right-click to cancel.'}</div>`;
     p.hidden = false;
+    this.placeToast();
     p.querySelectorAll<HTMLButtonElement>('[data-w]').forEach((el) => (el.onclick = () => {
       this.targetWeapon = el.dataset.w as WeaponId;
       this.renderTargetPanel();

@@ -320,6 +320,9 @@ export class Scene3D {
     return null;
   }
 
+  /** Screen areas (HUD message lines) that wave labels must not cover. */
+  labelAvoid: (() => { x0: number; y0: number; x1: number; y1: number }[]) | null = null;
+
   /** Called after any frame in which the camera moved (pan, rotate, zoom, or a glide). */
   onCameraMove: (() => void) | null = null;
   private lastCam = new THREE.Vector3();
@@ -796,7 +799,11 @@ export class Scene3D {
       const lw = m.el.offsetWidth / 2 + 8;
       const lh = m.el.offsetHeight / 2 + 8;
       const px = THREE.MathUtils.clamp(((x + 1) / 2) * w, lw, w - lw);
-      const py = THREE.MathUtils.clamp(((1 - y) / 2) * h, lh + 50, h - lh - 120);
+      let py = THREE.MathUtils.clamp(((1 - y) / 2) * h, lh + 50, h - lh - 120);
+      // Never under the HUD's message lines: slide down below them.
+      for (const r of this.labelAvoid?.() ?? []) {
+        if (px + lw - 8 > r.x0 && px - lw + 8 < r.x1 && py + lh - 8 > r.y0 && py - lh + 8 < r.y1) py = r.y1 + lh - 4;
+      }
       m.el.style.transform = `translate(${px}px, ${py}px) translate(-50%, -50%)`;
     }
   }
