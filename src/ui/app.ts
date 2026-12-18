@@ -12,6 +12,7 @@ import {
   finishBuildPhase,
   material,
   newCampaign,
+  notEnoughStores,
   placeWall,
   repairBuilding,
   reportAvailable,
@@ -39,6 +40,7 @@ import {
   nextWave,
   overwatch,
   podAt,
+  predictFirstWave,
   shotBreakdown,
   stabilize,
   startBattle,
@@ -113,6 +115,8 @@ export class App {
   lastPainted: string | null = null;
 
   lastSummary: AttackSummary | null = null;
+  /** The first wave's approach as last shown in the build phase, to say when building changes it. */
+  private predicted: string | null = null;
   logOpen = false;
 
   settings: Settings;
@@ -529,7 +533,10 @@ export class App {
       }
       const tools = this.buildTools();
       const n = Number(k);
-      if (n >= 1 && n <= tools.length && !tools[n - 1].disabled) this.setTool(tools[n - 1].tool);
+      if (n >= 1 && n <= tools.length) {
+        if (tools[n - 1].disabled) this.toast(tools[n - 1].why);
+        else this.setTool(tools[n - 1].tool);
+      }
       return;
     }
     if (this.mode !== 'battle' || this.busy) return;
@@ -605,6 +612,7 @@ export class App {
     this.renderBar();
     this.renderJobs();
     this.renderHint();
+    this.updateWaveMarkers();
     this.updateOverlay();
   }
 
@@ -841,33 +849,54 @@ export class App {
     const left = buildPointsLeft(c);
     const pts = `${left} build point${left === 1 ? '' : 's'}`;
     if (this.tool === 'lowwall' || this.tool === 'wall') {
-      if (left < 1) return 'No build points left. <b>Esc</b> to put the tool down, then <b>Next mission</b>.';
+      if (left < COSTS[this.tool].bp) return 'No build points left. <b>Esc</b> to put the tool down, then <b>Next mission</b>.';
+      if (material(c) < COSTS[this.tool].stores) return 'No stores left for walls. Click a new wall to take it back, or <b>Esc</b> to put the tool down.';
       return `Click or drag on the ground inside the dashed line to build. Click a new wall again to take it back. ${pts} left.`;
     }
     if (this.tool === 'clear') return 'Click the pink thorn to cut it back: it eats the cover walls give. <b>Esc</b> to put the tool down.';
     if (this.tool === 'repair') return 'Click a damaged building to repair it. <b>Esc</b> to put the tool down.';
     if (this.tool?.startsWith('drop:')) return 'Click clear, level ground inside the dashed line to drop it there. <b>Esc</b> to put it down.';
     const walls = build.placed.filter((p) => p.kind === 'wall').length;
+    const stores = material(c);
+    const from = this.c.map.approaches.find((a) => a.id === predictFirstWave(c).approach)!.name;
     if (c.history.length === 0) {
-      if (walls === 0) return 'They will come for the <b>habitat</b>, the big white building. Walls give your colonists cover. Press <b>1</b> for a low wall, then click on the ground near the habitat.';
-      if (left > 0) return `Good: a colonist behind a wall is much harder to hit. ${pts} left. Build more, or press <b>Next mission</b> when you are ready.`;
+      if (walls === 0) return `They will come for the <b>habitat</b>, the big white building, first from <b>${esc(from)}</b> (the red sign). Walls give cover. Press <b>1</b> for a low wall, then click on the ground near the habitat.`;
+      if (stores <= 0) return 'The stores are used up: walls and buildings both cost stores. Undo a wall (<b>Z</b>) to get one back, or press <b>Next mission</b>.';
+      if (left > 0) return `Good: a colonist behind a wall is much harder to hit. ${pts} and ${stores} store${stores === 1 ? '' : 's'} left. Build more, or press <b>Next mission</b> when you are ready.`;
       return 'Everything is built. Press <b>Next mission</b>: you will see what is coming before it starts.';
     }
-    const hurt = c.colonists.find((x) => x.status === 'active' && x.hp < x.maxHp && build.jobs[x.id]?.kind !== 'heal' && build.jobs[x.id]?.kind !== 'rest');
-    if (hurt) return `${esc(hurt.name.split(' ')[0])} is hurt (${hurt.hp}/${hurt.maxHp}). Give them <b>Heal</b> in the jobs list on the left, so they start the next mission stronger.`;
+    // Everyone gets 1 HP back before the mission; only point at Heal when that is not enough.
+    const hurt = c.colonists.find((x) => x.status === 'active' && x.hp + 1 < x.maxHp && build.jobs[x.id]?.kind !== 'heal' && build.jobs[x.id]?.kind !== 'rest');
+    if (hurt) {
+      const who = esc(hurt.name.split(' ')[0]);
+      const bp = build.jobs[hurt.id]?.kind === 'build' ? ` (but then ${who} adds no build points)` : '';
+      return `${who} is hurt (${hurt.hp}/${hurt.maxHp}). Everyone gets 1 HP back before the mission. For more, set ${who}'s job to <b>Heal</b> (+3) in the list on the left${bp}.`;
+    }
     const lab = c.buildings.find((x) => x.kind === 'lab' && !x.destroyed);
     const xeno = c.colonists.find((x) => x.role === 'xenobiologist' && x.status === 'active');
     if (lab && xeno && c.history[c.history.length - 1]?.kills && !reportAvailable(c)) return `Give ${esc(xeno.name.split(' ')[0])} the job <b>Staff xeno lab</b> to find out what the creatures are becoming.`;
     const hab = c.buildings.find((x) => x.kind === 'habitat');
-    if (hab && !hab.destroyed && hab.hp < hab.maxHp && left > 0 && !build.placed.some((p) => p.kind === 'repair')) return `The habitat is damaged (${hab.hp}/${hab.maxHp}). Press <b>4</b> to repair it.`;
+    if (hab && !hab.destroyed && hab.hp < hab.maxHp && left > 0 && stores > 0 && !build.placed.some((p) => p.kind === 'repair')) return `The habitat is damaged (${hab.hp}/${hab.maxHp}). Press <b>4</b> to repair it.`;
+    if (left > 0 && stores <= 0) return `${pts} left, but no stores: walls, repairs and buildings all need stores. Cutting thorn (<b>3</b>) is free. Or press <b>Next mission</b>.`;
     return left > 0
-      ? `${pts} to spend: walls, cutting back thorn, repairs. Or drop a new building from orbit. Press <b>Next mission</b> when you are ready.`
+      ? `${pts} to spend: walls, cutting back thorn, repairs. Or drop a new building from orbit. The first wave comes from <b>${esc(from)}</b>. Press <b>Next mission</b> when you are ready.`
       : 'Press <b>Next mission</b> when you are ready.';
   }
 
   /** Red columns where the next waves come in, once their approach is known. */
   private updateWaveMarkers() {
     const b = this.c?.battle;
+    if (this.mode === 'build' && this.c?.build) {
+      // The first wave's approach, as things stand now, so building is not blind.
+      const p = predictFirstWave(this.c);
+      const ap = this.c.map.approaches.find((a) => a.id === p.approach)!;
+      const what = p.wave.creatures.map((g) => `${g.count} ${SPECIES[g.species].name.toLowerCase()}${g.count > 1 ? 's' : ''}`).join(', ');
+      if (this.predicted && this.predicted !== p.approach) this.feed(`What you built changed their way in: the first wave will now come from ${ap.name}.`, 'world');
+      this.predicted = p.approach;
+      this.scene.setWaveMarkers(this.c, [{ at: ap.entry[Math.floor(ap.entry.length / 2)], label: `WAVE 1 · turn ${p.wave.turn} · ${what}`, imminent: false }]);
+      return;
+    }
+    this.predicted = null;
     if (!b || (this.mode !== 'deploy' && this.mode !== 'battle')) {
       this.scene.setWaveMarkers(this.c, []);
       return;
@@ -1302,8 +1331,9 @@ export class App {
         <div class="kicker">${c.history.length === 0 ? 'Landing' : `After mission ${c.history.length}`} · build phase</div>
         <div class="main">Prepare for mission ${Math.min(c.attack, c.totalAttacks)} of ${c.totalAttacks}</div>
         <div class="row"><span>Build points</span><b>${bp}</b></div>
-        <div class="row"><span>Stores · salvage</span><b>${c.stores} · ${c.salvage}</b></div>
-        ${hab ? `<div class="row"><span>Habitat</span><b>${hab.destroyed ? 'destroyed' : `${hab.hp}/${hab.maxHp}`}</b></div>` : ''}`;
+        <div class="row"><span>Stores</span><b class="${material(c) === 0 ? 'empty' : ''}">${material(c)}</b></div>
+        ${hab ? `<div class="row"><span>Habitat</span><b>${hab.destroyed ? 'destroyed' : `${hab.hp}/${hab.maxHp}`}</b></div>` : ''}
+        ${c.build ? `<div class="row wave"><span>First wave from</span><b>${esc(c.map.approaches.find((a) => a.id === predictFirstWave(c).approach)!.name)}</b></div>` : ''}`;
       return;
     }
     const b = c.battle;
@@ -1451,24 +1481,37 @@ export class App {
     return out;
   }
 
-  private buildTools(): { tool: Tool; name: string; icon: string; sub: string; disabled: boolean }[] {
+  /**
+   * The build tools, each with what it costs in stores (shown on its button) and, when it
+   * cannot be used, why (shown when hovered or clicked).
+   */
+  private buildTools(): { tool: Tool; name: string; icon: string; sub: string; cost: string; disabled: boolean; why: string }[] {
     const c = this.c;
     const ws = workshopStaffed(c);
+    const have = material(c);
+    const left = c.build ? buildPointsLeft(c) : 0;
+    const st = (n: number) => `${n} store${n === 1 ? '' : 's'}`;
+    const pts = (n: number) => `${n} build point${n === 1 ? '' : 's'}`;
+    const short = (need: number) => `Needs ${st(need)}; you have ${have}. Walls and buildings both use stores: undo a wall (Z) to get stores back.`;
+    const noPts = (need: number) => (left < need ? `Needs ${pts(need)}; ${left} left. Builders make build points: set more jobs to Build.` : '');
     const out: ReturnType<App['buildTools']> = [
-      { tool: 'lowwall', name: 'Low wall', icon: 'lowwall', sub: `Half cover, can be vaulted. ${COSTS.lowwall.bp} build point, ${COSTS.lowwall.material} material. Drag to paint; click again to undo.`, disabled: false },
-      { tool: 'wall', name: 'Full wall', icon: 'wall', sub: `Full cover, blocks movement and sight. ${COSTS.wall.bp} build points, ${COSTS.wall.material} material.${ws ? '' : ' Needs a workshop staffed by the engineer.'}`, disabled: !ws },
-      { tool: 'clear', name: 'Clear thorn', icon: 'clear', sub: `Cut back the world's growth. ${COSTS.clear.bp} build point.`, disabled: false },
-      { tool: 'repair', name: 'Repair', icon: 'repair', sub: `Click a building: +${REPAIR_HP} HP for ${COSTS.repair.bp} build point and ${COSTS.repair.material} material.`, disabled: false },
+      { tool: 'lowwall', name: 'Low wall', icon: 'lowwall', cost: st(COSTS.lowwall.stores), sub: `Half cover, can be vaulted. Costs ${pts(COSTS.lowwall.bp)} and ${st(COSTS.lowwall.stores)}. Drag to paint; click again to undo.`, disabled: false, why: have < COSTS.lowwall.stores ? short(COSTS.lowwall.stores) : noPts(COSTS.lowwall.bp) },
+      { tool: 'wall', name: 'Full wall', icon: 'wall', cost: st(COSTS.wall.stores), sub: `Full cover, blocks movement and sight; a colonist right behind it leans out to shoot. Costs ${pts(COSTS.wall.bp)} and ${st(COSTS.wall.stores)}.`, disabled: !ws, why: !ws ? 'Needs a workshop, with the engineer\'s job set to Staff workshop.' : have < COSTS.wall.stores ? short(COSTS.wall.stores) : noPts(COSTS.wall.bp) },
+      { tool: 'clear', name: 'Clear thorn', icon: 'clear', cost: 'free', sub: `Cut back the world's growth. Costs ${pts(COSTS.clear.bp)}, no stores.`, disabled: false, why: noPts(COSTS.clear.bp) },
+      { tool: 'repair', name: 'Repair', icon: 'repair', cost: st(COSTS.repair.stores), sub: `Click a building: +${REPAIR_HP} HP for ${pts(COSTS.repair.bp)} and ${st(COSTS.repair.stores)}.`, disabled: false, why: have < COSTS.repair.stores ? short(COSTS.repair.stores) : noPts(COSTS.repair.bp) },
     ];
     for (const kind of DROPPABLE) {
       const def = BUILDINGS[kind];
       const exists = c.buildings.some((b) => b.kind === kind);
+      const why = exists ? 'Already dropped.' : c.stores < def.cost ? `Needs ${st(def.cost)}; you have ${c.stores}.${c.build?.placed.some((p) => p.kind !== 'clear') ? ' Undo walls or repairs (Z) to get stores back.' : ''}` : '';
       out.push({
         tool: `drop:${kind}`,
         name: capitalize(def.name.replace('Xeno ', '')),
         icon: kind,
-        sub: exists ? 'Already dropped.' : `${def.gives}${def.needs ? ` Needs a ${ROLES[def.needs].name.toLowerCase()}.` : ''} ${def.cost} stores. Irreversible.`,
-        disabled: exists || c.stores < def.cost,
+        cost: exists ? 'dropped' : st(def.cost),
+        sub: `${def.gives}${def.needs ? ` Needs a ${ROLES[def.needs].name.toLowerCase()}.` : ''} Costs ${st(def.cost)}, no build points. Irreversible.`,
+        disabled: !!why,
+        why,
       });
     }
     return out;
@@ -1477,20 +1520,33 @@ export class App {
   private renderBar() {
     const bar = $('bar');
     bar.innerHTML = '';
-    const add = (o: { name: string; icon: string; sub: string; disabled: boolean; active: boolean; key: string; count?: number; onClick: () => void }) => {
+    const add = (o: { name: string; icon: string; sub: string; disabled: boolean; off?: boolean; cost?: string; active: boolean; key: string; count?: number; onClick: () => void }) => {
       const b = document.createElement('button');
-      b.className = `ab${o.active ? ' active' : ''}`;
+      b.className = `ab${o.active ? ' active' : ''}${o.off ? ' off' : ''}${o.cost ? ' build' : ''}`;
       b.disabled = o.disabled;
-      b.innerHTML = `<span class="key">${o.key}</span>${o.count !== undefined ? `<span class="cnt">${o.count}</span>` : ''}${icon(o.icon)}<span class="lbl">${esc(o.name)}</span>`;
+      if (o.off) b.setAttribute('aria-disabled', 'true');
+      b.innerHTML = `<span class="key">${o.key}</span>${o.count !== undefined ? `<span class="cnt">${o.count}</span>` : ''}${icon(o.icon)}<span class="lbl">${esc(o.name)}</span>${o.cost ? `<span class="cost">${esc(o.cost)}</span>` : ''}`;
       b.onclick = o.onClick;
-      b.onmouseenter = (e) => this.showTip(`<b>${esc(o.name)}</b>${esc(o.sub)}`, e.clientX, e.clientY - 60);
+      // Above the bar and the hint line, so it never covers them.
+      b.onmouseenter = () => {
+        const [what, why] = o.sub.split('\n');
+        this.showTipAbove(`<b>${esc(o.name)}</b>${esc(what)}${why ? `<div class="bad">${esc(why)}</div>` : ''}`, b);
+      };
       b.onmouseleave = () => ($('tooltip').hidden = true);
       bar.appendChild(b);
     };
     if (this.mode === 'build') {
       this.buildTools().forEach((t, i) => {
         if (i === 4) bar.insertAdjacentHTML('beforeend', '<span class="bar-sep"></span>');
-        add({ ...t, active: this.tool === t.tool, key: String(i + 1), onClick: () => this.setTool(t.tool) });
+        add({
+          ...t,
+          disabled: false,
+          off: t.disabled,
+          sub: t.why ? `${t.sub}\n${t.why}` : t.sub,
+          active: this.tool === t.tool,
+          key: String(i + 1),
+          onClick: () => (t.disabled ? this.toast(t.why) : this.setTool(t.tool)),
+        });
       });
       bar.insertAdjacentHTML('beforeend', '<span class="bar-sep"></span>');
       if (this.pad.active) {
@@ -1775,7 +1831,7 @@ export class App {
       if (why) return why;
       if (this.tool === 'wall' && !workshopStaffed(c)) return 'Needs a workshop staffed by the engineer.';
       if (buildPointsLeft(c) < COSTS[this.tool].bp) return 'No build points left.';
-      if (material(c) < COSTS[this.tool].material) return 'Not enough material.';
+      if (material(c) < COSTS[this.tool].stores) return notEnoughStores(c, COSTS[this.tool].stores);
       return null;
     }
     if (this.tool === 'clear') {
@@ -1817,6 +1873,19 @@ export class App {
     const r = tip.getBoundingClientRect();
     tip.style.left = `${Math.max(8, Math.min(window.innerWidth - r.width - 8, x + 16))}px`;
     tip.style.top = `${Math.max(8, Math.min(window.innerHeight - r.height - 8, y + 16))}px`;
+  }
+
+  /** A tooltip for a HUD button, placed above the hint line so it covers neither the bar nor the hint. */
+  private showTipAbove(html: string, anchor: HTMLElement) {
+    const tip = $('tooltip');
+    tip.innerHTML = html;
+    tip.hidden = false;
+    const r = tip.getBoundingClientRect();
+    const a = anchor.getBoundingClientRect();
+    const hint = $('hint');
+    const top = Math.min(a.top, hint.hidden ? a.top : hint.getBoundingClientRect().top) - 8 - r.height;
+    tip.style.left = `${Math.max(8, Math.min(window.innerWidth - r.width - 8, a.left + a.width / 2 - r.width / 2))}px`;
+    tip.style.top = `${Math.max(8, top)}px`;
   }
 
   private updateTooltip(x: number, y: number) {

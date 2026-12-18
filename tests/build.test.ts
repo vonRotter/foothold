@@ -12,8 +12,9 @@ import {
   undoAt,
   undoLast,
 } from '../src/sim/campaign';
-import { beginBattle, endTurn, moveProblem, moveRange, startBattle, targetProblem, waveRevealed, waveSchedule } from '../src/sim/combat';
+import { beginBattle, endTurn, moveProblem, moveRange, predictFirstWave, startBattle, targetProblem, waveRevealed, waveSchedule } from '../src/sim/combat';
 import { tileAt } from '../src/sim/map';
+import { deserialize, serialize } from '../src/sim/save';
 
 describe('build phase', () => {
   it('the game starts in a build phase with a habitat and some defences', () => {
@@ -148,5 +149,25 @@ describe('explanations', () => {
     const k = b.creatures.find((x) => x.arrived && !x.burrowed)!;
     k.pos = { x: 30, y: 43 }; // 17 tiles south, open ground and the river between
     expect(targetProblem(c, 'lindqvist', 'longrifle', k.id)).toBeNull();
+  });
+
+  it('stores are the one resource: the first wave is known while building, and running out says so', async () => {
+    const c = newCampaign(1);
+    const p = predictFirstWave(c);
+    expect(p.intent.kind).toBe('building');
+    // The build-phase prediction is exactly what the mission then does.
+    finishBuildPhase(c);
+    const b = startBattle(c);
+    expect(b.approach).toBe(p.approach);
+    const d = newCampaign(1);
+    d.stores = 0;
+    d.salvage = 0;
+    const why = placeWall(d, { x: 30, y: 30 }, 'lowwall');
+    expect(why).toMatch(/Not enough stores: this costs 1, and 0 are left/);
+    // Old saves with salvage: it joins the stores.
+    d.salvage = 3;
+    const f = deserialize(serialize(d, []))!;
+    expect(f.campaign.stores).toBe(3);
+    expect(f.campaign.salvage).toBe(0);
   });
 });

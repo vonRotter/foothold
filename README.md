@@ -75,7 +75,7 @@ npm run ui         # browser test of the interface (headless Chromium; CHROME=pa
 
 Each colonist has two actions per turn. Blue tiles cost one action and yellow tiles cost two. Shooting, throwing and overwatch end that colonist's turn, so move first, then shoot. Hovering a destination shows its cover: blue plates are full cover and yellow plates are half. Hovering an enemy (on the map or its icon at the top right) shows the selected colonist's chance to hit it, or why they can't. When a creature stands just behind a colonist, clicking it picks the figure whose body is nearest the pointer. Hovering a tile you could move to shows, above each enemy you could then shoot, your body-shot chance from there; a yellow number means that enemy would be flanked (no cover against you). A line above the ability bar always says what the selected colonist can do now, and any refused action says why.
 
-Red columns mark where waves will come in, with an arrow at the screen edge when the entry is out of view. The first wave is shown at deployment; each later wave one turn before it arrives.
+Red columns mark where waves will come in, with an arrow at the screen edge when the entry is out of view. The first wave is shown from the build phase on (it follows what you build: a new building or a wall across their shortest way can change it); each later wave one turn before it arrives.
 
 ## Code layout
 

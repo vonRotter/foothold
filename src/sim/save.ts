@@ -30,6 +30,11 @@ export function deserialize(text: string | null): SaveFile | null {
     if (!c || !c.map?.tiles?.length || !Array.isArray(c.colonists) || typeof c.rng?.state !== 'number') return null;
     // Saves from before the cargo pods: the pods are still lying where they landed.
     if (!Array.isArray(c.pods)) c.pods = startingPods();
+    // Saves from before stores became the one resource: salvage joins the stores.
+    if (c.salvage > 0) {
+      c.stores += c.salvage;
+      c.salvage = 0;
+    }
     return { ...f, known: Array.isArray(f.known) ? f.known : [] };
   } catch {
     return null;

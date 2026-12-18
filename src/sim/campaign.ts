@@ -206,7 +206,7 @@ export function growWorld(c: Campaign): number {
 // ---------------------------------------------------------------- the build phase
 //
 // Between missions (and before the first) each colonist gets one job. Builders supply
-// build points; placing walls, clearing growth and repairing spend them, plus material.
+// build points; placing walls, clearing growth and repairing spend them, plus stores.
 // Everything placed this phase can be undone until the next mission starts.
 
 export const JOB_LABEL: Record<Job['kind'], string> = {
@@ -237,6 +237,10 @@ function phase(c: Campaign): BuildPhase {
   return c.build;
 }
 
+/**
+ * What there is to pay with. Stores are the one resource: kills add to them directly. The
+ * separate salvage count is only left over in old saves, and is spent first.
+ */
 export function material(c: Campaign): number {
   return c.stores + c.salvage;
 }
@@ -288,7 +292,12 @@ export function setJob(c: Campaign, colonistId: string, job: Job): string | null
   return null;
 }
 
-/** Pay from salvage first, then stores. */
+/** The refusal when the stores run out, with the numbers. */
+export function notEnoughStores(c: Campaign, need: number): string {
+  return `Not enough stores: this costs ${need}, and ${material(c)} ${material(c) === 1 ? 'is' : 'are'} left. Undo a wall (Z) to get its stores back.`;
+}
+
+/** Pay from leftover salvage (old saves) first, then stores. */
 function pay(c: Campaign, amount: number): { salvage: number; stores: number } | null {
   if (material(c) < amount) return null;
   const salvage = Math.min(c.salvage, amount);
@@ -324,8 +333,8 @@ export function placeWall(c: Campaign, p: Vec, wall: 'lowwall' | 'wall'): string
   if (wall === 'wall' && !workshopStaffed(c)) return 'Full walls need a workshop staffed by the engineer.';
   const cost = COSTS[wall];
   if (buildPointsLeft(c) < cost.bp) return 'No build points left. Put more people on Build.';
-  const paid = pay(c, cost.material);
-  if (!paid) return 'Not enough material.';
+  const paid = pay(c, cost.stores);
+  if (!paid) return notEnoughStores(c, cost.stores);
   const t = tileAt(c.map, p.x, p.y);
   b.spent += cost.bp;
   b.placed.push({ kind: 'wall', pos: { ...p }, wall, bp: cost.bp, ...paid, replaced: t.structure?.kind ?? null });
@@ -353,8 +362,8 @@ export function repairBuilding(c: Campaign, buildingId: string): string | null {
   if (!bld || bld.destroyed) return 'Nothing left to repair.';
   if (bld.hp >= bld.maxHp) return 'It is not damaged.';
   if (buildPointsLeft(c) < COSTS.repair.bp) return 'No build points left. Put more people on Build.';
-  const paid = pay(c, COSTS.repair.material);
-  if (!paid) return 'Not enough material.';
+  const paid = pay(c, COSTS.repair.stores);
+  if (!paid) return notEnoughStores(c, COSTS.repair.stores);
   const hp = Math.min(REPAIR_HP, bld.maxHp - bld.hp);
   bld.hp += hp;
   b.spent += COSTS.repair.bp;

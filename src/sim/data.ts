@@ -330,13 +330,13 @@ export const OVERWATCH_PENALTY = 15;
 /** How far colonists see, in tiles. At least the longest weapon's range, so range is never wasted. */
 export const SIGHT = 18;
 
-/** Build-point and material costs for things placed between missions. */
+/** Build-point and store costs for things placed between missions. Stores are the one resource. */
 export const COSTS = {
-  lowwall: { bp: 1, material: 1 },
-  wall: { bp: 2, material: 2 },
-  clear: { bp: 1, material: 0 },
+  lowwall: { bp: 1, stores: 1 },
+  wall: { bp: 2, stores: 2 },
+  clear: { bp: 1, stores: 0 },
   /** Per repair action; restores REPAIR_HP. */
-  repair: { bp: 1, material: 1 },
+  repair: { bp: 1, stores: 1 },
 } as const;
 export const REPAIR_HP = 4;
 

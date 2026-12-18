@@ -154,7 +154,7 @@ Each attack is one mission. Before it, a briefing shows what the world is coming
 | 2 | 1: 4 Grazers (first) · 2: 2 Rootcrawlers (second) · 4: 3 Grazers (first) |
 | 3 | 1: 4 Grazers (first) · 2: 2 Rootcrawlers (second) · 4: 3 Grazers (first) · 5: 1 Rootcrawler (second) |
 
-"First" and "second" are the mind's two shortest approaches to its target. Waves arrive on their turn whatever the player kills. **Where they come from** is shown on the map as a red column at the entry, with an arrow at the screen edge when it is out of view: the first wave's approach at deployment, every later wave's one turn before it arrives. (Showing every approach from the start would remove the reason for the signal mast in the full game; showing none made deployment guesswork.) During the mission the objective box shows the next wave's turn and size. A mission ends when every wave has arrived and every creature is dead, when the intent is reached, or when no colonist is standing. A 20-turn limit (they withdraw) exists only as a safety net.
+"First" and "second" are the mind's two shortest approaches to its target. Waves arrive on their turn whatever the player kills. **Where they come from** is shown on the map as a red column at the entry, with an arrow at the screen edge when it is out of view: the first wave's approach from the build phase on (computed live, so a dropped building or a wall across their shortest way can change it, and the feed says so when it does), every later wave's one turn before it arrives. (Showing every approach from the start would remove the reason for the signal mast in the full game; showing none made deployment guesswork.) During the mission the objective box shows the next wave's turn and size. A mission ends when every wave has arrived and every creature is dead, when the intent is reached, or when no colonist is standing. A 20-turn limit (they withdraw) exists only as a safety net.
 
 ### 3.3 The build phase
 
@@ -170,9 +170,9 @@ The game starts in a build phase, and one follows every mission. There are no da
 
 Everyone also gets +1 HP at the end of the phase. A job cannot be changed if that would leave fewer build points than are already spent.
 
-Placement, paid from build points and material (salvage first, then stores):
+Placement, paid from build points and stores. Stores are the one resource: walls, repairs and buildings all use them, and each button shows its cost in stores.
 
-| Action | Build points | Material |
+| Action | Build points | Stores |
 |---|---|---|
 | Low wall | 1 | 1 |
 | Full wall (needs the workshop staffed) | 2 | 2 |
@@ -188,7 +188,7 @@ Walls can be painted by dragging. Clicking a tile placed this phase undoes it, a
 | Infirmary | 3 | 12 | Heal restores full HP; bleed-out takes one turn longer |
 | Workshop | 3 | 12 | Staffed by the engineer: full walls can be built |
 
-Starting stores: 10. Salvage: 1 per kill. Dropping is irreversible and asks for confirmation.
+Starting stores: 10. Each kill adds 1 to the stores (there used to be a separate "salvage" count; old saves add it to the stores). Dropping is irreversible and asks for confirmation.
 
 After each mission, thorn spreads 6 + 3 × (missions so far) tiles. It grows from existing growth and trees, never on water, burned ground, or the apron, and leans toward the colony.
 

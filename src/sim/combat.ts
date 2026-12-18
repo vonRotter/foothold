@@ -36,6 +36,8 @@ import { canStand, destinations, pathTo, reach, stepCost, type MoveOpts } from '
 import { int, pick, rollPct } from './rng';
 import type {
   AdaptationId,
+  ApproachId,
+  Intent,
   Battle,
   BodyPart,
   Building,
@@ -188,6 +190,16 @@ export function occupiedAt(b: Battle, p: Vec): boolean {
 }
 
 // ---------------------------------------------------------------- setup
+
+/**
+ * Where the next mission's first wave will come from, as things stand: the same choice
+ * startBattle makes. Shown in the build phase. Walls and new buildings can change it (a
+ * dropped building changes what they come for; walls can change the shortest way in).
+ */
+export function predictFirstWave(c: Campaign): { approach: ApproachId; intent: Intent; wave: WaveDef } {
+  const intent = chooseIntent(c);
+  return { approach: rankApproaches(c, intent)[0].id, intent, wave: waveSchedule(c)[0] };
+}
 
 export function startBattle(c: Campaign): Battle {
   const intent = chooseIntent(c);
@@ -737,7 +749,8 @@ function damageCreature(c: Campaign, out: Out, k: Creature, amount: number, sour
   if (k.hp > 0) return;
   k.alive = false;
   k.burning = null;
-  c.salvage += 1;
+  // What can be used from the body goes into the stores.
+  c.stores += 1;
   b.kills.push({
     attack: b.attack,
     species: k.species,
