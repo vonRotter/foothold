@@ -18,7 +18,8 @@ const browser = await chromium.launch({
 const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
 const errors = [];
 page.on('console', (m) => {
-  if ((m.type() === 'error' || m.type() === 'warning') && !/favicon/.test(m.text()) && !/404/.test(m.text())) errors.push(m.text());
+  // The software renderer's driver note about reading pixels back is not an error in the game.
+  if ((m.type() === 'error' || m.type() === 'warning') && !/favicon/.test(m.text()) && !/404/.test(m.text()) && !/GPU stall due to ReadPixels/.test(m.text())) errors.push(m.text());
 });
 page.on('pageerror', (e) => errors.push(e.message));
 
@@ -81,6 +82,37 @@ await page.keyboard.press('1');
 await wait(200);
 check(await page.$eval('#hint', (h) => /click or drag/i.test(h.textContent)), 'with the wall tool, the hint line says where to click');
 await page.keyboard.press('Escape');
+check(await page.$eval('#objective', (o) => /First wave from/.test(o.textContent)), 'the build phase shows where the first wave will come from', await page.$eval('#objective', (o) => o.textContent.replace(/\s+/g, ' ')));
+check(await app(() => document.querySelectorAll('.wave-label').length === 1), 'the build phase shows the first wave sign on the map');
+const costs = await page.$$eval('#bar .ab .cost', (xs) => xs.map((x) => x.textContent));
+check(costs.length >= 7 && costs[0] === '1 store' && costs.some((c) => /4 stores/.test(c)), 'each build button shows its cost in stores', costs.join(', '));
+// Spend every store: nothing may say "build more", and a greyed building says why.
+const saved = await app(async () => {
+  const m = await import('/src/sim/campaign.ts');
+  const a = window.foothold;
+  const snap = JSON.stringify({ stores: a.c.stores });
+  for (let x = 17; x <= 31 && m.material(a.c) > 0; x++) m.placeWall(a.c, { x, y: 30 }, 'lowwall');
+  a.renderAll();
+  return snap;
+});
+check(await page.$eval('#hint', (h) => !/build more/i.test(h.textContent) && /stores/i.test(h.textContent)), 'with no stores left, the hint says so instead of "build more"', await page.$eval('#hint', (h) => h.textContent));
+check(await page.$eval('#objective', (o) => !/salvage|material/i.test(o.textContent)), 'the HUD names one resource: stores');
+const labBtn = (await page.$$('#bar .ab'))[4];
+check(await labBtn.evaluate((b) => b.classList.contains('off') && !b.disabled), 'a building you cannot afford is greyed but can still be hovered');
+const lb = await labBtn.boundingBox();
+await page.mouse.move(lb.x + lb.width / 2, lb.y + lb.height / 2);
+await wait(200);
+const tipText = await page.$eval('#tooltip', (t) => (t.hidden ? '' : t.textContent));
+check(/Needs 4 stores; you have 0/.test(tipText), 'hovering it says why it is greyed', tipText);
+const tipBox = await rect('#tooltip');
+check(!overlap(tipBox, await rect('#bar')) && !overlap(tipBox, await rect('#hint')), 'the build-tool tooltip covers neither the bar nor the hint');
+await page.mouse.move(640, 300);
+await app(async () => {
+  const m = await import('/src/sim/campaign.ts');
+  const a = window.foothold;
+  while (m.undoLast(a.c));
+  a.renderAll();
+});
 // Dropping a workshop gives the engineer something else to do: the jobs list appears.
 await app(async () => {
   const m = await import('/src/sim/campaign.ts');
@@ -112,6 +144,7 @@ check(Object.keys(ctx.played).length >= 0, 'the sound module loads');
 console.log('• deploy and battle');
 await page.getByRole('button', { name: /NEXT MISSION/i }).click();
 await wait(400);
+check(await page.$eval('#modal', (m) => /no one dies for good/i.test(m.textContent)), 'the mission 1 briefing says plainly that losses are not permanent yet');
 await page.getByRole('button', { name: /^Deploy$/ }).click();
 await wait(500);
 check(await app(() => document.getElementById('modal').hidden), 'deploying opens no help card: the hint line teaches one step at a time');
@@ -277,10 +310,130 @@ await page.screenshot({ path: `${SHOTS}ui-help.png` });
 await press(1); // B closes it
 check(await app(() => document.getElementById('modal').hidden), 'B closes the help');
 const turn0 = await app(() => window.foothold.c.battle.turn);
-await press(3); // Y: end turn
+await press(3); // Y: end turn; with colonists still able to act, the first press asks
+const asked = await page.$eval('#toast', (t) => (t.hidden ? '' : t.textContent));
+check(/can still act/.test(asked) && (await app(() => window.foothold.c.battle.turn)) === turn0, 'ending a turn with colonists who can still act asks first', asked);
+await press(3); // a second press ends it
 await settle();
 const turn1 = await app(() => window.foothold.c.battle?.turn ?? 99);
 check(turn1 > turn0, 'Y ends the turn', `${turn0} -> ${turn1}`);
+const camOn = await app(() => {
+  const a = window.foothold;
+  const u = a.c.battle.units.find((x) => x.colonistId === a.selected);
+  const p = a.scene.screenOf(a.c, u.pos);
+  return p.x > 200 && p.x < 1080 && p.y > 150 && p.y < 560;
+});
+check(camOn, 'after the world moves, the camera is back on the selected colonist');
+
+console.log('• leaning, blocked shots, warnings, the toast, the river, the help card');
+await settle();
+// Two colonists right behind the starting north wall, a grazer seven tiles ahead.
+const lean = await app(async () => {
+  const a = window.foothold;
+  const b = a.c.battle;
+  const [u, v] = b.units.filter((x) => !x.downed);
+  u.pos = { x: 23, y: 21 };
+  v.pos = { x: 30, y: 30 };
+  for (const x of b.units) x.actions = x.downed ? 0 : 2;
+  const ks = b.creatures.filter((k) => k.alive && k.arrived && !k.burrowed);
+  ks.forEach((k, i) => (k.pos = { x: 40 + (i % 5), y: 40 + Math.floor(i / 5) }));
+  ks[0].pos = { x: 23, y: 14 };
+  a.scene.sync(a.c);
+  a.select(u.colonistId);
+  return { id: u.colonistId, k: ks[0].id, can: a.weaponsFor(ks[0].id).length };
+});
+check(lean.can > 0, 'a colonist right behind a full wall can shoot a creature seven tiles past it (leaning out)');
+await page.keyboard.press('1');
+await wait(300);
+const tp2 = await rect('#targetpanel');
+const ends = await app((id) => { const a = window.foothold; const u = a.c.battle.units.find((x) => x.colonistId === id); const k = a.c.battle.creatures.find((x) => x.id === a.target); return [a.scene.screenOf(a.c, u.pos), a.scene.screenOf(a.c, k.pos)]; }, lean.id);
+check(!!tp2 && ends.every((p) => p.y < tp2.y0 && p.y > 40), 'aiming frames shooter and target together above the target panel', JSON.stringify(ends.map((p) => [Math.round(p.x), Math.round(p.y)])));
+await page.keyboard.press('1');
+await settle();
+check(await app((id) => window.foothold.c.battle.phase !== 'player' || window.foothold.c.battle.units.find((x) => x.colonistId === id)?.actions === 0 || window.foothold.c.battle.turn > 2, lean.id), 'the leaning shot is taken');
+await settle();
+// Walled in on both sides: the shot is refused, and the message names the wall (not range).
+const boxed = await app(() => {
+  const a = window.foothold;
+  const b = a.c.battle;
+  if (b.phase !== 'player') return null;
+  const u = b.units.find((x) => !x.downed);
+  u.pos = { x: 23, y: 21 };
+  u.actions = 2;
+  a.c.map.tiles[21 * 48 + 22].structure = { kind: 'wall', overgrowth: 0 };
+  a.c.map.tiles[21 * 48 + 24].structure = { kind: 'wall', overgrowth: 0 };
+  const k = b.creatures.find((x) => x.alive && x.arrived && !x.burrowed);
+  k.pos = { x: 23, y: 14 };
+  a.scene.buildTerrain(a.c);
+  a.scene.sync(a.c);
+  a.select(u.colonistId);
+  return { hint: document.getElementById('hint').textContent };
+});
+check(!!boxed && /wall is in the way|No clear shot/.test(boxed.hint) && !/Nothing in range/.test(boxed.hint), 'the hint names what blocks the view, not range', boxed?.hint);
+await page.keyboard.press('1');
+await wait(200);
+const blockMsg = await page.$eval('#toast', (t) => (t.hidden ? '' : t.textContent));
+check(/wall/i.test(blockMsg) && /lean/i.test(blockMsg) && !/Out of range/.test(blockMsg), 'a blocked shot names the wall and says why there is no lean', blockMsg);
+const toastBox = await rect('#toast');
+const hintBox = await rect('#hint');
+check(!!toastBox && (!hintBox || toastBox.y1 <= hintBox.y0), 'the toast sits above the hint line', `${JSON.stringify(toastBox)} vs ${JSON.stringify(hintBox)}`);
+await wait(3500);
+check(await app(() => !document.getElementById('toast').hidden), 'the toast is still there after 3.5 seconds');
+await wait(3000);
+check(await app(() => document.getElementById('toast').hidden), 'and gone after about six');
+await page.keyboard.press('1');
+await wait(100);
+const ob = await rect('#objective');
+await page.mouse.click(ob.x0 + 20, ob.y0 + 20); // a click that does nothing else
+await wait(400);
+check(await app(() => document.getElementById('toast').hidden), 'a click dismisses the toast early');
+await app(() => {
+  const a = window.foothold;
+  a.c.map.tiles[21 * 48 + 22].structure = null;
+  a.c.map.tiles[21 * 48 + 24].structure = null;
+  a.scene.buildTerrain(a.c);
+});
+// Someone bleeding out: the warning leads the hint, whoever is selected.
+const warnText = await app(() => {
+  const a = window.foothold;
+  const b = a.c.battle;
+  const [u, v] = b.units.filter((x) => !x.downed);
+  a.c.colonists.find((x) => x.id === u.colonistId).hp = 0;
+  u.downed = true;
+  u.everDowned = true;
+  u.bleed = 2;
+  u.actions = 0;
+  a.scene.sync(a.c);
+  a.select(v.colonistId);
+  const al = document.querySelector('#hint .alert');
+  return al ? al.textContent : '';
+});
+check(/bleeding out: 2 turns left/.test(warnText) && /Stabilise/.test(warnText), 'a bleeding colonist is warned about first, with turns left and what to do', warnText);
+// The river: a move across it says so and points to a ford.
+const riverMsg = await app(() => {
+  const a = window.foothold;
+  const b = a.c.battle;
+  const v = b.units.find((x) => !x.downed);
+  v.pos = { x: 11, y: 18 };
+  v.actions = 2;
+  a.scene.sync(a.c);
+  a.select(v.colonistId);
+  a.tryMove({ x: 4, y: 18 });
+  return document.getElementById('toast').textContent;
+});
+check(/river/.test(riverMsg) && /ford/.test(riverMsg), 'a move blocked by the river says so and points to a ford', riverMsg);
+// The help card fits an 800 px window with its button visible.
+await page.keyboard.press('h');
+await wait(300);
+const help = await app(() => {
+  const m = document.querySelector('#modal .mbox');
+  const ok = document.querySelector('#modal [data-act="ok"]').getBoundingClientRect();
+  return { fits: m.scrollHeight <= m.clientHeight + 1, ok: ok.bottom <= window.innerHeight, text: m.textContent };
+});
+check(help.fits && help.ok, 'the help card fits 800 px and "Got it" is visible', JSON.stringify({ fits: help.fits, ok: help.ok }));
+check(/stores/i.test(help.text) && /job/i.test(help.text) && /ford/i.test(help.text) && /build/i.test(help.text), 'the help card covers building, stores, jobs and the river');
+await page.screenshot({ path: `${SHOTS}ui-help-fit.png` });
+await app(() => document.querySelector('#modal [data-act="ok"]').click());
 
 check(errors.length === 0, 'no console errors', errors.slice(0, 3).join(' | '));
 await browser.close();

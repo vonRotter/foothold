@@ -13,7 +13,7 @@ export const PAL = {
   cliff: 0x4d463f,
   riverbed: 0x3d3a30,
   water: 0x2c5a6b,
-  ford: 0x5b8b94,
+  ford: 0x86c4c8,
   crate: 0x9a8f7a,
   sand: 0xa38f66,
   pad: 0x8c9196,

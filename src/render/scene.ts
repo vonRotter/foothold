@@ -53,6 +53,8 @@ function hash(n: number): number {
   return ((x ^ (x >>> 16)) >>> 0) / 4294967296;
 }
 
+const COLONY_ORANGE = 0xe07a2e;
+
 export class Scene3D {
   readonly renderer: THREE.WebGLRenderer;
   readonly scene = new THREE.Scene();
@@ -185,6 +187,21 @@ export class Scene3D {
     this.target.z = THREE.MathUtils.clamp(this.target.z, 0, this.mapW - 1);
     // Panning by hand cancels any glide in progress.
     this.goal.copy(this.target);
+  }
+
+  /**
+   * Frame two tiles together (a shooter and a target) in the upper part of the view, above the
+   * target panel: the glide goal sits a little toward the camera from their midpoint, and the
+   * camera backs off if they are far apart.
+   */
+  frameTwo(a: Vec, b: Vec) {
+    const span = Math.hypot(a.x - b.x, a.y - b.y);
+    const need = THREE.MathUtils.clamp(span * 1.7, 10, 45);
+    if (need > this.distance) this.distance = need;
+    const fwd = new THREE.Vector2(-Math.sin(this.yaw), -Math.cos(this.yaw));
+    const back = this.distance * 0.16;
+    this.goal.set((a.x + b.x) / 2 - fwd.x * back, 0, (a.y + b.y) / 2 - fwd.y * back);
+    if (this.instant) this.target.copy(this.goal);
   }
 
   /** Glide the camera to a tile. `snap` jumps there at once. */
@@ -371,6 +388,7 @@ export class Scene3D {
     const rubble: THREE.Matrix4[] = [];
     const water: THREE.Matrix4[] = [];
     const shallows: THREE.Matrix4[] = [];
+    const stones: THREE.Matrix4[] = [];
     const crates: THREE.Matrix4[] = [];
     // Model placements, grouped per model so each becomes a few instanced meshes.
     const buckets = new Map<Model, THREE.Matrix4[]>();
@@ -418,7 +436,15 @@ export class Scene3D {
           }
         }
         if (t.base === 'water') water.push(new THREE.Matrix4().setPosition(x, WATER_LEVEL, y));
-        if (t.base === 'ford') shallows.push(new THREE.Matrix4().setPosition(x, FORD_LEVEL, y));
+        if (t.base === 'ford') {
+          shallows.push(new THREE.Matrix4().setPosition(x, FORD_LEVEL, y));
+          // Stepping stones: pale, flat, in a line along the crossing, so fords are easy to spot.
+          for (let k = 0; k < 2; k++) {
+            const sx = x + (k === 0 ? -0.22 : 0.22) + (hash(i * 3 + k) - 0.5) * 0.1;
+            const sz = y + (k === 0 ? 0.18 : -0.18) + (hash(i * 5 + k) - 0.5) * 0.1;
+            stones.push(new THREE.Matrix4().compose(new THREE.Vector3(sx, FORD_LEVEL + 0.04, sz), new THREE.Quaternion().setFromEuler(new THREE.Euler(0, hash(i + k) * 3, 0)), new THREE.Vector3(0.34, 0.1, 0.3)));
+          }
+        }
         if (t.base === 'pad') {
           padMin = { x: Math.min(padMin.x, x), y: Math.min(padMin.y, y) };
           padMax = { x: Math.max(padMax.x, x), y: Math.max(padMax.y, y) };
@@ -517,6 +543,7 @@ export class Scene3D {
     const surface = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
     this.addInstanced(surface, new THREE.MeshStandardMaterial({ color: PAL.water, roughness: 0.15, metalness: 0.1, transparent: true, opacity: 0.82 }), water, false);
     this.addInstanced(surface, new THREE.MeshStandardMaterial({ color: PAL.ford, roughness: 0.2, transparent: true, opacity: 0.6 }), shallows, false);
+    this.addInstanced(new THREE.CylinderGeometry(0.5, 0.56, 1, 7), new THREE.MeshStandardMaterial({ color: 0xd8d2c0, roughness: 0.8, flatShading: true }), stones, false);
     this.addInstanced(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial({ color: PAL.crate, roughness: 0.6 }), crates);
     this.addInstanced(new THREE.IcosahedronGeometry(0.55, 1), new THREE.MeshStandardMaterial({ color: PAL.canopy, roughness: 0.9, flatShading: true }), trees);
     this.addInstanced(new THREE.CylinderGeometry(0.07, 0.11, 0.6, 6), new THREE.MeshStandardMaterial({ color: PAL.trunk, roughness: 1 }), trunks);
@@ -775,6 +802,12 @@ export class Scene3D {
     }
     const w = this.renderer.domElement.clientWidth;
     const h = this.renderer.domElement.clientHeight;
+    for (const ch of this.overlay.children) {
+      if (ch.userData.bob !== undefined) {
+        ch.position.y = ch.userData.bob + 0.08 * Math.sin(this.time * 4);
+        ch.rotation.y = this.time * 1.5;
+      }
+    }
     for (const ch of this.markers.children) {
       if (ch.userData.pulse) ((ch as THREE.Mesh).material as THREE.MeshBasicMaterial).opacity = 0.16 + 0.1 * Math.sin(this.time * 4);
     }
@@ -908,7 +941,25 @@ export class Scene3D {
       this.overlay.add(line);
     };
     if (o.hover) square(o.hover, PAL.select, 0.96, 0.05);
-    if (o.selected) square(o.selected, PAL.buildingTrim, 0.8, 0.06);
+    if (o.selected) {
+      // The selected colonist: a solid ring at their feet and a marker over their head that
+      // bobs, in the colony's colour, so they can be found at a glance.
+      const ring = new THREE.Mesh(
+        new THREE.RingGeometry(0.34, 0.47, 32).rotateX(-Math.PI / 2),
+        new THREE.MeshBasicMaterial({ color: COLONY_ORANGE, transparent: true, opacity: 0.9, depthTest: false }),
+      );
+      ring.position.copy(this.world(c, o.selected, 0.07));
+      ring.renderOrder = 5;
+      this.overlay.add(ring);
+      const chevron = new THREE.Mesh(
+        new THREE.ConeGeometry(0.16, 0.26, 4).rotateX(Math.PI),
+        new THREE.MeshBasicMaterial({ color: COLONY_ORANGE, depthTest: false }),
+      );
+      chevron.position.copy(this.world(c, o.selected, 1.75));
+      chevron.userData.bob = chevron.position.y;
+      chevron.renderOrder = 9;
+      this.overlay.add(chevron);
+    }
     for (const t of o.targets ?? []) square(t, PAL.danger, 0.9, 0.06);
 
     if (o.path && o.path.length > 1) {

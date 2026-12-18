@@ -437,8 +437,10 @@ export class App {
     }
     if (b.phase === 'player') this.autosave();
     const sel = this.selected ? b.units.find((u) => u.colonistId === this.selected) : null;
-    if (!sel || sel.downed || sel.actions === 0) {
-      this.selectNext();
+    const newTurn = events.some((e) => e.t === 'phase' && e.phase === 'player');
+    if (!sel || sel.downed || sel.actions === 0) this.selectNext();
+    // After the world's turn (or when the selection moved on), bring the camera back to your squad.
+    if (newTurn || !sel || sel.downed || sel.actions === 0) {
       const u = b.units.find((x) => x.colonistId === this.selected);
       if (u) this.scene.focus(u.pos);
     }
@@ -782,15 +784,17 @@ export class App {
     const b = this.c.battle!;
     const k = b.creatures.find((x) => x.id === creatureId);
     if (!k) return;
-    this.scene.focus(k.pos);
-    if (!this.selected || this.mode !== 'battle' || b.phase !== 'player') return;
-    const u = b.units.find((x) => x.colonistId === this.selected)!;
+    const sel = this.selected ? b.units.find((x) => x.colonistId === this.selected) : null;
+    if (!sel || this.mode !== 'battle' || b.phase !== 'player') return this.scene.focus(k.pos);
+    // Shooter and target both in view, above the target panel.
+    this.scene.frameTwo(sel.pos, k.pos);
+    const u = sel;
     if (u.actions < 1) return this.toast('No actions left.');
     const weapons = this.weaponsFor(creatureId);
     if (!weapons.length) {
       const st = unitStats(this.c.colonists.find((x) => x.id === this.selected)!);
       const main = st.weapons.find((w) => !WEAPONS[w].area && !WEAPONS[w].melee) ?? st.weapons[0];
-      return this.toast(main ? `No shot. ${targetProblem(this.c, this.selected, main, creatureId)}` : 'This colonist has no weapon they can use.');
+      return this.toast(main ? `No shot. ${targetProblem(this.c, u.colonistId, main, creatureId)}` : 'This colonist has no weapon they can use.');
     }
     sfx('aim');
     this.target = creatureId;
@@ -818,22 +822,26 @@ export class App {
   showHelp() {
     // Never cover another dialog (a briefing or a confirmation); H works again once it is closed.
     if (!$('modal').hidden) return;
+    const pad = this.pad.active
+      ? '<div class="wide"><h4>Gamepad</h4><p><span class="k">Left stick</span> cursor · <span class="k">A</span> click · <span class="k">B</span> cancel · <span class="k">X</span> aim at the next enemy · <span class="k">◀</span><span class="k">▶</span> ability or body part, <span class="k">▲</span> use it · <span class="k">LB</span><span class="k">RB</span> colonist or tool · <span class="k">LT</span><span class="k">RT</span> rotate, <span class="k">right stick</span> pan · <span class="k">Y</span> end turn or next step · <span class="k">Back</span> log · <span class="k">Start</span> help</p></div>'
+      : '';
     this.modal(`
       <div class="kicker">How to play</div>
-      <h2>One turn, step by step</h2>
+      <h2>Build, then hold</h2>
       <div class="help">
-        <div><h4>Your turn</h4><p>Each colonist has <b>two actions</b> (the blue pips). Moving to a <b>blue</b> tile costs one; a <b>yellow</b> tile costs both. <b>Shooting, throwing and overwatch end that colonist's turn</b>, so move first, then shoot.</p></div>
-        <div><h4>Moving</h4><p>Select a colonist (click them or <span class="k">Tab</span>), then click or right-click a blue or yellow tile. The line shows the path. The plates around the tile show its cover: blue is full, yellow is half.</p></div>
-        <div><h4>Shooting</h4><p>Enemies you can hit have a <b>red frame</b>. Click one (or press <span class="k">1</span>), then pick a body part with <span class="k">1</span>–<span class="k">4</span>. The number is the real chance. Hover over an enemy to see your chance, or why you can't shoot it: usually range or line of sight.</p></div>
-        <div><h4>Overwatch</h4><p><span class="k">O</span>: the colonist waits and shoots the first creature that moves into sight during the world's turn. Good when nothing is in range yet.</p></div>
-        <div><h4>Waves</h4><p>Red columns mark where waves will come in, with an arrow at the screen edge when they are out of view. You see the first wave when you deploy, and every later wave one turn before it arrives.</p></div>
-        <div><h4>Ending a turn</h4><p><span class="k">Space</span> ends your turn; the world then moves and attacks. The objective box (top left) shows the turn and the next wave.</p></div>
-        <div><h4>Camera</h4><p><span class="k">WASD</span> or right-drag to pan, <span class="k">Q</span>/<span class="k">E</span> to rotate, the wheel to zoom.</p></div>
-        <div><h4>Keys</h4><p><span class="k">Esc</span> cancel · <span class="k">L</span> log · <span class="k">F</span> enemy speed · <span class="k">H</span> this help</p></div>
-        <div class="wide"><h4>Gamepad</h4><p><span class="k">Left stick</span> tile cursor · <span class="k">A</span> click there (move, select, place) · <span class="k">B</span> cancel · <span class="k">X</span> aim at the next enemy you can shoot · <span class="k">◀</span> <span class="k">▶</span> pick an ability or body part, <span class="k">▲</span> use it · <span class="k">LB</span> <span class="k">RB</span> colonist (or build tool) · <span class="k">LT</span> <span class="k">RT</span> rotate, <span class="k">right stick</span> pan · <span class="k">Y</span> end turn, next mission or start mission · <span class="k">Back</span> log · <span class="k">Start</span> this help</p></div>
+        <div><h4>Building</h4><p>Before each mission, put up walls, repair, or drop a building from orbit. Walls and repairs cost <b>build points</b> and <b>stores</b>; buildings cost stores. Each button shows its cost.</p></div>
+        <div><h4>Stores and jobs</h4><p><b>Stores</b> are the colony's one supply: each kill and each cargo pod adds some. After the first mission each colonist gets a <b>job</b>: Build (gives build points), Heal, Rest, or work in a building.</p></div>
+        <div><h4>Your turn</h4><p>Each colonist has <b>two actions</b>. A <b>blue</b> tile costs one, a <b>yellow</b> tile both. Shooting ends that colonist's turn, so move first. <span class="k">Space</span> ends your turn.</p></div>
+        <div><h4>Cover and walls</h4><p>Blue plates are full cover, yellow half. Walls block sight, but a colonist standing <b>right behind</b> one leans out to shoot and keeps its cover.</p></div>
+        <div><h4>Shooting</h4><p>Click a <b>red-framed</b> enemy, then a body part (<span class="k">1</span>–<span class="k">4</span>). The number is the real chance. Hover an enemy to see why you can't hit it.</p></div>
+        <div><h4>Keeping watch</h4><p><b>Overwatch</b>: the colonist waits and shoots the first creature that moves into sight during the world's turn.</p></div>
+        <div><h4>Waves and the river</h4><p>A red sign shows where the next wave comes in. Deep water can't be crossed (it doesn't block shots): wade at the <b>fords</b>, marked by stepping stones.</p></div>
+        <div><h4>Losses</h4><p>A downed colonist bleeds out unless someone next to them <b>stabilises</b> them. In mission 1 no one dies for good; after that, losses stay.</p></div>
+        <div class="wide"><h4>Keys</h4><p><span class="k">Tab</span> next colonist · <span class="k">Esc</span> cancel · <span class="k">Z</span> undo · <span class="k">WASD</span> pan · <span class="k">Q</span><span class="k">E</span> rotate · wheel zoom · <span class="k">L</span> log · <span class="k">F</span> enemy speed · <span class="k">H</span> this help${this.pad.active ? '' : ' · a gamepad works too'}</p></div>
+        ${pad}
       </div>
       <div class="actions"><button class="btn primary" data-act="ok">Got it</button></div>
-    `, { ok: () => this.closeModal() });
+    `, { ok: () => this.closeModal() }, 'helpbox');
   }
 
   /** One line above the ability bar saying what the player can do right now. */
@@ -844,7 +852,7 @@ export class App {
     if (this.mode === 'build' && this.c.build) {
       html = this.buildHint();
     } else if (this.mode === 'deploy') {
-      html = 'Click a colonist, then a tile inside the dashed line. The red <b>WAVE</b> sign shows where the first creatures come from: put your colonists behind walls on that side. Then <b>Start mission</b>.';
+      html = 'Click a colonist, then a tile inside the dashed line. The red <b>WAVE</b> sign shows where the first creatures come from: put your colonists right behind walls on that side (they lean out to shoot and keep the cover). Then <b>Start mission</b>.';
     } else if (this.mode === 'battle' && b) {
       const u = b.units.find((x) => x.colonistId === this.selected);
       const col = this.c.colonists.find((x) => x.id === this.selected);
@@ -1409,9 +1417,9 @@ export class App {
     this.renderIntel();
   }
 
-  private modal(html: string, actions: Record<string, () => void>) {
+  private modal(html: string, actions: Record<string, () => void>, cls = '') {
     const m = $('modal');
-    m.innerHTML = `<div class="mbox">${html}</div>`;
+    m.innerHTML = `<div class="mbox${cls ? ` ${cls}` : ''}">${html}</div>`;
     m.hidden = false;
     m.querySelectorAll<HTMLButtonElement>('[data-act]').forEach((b) => (b.onclick = () => actions[b.dataset.act!]?.()));
     if (this.pad?.active) m.querySelector('.btn.primary')?.classList.add('padfocus');
@@ -1585,7 +1593,7 @@ export class App {
     out.push({
       name: 'Overwatch',
       icon: 'overwatch',
-      sub: 'Shoot the first creature that moves in sight. −15 aim.',
+      sub: 'Keep watch: during the world\'s turn, shoot the first creature that moves into sight (a little less accurate, −15).',
       disabled: idle || u.actions < 1 || st.weapons.every((w) => WEAPONS[w].area || WEAPONS[w].melee),
       active: u.overwatch,
       run: () => void this.run(overwatch(this.c, u.colonistId)),
@@ -2071,8 +2079,8 @@ export class App {
       }
       const pod = podAt(c, h);
       if (pod) bits.push(`<b class="colony">Cargo pod · ${pod.stores} stores</b><div class="muted">Scattered on landing. ${this.mode === 'battle' ? 'Walk a colonist over it to bring it in.' : 'During a mission, a colonist who walks over it brings it in.'}</div>`);
-      if (t.base === 'water') bits.push('<b>Deep water</b><div class="muted">Cannot be crossed except at a ford. Does not block sight.</div>');
-      if (t.base === 'ford') bits.push('<b>Ford</b><div class="muted">Shallow. Costs an extra move. No cover.</div>');
+      if (t.base === 'water') bits.push('<b>Deep water</b><div class="muted">No one can wade it: cross at a ford, where stepping stones show the shallows. Does not block shots.</div>');
+      if (t.base === 'ford') bits.push('<b>Ford</b><div class="muted">Shallow: a way across the river. Costs an extra move. No cover.</div>');
       if (t.growth) bits.push('<b class="world">Thorn mat</b><div class="muted">Half cover. Blocks sight. Slows colonists, not creatures.</div>');
       if (t.burned) bits.push('<div class="muted">Burned ground. Nothing will grow here.</div>');
       if (t.rubble) bits.push('<div class="muted">Rubble · half cover.</div>');
