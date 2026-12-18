@@ -170,4 +170,26 @@ describe('explanations', () => {
     expect(f.campaign.stores).toBe(3);
     expect(f.campaign.salvage).toBe(0);
   });
+
+  it('refusals say what is wrong: the river and the nearest ford, the wall in the way, or the range', () => {
+    const c = newCampaign(1);
+    finishBuildPhase(c);
+    const b = startBattle(c);
+    beginBattle(c);
+    const u = b.units[0];
+    u.pos = { x: 11, y: 20 };
+    u.actions = 2;
+    expect(moveProblem(c, u.colonistId, { x: 4, y: 18 })).toMatch(/river is in the way.*ford.*3 tiles southwest/);
+    expect(moveProblem(c, u.colonistId, { x: 8, y: 18 })).toMatch(/^Deep water/);
+    // Walled in right behind the north wall: the message names the wall and the missing lean.
+    u.pos = { x: 23, y: 21 };
+    tileAt(c.map, 22, 21).structure = { kind: 'wall', overgrowth: 0 };
+    tileAt(c.map, 24, 21).structure = { kind: 'wall', overgrowth: 0 };
+    const k = b.creatures.find((x) => x.arrived && !x.burrowed)!;
+    k.pos = { x: 23, y: 14 };
+    expect(targetProblem(c, u.colonistId, 'rifle', k.id)).toMatch(/A wall is right in front of .* cannot lean out/);
+    k.pos = { x: 23, y: 45 };
+    u.pos = { x: 23, y: 26 };
+    expect(targetProblem(c, u.colonistId, 'rifle', k.id)).toMatch(/^Out of range: it is 19 tiles away and the rifle reaches 14/);
+  });
 });

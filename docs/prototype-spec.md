@@ -232,8 +232,21 @@ Measured with `npm run probe` over 50 seeded campaigns with two scripted bots, a
 
 | Bot | Mission 1 held | Mission 2 held | Mission 3 held | Colonists dead per campaign |
 |---|---|---|---|---|
-| Stands still, shoots torso, builds nothing | 42 / 50 | 15 / 50 | 0 / 50 | 0.72 |
-| Guards the target, best shot, repairs the habitat | 50 / 50 | 38 / 50 | 19 / 50 | 0.88 (colony never fell) |
+| Stands still, shoots torso, builds nothing | 45 / 50 | 26 / 50 | 1 / 50 | 0.10 |
+| Guards the target, best shot, repairs the habitat | 50 / 50 | 38 / 50 | 19 / 50 | 0.74 (colony never fell) |
+
+Effect of the two rule changes of the first-missions pass (same seeds and bots):
+
+| Bot | Rules | Held 1 / 2 / 3 | Dead per campaign |
+|---|---|---|---|
+| Stands still | Before (no lean past a wall in front, permanent losses in mission 1) | 42 / 15 / 0 | 0.72 |
+| Stands still | Leaning out past a wall right in front | 45 / 24 / 1 | 0.30 |
+| Stands still | Leaning, and the gentler mission 1 | 45 / 26 / 1 | 0.10 |
+| Guards | Before | 50 / 38 / 19 | 0.88 |
+| Guards | Leaning | 50 / 38 / 19 | 0.72 |
+| Guards | Leaning, and the gentler mission 1 | 50 / 38 / 19 | 0.74 |
+
+The lean helps the stationary bot most (mission 2 held 15 to 24, deaths 0.72 to 0.30). The guarding bot's mission outcomes do not change; its deaths fall from 0.88 to 0.72. The probe does not record where the bots stood when they shot, so which positions the lean opened up is not measured.
 
 "Held" includes missions that hit the 20-turn safety limit. For the guarding bot that is common (13 in mission 1, 22 in mission 2). The cause is the bot, not the creatures: a Grazer behind the starting wall gnaws the habitat 1 HP per turn out of the bot's sight while the bot keeps repairing.
 

@@ -62,7 +62,7 @@ npm run ui         # browser test of the interface (headless Chromium; CHROME=pa
 | Q / E · wheel | Rotate the camera 90° · zoom |
 | 1–9 | Abilities in battle, tools in the build phase, body parts when aiming |
 | Tab | Next colonist with actions left |
-| Space | End turn |
+| Space | End turn (if someone can still act, the first press says who; press again to end it) |
 | Z | Undo the last placement (build phase) |
 | L | Open or close the log |
 | H or ? | How to play (the full rules on one card; the game itself teaches them one step at a time in the hint line) |

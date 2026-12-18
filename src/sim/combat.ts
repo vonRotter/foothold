@@ -459,8 +459,10 @@ export function fordAdvice(c: Campaign, from: Vec): string {
   if (!best) return '';
   const dx = best.x - from.x;
   const dy = best.y - from.y;
-  const dir = [dy < -2 ? 'north' : dy > 2 ? 'south' : '', dx < -2 ? 'west' : dx > 2 ? 'east' : ''].join('');
-  return `Cross at a ford, where stepping stones mark the shallows: the nearest is ${dir ? `${Math.round(dist(from, best))} tiles ${dir}` : 'right here'}.`;
+  const ns = Math.abs(dy) >= Math.max(1, Math.abs(dx) / 2) ? (dy < 0 ? 'north' : 'south') : '';
+  const ew = Math.abs(dx) >= Math.max(1, Math.abs(dy) / 2) ? (dx < 0 ? 'west' : 'east') : '';
+  const n = Math.max(1, Math.round(dist(from, best)));
+  return `Cross at a ford, where stepping stones mark the shallows: the nearest is ${n} tile${n === 1 ? '' : 's'} ${ns}${ew} of here.`;
 }
 
 export function moveUnit(c: Campaign, id: string, to: Vec): BattleEvent[] | null {
