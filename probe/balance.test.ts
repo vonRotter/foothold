@@ -1,7 +1,7 @@
-// Balance probe: plays many seeded campaigns with two simple bots and prints outcomes.
+// Balance probe: plays many seeded campaigns with three simple bots and prints outcomes.
 // Not part of `npm test`. Run with `npm run probe`.
 import { it } from 'vitest';
-import { campaignOver, concludeAttack, finishBuildPhase, newCampaign, repairBuilding } from '../src/sim/campaign';
+import { buildBlocked, buildPointsLeft, campaignOver, canDrop, concludeAttack, dropBuilding, finishBuildPhase, material, newCampaign, placeWall, repairBuilding, setJob } from '../src/sim/campaign';
 import {
   beginBattle,
   canDeployAt,
@@ -13,11 +13,12 @@ import {
   moveRange,
   moveUnit,
   overwatch,
+  predictFirstWave,
   shotBreakdown,
   startBattle,
   unitStats,
 } from '../src/sim/combat';
-import { dist } from '../src/sim/map';
+import { chebyshev, dist } from '../src/sim/map';
 import { goalTiles } from '../src/sim/mind';
 import type { BodyPart, Campaign, WeaponId } from '../src/sim/types';
 
@@ -107,9 +108,50 @@ function run(name: string, bot: (c: Campaign) => void, between: (c: Campaign) =>
   console.log(`  adaptations: ${JSON.stringify(adaptations)}`);
 }
 
+/**
+ * A careful new player's build phase: hurt colonists heal, the habitat is repaired, the
+ * infirmary is dropped as soon as it is affordable, and the stores left go on low walls around
+ * the habitat, nearest the side the first wave comes from.
+ */
+const built = { walls: [0, 0, 0], infirmary: [0, 0, 0], storesLeft: [0, 0, 0] };
+function carefulBuild(c: Campaign) {
+  const phaseN = c.history.length;
+  for (const col of c.colonists) if (col.status === 'active' && col.hp + 1 < col.maxHp && col.role !== 'engineer') setJob(c, col.id, { kind: 'heal' });
+  while (repairBuilding(c, 'habitat') === null);
+  if (!c.buildings.some((b) => b.kind === 'infirmary')) {
+    outer: for (let r = 4; r <= 9; r++)
+      for (let y = 24 - r; y <= 24 + r; y++)
+        for (let x = 24 - r; x <= 24 + r; x++)
+          if (canDrop(c, 'infirmary', { x, y })) {
+            dropBuilding(c, 'infirmary', { x, y });
+            built.infirmary[phaseN] += 1;
+            break outer;
+          }
+  }
+  const hab = c.buildings.find((b) => b.kind === 'habitat')!;
+  const mid = { x: hab.pos.x + 1, y: hab.pos.y + 1 };
+  const ap = c.map.approaches.find((a) => a.id === predictFirstWave(c).approach)!;
+  const from = ap.entry[Math.floor(ap.entry.length / 2)];
+  const spots: { x: number; y: number }[] = [];
+  for (let y = mid.y - 5; y <= mid.y + 5; y++)
+    for (let x = mid.x - 5; x <= mid.x + 5; x++) {
+      const d = chebyshev({ x, y }, mid);
+      if (d >= 4 && d <= 5 && buildBlocked(c, { x, y }, 'lowwall') === null && !c.map.tiles[y * c.map.w + x].structure) spots.push({ x, y });
+    }
+  spots.sort((p, q) => dist(p, from) - dist(q, from));
+  for (const p of spots) {
+    if (material(c) < 1 || buildPointsLeft(c) < 1) break;
+    if (placeWall(c, p, 'lowwall') === null) built.walls[phaseN] += 1;
+  }
+  built.storesLeft[phaseN] += material(c);
+}
+
 it('balance', () => {
   run('stationary, torso only, builds nothing', stationary, () => {});
   run('guards the target, best shot, repairs the habitat', guard, (c) => {
     while (repairBuilding(c, 'habitat') === null);
   });
+  run('guards, builds: infirmary when affordable, repairs, low walls toward the first wave', guard, carefulBuild);
+  const per = (xs: number[]) => xs.map((x) => (x / SEEDS).toFixed(1)).join(' / ');
+  console.log(`  before missions 1 / 2 / 3: low walls built ${per(built.walls)} · infirmary dropped ${built.infirmary.join(' / ')} times · stores left ${per(built.storesLeft)}`);
 });

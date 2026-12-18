@@ -221,8 +221,8 @@ export interface BuildingDef {
 export const BUILDINGS: Record<BuildingKind, BuildingDef> = {
   habitat: { kind: 'habitat', name: 'Habitat module', size: 3, hp: 20, cost: 0, gives: 'Where everyone sleeps, and where the ship\'s stores are kept. If it falls, half of what is left goes with it.', needs: null },
   lab: { kind: 'lab', name: 'Xeno lab', size: 2, hp: 12, cost: 4, gives: 'A staffed lab produces a dissection report before the next attack.', needs: 'xenobiologist' },
-  infirmary: { kind: 'infirmary', name: 'Infirmary', size: 2, hp: 12, cost: 3, gives: 'Heal restores full health; downed colonists bleed out one turn slower.', needs: null },
-  workshop: { kind: 'workshop', name: 'Workshop', size: 2, hp: 12, cost: 3, gives: 'A staffed workshop lets anyone build full walls.', needs: 'engineer' },
+  infirmary: { kind: 'infirmary', name: 'Infirmary', size: 2, hp: 12, cost: 4, gives: 'Heal restores full health; downed colonists bleed out one turn slower.', needs: null },
+  workshop: { kind: 'workshop', name: 'Workshop', size: 2, hp: 12, cost: 4, gives: 'A staffed workshop lets anyone build full walls.', needs: 'engineer' },
 };
 
 export const DROPPABLE: BuildingKind[] = ['lab', 'infirmary', 'workshop'];
@@ -314,7 +314,11 @@ export function adaptationDef(id: AdaptationId): AdaptationDef {
 // ---------------------------------------------------------------- campaign constants
 
 export const TOTAL_ATTACKS = 3;
-export const START_STORES = 10;
+/**
+ * Stores on landing: enough for one building and a couple of walls, or a ring of walls, never
+ * for everything. The other buildings are paid for over the campaign with kills and cargo pods.
+ */
+export const START_STORES = 6;
 export const BLEED_TURNS = 3;
 /**
  * The first mission teaches. In it, no loss is permanent: a colonist who would bleed out (or

@@ -20,7 +20,7 @@ import {
 } from '../src/sim/campaign';
 import { beginBattle, endTurn, moveProblem, moveRange, predictFirstWave, startBattle, targetProblem, waveRevealed, waveSchedule } from '../src/sim/combat';
 import { tileAt } from '../src/sim/map';
-import { BUILDINGS } from '../src/sim/data';
+import { BUILDINGS, START_STORES } from '../src/sim/data';
 import { makeRng, next } from '../src/sim/rng';
 import { deserialize, serialize } from '../src/sim/save';
 
@@ -208,6 +208,30 @@ describe('explanations', () => {
     k.pos = { x: 23, y: 45 };
     u.pos = { x: 23, y: 26 };
     expect(targetProblem(c, u.colonistId, 'rifle', k.id)).toMatch(/^Out of range: it is 19 tiles away and the rifle reaches 14/);
+  });
+});
+
+describe('starting stores', () => {
+  it('pay for one main building and some walls on landing, never for two buildings', () => {
+    const c = newCampaign(1);
+    expect(c.stores).toBe(START_STORES);
+    const costs = (['lab', 'infirmary', 'workshop'] as const).map((k) => BUILDINGS[k].cost);
+    // Any one building leaves something for walls; no two fit.
+    for (const k of costs) expect(START_STORES - k).toBeGreaterThanOrEqual(2);
+    for (let i = 0; i < costs.length; i++) for (let j = i + 1; j < costs.length; j++) expect(costs[i] + costs[j]).toBeGreaterThan(START_STORES);
+    // In play: after a workshop drop, the lab and the infirmary are out of reach.
+    expect(dropBuilding(c, 'workshop', { x: 30, y: 24 })).not.toBeNull();
+    let lab = false;
+    let inf = false;
+    for (let y = 14; y < 34; y++)
+      for (let x = 14; x < 34; x++) {
+        lab ||= canDrop(c, 'lab', { x, y });
+        inf ||= canDrop(c, 'infirmary', { x, y });
+      }
+    expect(lab || inf).toBe(false);
+    expect(placeWall(c, { x: 18, y: 30 }, 'lowwall')).toBeNull();
+    expect(placeWall(c, { x: 19, y: 30 }, 'lowwall')).toBeNull();
+    expect(material(c)).toBe(0);
   });
 });
 

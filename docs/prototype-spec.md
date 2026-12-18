@@ -187,10 +187,10 @@ Walls can be painted by dragging. Clicking a tile placed this phase undoes it, a
 |---|---|---|---|
 | Habitat module | (on landing) | 20 | Holds the stores |
 | Xeno lab | 4 | 12 | Staffed by the xenobiologist: dissection report |
-| Infirmary | 3 | 12 | Heal restores full HP; bleed-out takes one turn longer |
-| Workshop | 3 | 12 | Staffed by the engineer: full walls can be built |
+| Infirmary | 4 | 12 | Heal restores full HP; bleed-out takes one turn longer |
+| Workshop | 4 | 12 | Staffed by the engineer: full walls can be built |
 
-Starting stores: 10. Each kill adds 1 to the stores (there used to be a separate "salvage" count; old saves add it to the stores). Dropping is irreversible and asks for confirmation.
+Starting stores: 6, enough for one building and two low walls, or six low walls, never for two buildings. Every building costs 4, so the choice is easy to read. The other buildings come over the campaign: each kill adds 1 to the stores (there used to be a separate "salvage" count; old saves add it to the stores), and so do the cargo pods (§3.4). (Owner's report: with 10 stores and buildings at 4, 3 and 3, the first build phase bought the lab, the infirmary and the workshop at once, so there was nothing to choose.) Dropping is irreversible and asks for confirmation.
 
 After each mission, thorn spreads 6 + 3 × (missions so far) tiles. It grows from existing growth and trees, never on water, burned ground, or the apron, and leans toward the colony.
 
@@ -230,7 +230,7 @@ The HUD follows XCOM's layout so the map stays visible: an objective box top-lef
 
 ## 5. Balance baseline
 
-Measured with `npm run probe` over 50 seeded campaigns with two scripted bots, after the build-phase rework. Neither bot builds walls, drops buildings, or uses fire or grenades, so these are lower bounds, not predictions of human play.
+Measured with `npm run probe` over 50 seeded campaigns with scripted bots, after the build-phase rework. The first two bots build no walls, drop no buildings, and use no fire or grenades, so these are lower bounds, not predictions of human play. A third bot that builds is described below.
 
 | Bot | Mission 1 held | Mission 2 held | Mission 3 held | Colonists dead per campaign |
 |---|---|---|---|---|
@@ -248,6 +248,17 @@ Effect of the two rule changes of the first-missions pass (same seeds and bots):
 | Guards | Leaning | 50 / 38 / 19 | 0.72 |
 | Guards | Leaning, and the gentler mission 1 | 50 / 38 / 19 | 0.74 |
 
+Effect of the starting-stores change (10 stores with buildings at 4 / 3 / 3, against 6 stores with every building at 4), same seeds. A third bot was added for this: it guards like the second, and in each build phase sets hurt colonists to Heal, repairs the habitat, drops the infirmary as soon as it can, and puts the stores left into low walls around the habitat, nearest the first wave's side. It does not walk to cargo pods, so its stores come from kills only.
+
+| Bot | Stores | Held 1 / 2 / 3 | Dead per campaign | Low walls built before missions 1 / 2 / 3 |
+|---|---|---|---|---|
+| Stands still | 10, or 6 | 45 / 26 / 1 (no change) | 0.10 | none |
+| Guards, repairs | 10, or 6 | 50 / 38 / 19 (no change) | 0.74 | none |
+| Guards, builds | 10 (infirmary + 7 walls first) | 50 / 50 / 36 | 0.50 | 7.0 / 7.9 / 8.0 |
+| Guards, builds | 6 (infirmary + 2 walls first) | 50 / 48 / 29 | 0.82 | 2.0 / 7.8 / 6.9 |
+
+The two bots that build nothing are not affected (the guarding bot's repairs never ran short of stores). For the building bot, mission 1 is still held in all 50 campaigns with only two new walls; the smaller start shows in missions 2 and 3 (two and seven more missions lost, more colonists dead), because five fewer walls stand from mission 1 on, and the bot never makes that up: its later stores come only from kills. "Held" for this bot includes no withdrawals.
+
 The lean helps the stationary bot most (mission 2 held 15 to 24, deaths 0.72 to 0.30). The guarding bot's mission outcomes do not change; its deaths fall from 0.88 to 0.72. The probe does not record where the bots stood when they shot, so which positions the lean opened up is not measured.
 
 "Held" includes missions that hit the 20-turn safety limit. For the guarding bot that is common (13 in mission 1, 22 in mission 2). The cause is the bot, not the creatures: a Grazer behind the starting wall gnaws the habitat 1 HP per turn out of the bot's sight while the bot keeps repairing.
@@ -258,4 +269,4 @@ What the numbers show:
 - Standing still and shooting does not hold missions 2 and 3. That's intended: the stationary bot's habits always produce Layered chitin, then Keeled chest, so its damage falls.
 - The starting walls and the build phase made mission 3 much more holdable for the guarding bot (19 / 50, against 4 / 50 on the earlier open map). Whether a person using walls, fire, and repositioning finds it too easy or too hard has not been tested.
 
-Tuning history: habitat (formerly pod) HP 14 → 20; dropped buildings 8 → 12 HP; Rootcrawler HP 8 → 7 and gnaw 3 → 2; Keeled chest −2 → −1 body damage; mission 3 reduced from 8 Grazers and 4 Rootcrawlers to 7 and 3; losing the habitat costs half the stores instead of all of them; starting stores 7 → 10 when building moved before mission 1.
+Tuning history: habitat (formerly pod) HP 14 → 20; dropped buildings 8 → 12 HP; Rootcrawler HP 8 → 7 and gnaw 3 → 2; Keeled chest −2 → −1 body damage; mission 3 reduced from 8 Grazers and 4 Rootcrawlers to 7 and 3; losing the habitat costs half the stores instead of all of them; starting stores 7 → 10 when building moved before mission 1; starting stores 10 → 6 and the infirmary and workshop 3 → 4 stores, so the first build phase is one building or walls, not all three buildings.
