@@ -90,6 +90,9 @@ src/sim/        The rules. No rendering code; deterministic from a seed.
   save.ts         Save files: a JSON snapshot of the campaign, versioned
 src/render/     three.js: terrain, water, units, overlays, picking, camera, event playback
   assets.ts       Loads the Kenney models, merges them for instancing, and applies the alien treatment
+src/couch.ts    The Couch Party Island link: saves per profile, the button back
+src/island.ts   Tells the island what you have done, once each (p.<id>.island.from.foothold: held1 to held3,
+                campaign), so it can show it. Only with a Couch profile; a saved campaign fills it in
 src/ui/         HUD, icons, portraits, and the game-flow controller
 public/assets/  The Kenney models the game uses, each pack with its own License.txt
 tests/          Unit tests for the rules

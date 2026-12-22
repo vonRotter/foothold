@@ -68,6 +68,7 @@ import { icon } from './icons';
 import { drawPortrait } from './portrait';
 import { saveSettings, type Settings } from './settings';
 import { profileKey } from '../couch';
+import { doneIn, tellIsland } from '../island';
 import { setVolume, sfx, unlockAudio } from './sound';
 import { Pad, type PadButton } from './pad';
 
@@ -280,6 +281,7 @@ export class App {
 
   showTitle() {
     const saved = readSave();
+    if (saved) tellIsland(doneIn(saved.campaign)); // what an earlier save shows
     const crew = this.c.colonists.map((col) => `<div class="crew-member"><canvas data-portrait="${col.id}"></canvas><b>${esc(col.name.split(' ')[0])}</b><span>${ROLES[col.role].name}</span></div>`).join('');
     this.modal(`
       <h1>FOOTHOLD</h1>
@@ -457,6 +459,7 @@ export class App {
     this.mode = 'aftermath';
     this.selected = null;
     const s = concludeAttack(this.c);
+    tellIsland(doneIn(this.c));
     this.lastSummary = s;
     this.scene.buildTerrain(this.c);
     const name = (id: string) => this.c.colonists.find((x) => x.id === id)!.name;

@@ -456,6 +456,30 @@ check(/stores/i.test(help.text) && /job/i.test(help.text) && /ford/i.test(help.t
 await page.screenshot({ path: `${SHOTS}ui-help-fit.png` });
 await app(() => document.querySelector('#modal [data-act="ok"]').click());
 
+// What the island hears (src/island.ts): a mission held at the aftermath, and an old save fills it in.
+check(await app(() => !Object.keys(localStorage).some((k) => k.includes('island.from'))), 'no mission held yet: nothing is written for the island');
+const heard = () => app(() => JSON.parse(localStorage.getItem('p.kid.island.from.foothold')));
+await page.goto(`${base}?profile=kid&seed=3&models=0&quality=low&instant=1`);
+await page.waitForSelector('#modal [data-act="begin"]');
+check((await heard()) === null, 'nothing done yet: nothing written');
+await page.click('#modal [data-act="begin"]');
+await app(() => {
+  const a = window.foothold;
+  a.finishBuild?.();
+  a.c.battle ??= { attack: 1, outcome: 'held' };
+  Object.assign(a.c.battle, { phase: 'over', outcome: 'held', units: [], creatures: [], kills: [], intent: { kind: 'colonists' } });
+  a.showAftermath();
+});
+const h1 = await heard();
+check(h1?.v === 1 && Object.keys(h1.done).join() === 'held1' && h1.done.held1 > 0, 'a mission held is written at the aftermath', JSON.stringify(h1));
+await page.reload();
+await page.waitForSelector('#modal [data-act="continue"]');
+check(JSON.stringify(await heard()) === JSON.stringify(h1), 'a reload keeps the first time');
+await app(() => localStorage.removeItem('p.kid.island.from.foothold'));
+await page.reload();
+await page.waitForSelector('#modal [data-act="continue"]');
+check(Object.keys((await heard())?.done ?? {}).join() === 'held1', 'a save from before fills it in');
+
 check(errors.length === 0, 'no console errors', errors.slice(0, 3).join(' | '));
 await browser.close();
 await server.close();
