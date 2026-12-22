@@ -216,6 +216,16 @@ export function inCloud(b: Battle, p: Vec): boolean {
   return b.clouds.some((q) => chebyshev(q.at, p) <= 1);
 }
 
+/** What this colonist breathes in if they end the turn on this tile: more, the more of you share the cloud. */
+export function sporeDamage(b: Battle, u: UnitState, at: Vec = u.pos): number {
+  let most = 0;
+  for (const q of b.clouds) {
+    if (chebyshev(q.at, at) > 1) continue;
+    most = Math.max(most, 1 + standingUnits(b).filter((o) => o !== u && chebyshev(q.at, o.pos) <= 1).length);
+  }
+  return most * SPORE_DAMAGE;
+}
+
 /** No one standing next to this colonist: a Skimmer can lift them. */
 export function isAlone(b: Battle, u: UnitState, at: Vec = u.pos): boolean {
   return !standingUnits(b).some((o) => o !== u && adjacent(o.pos, at));
@@ -1246,10 +1256,11 @@ export function endTurn(c: Campaign): BattleEvent[] {
 
   // Spores: whoever is still standing in a cloud breathes it in. Then the oldest clouds thin out.
   if (b.clouds.length) {
-    for (const u of [...standingUnits(b)]) {
-      if (!inCloud(b, u.pos)) continue;
-      out.log(`${nameOf(c, u.colonistId)} breathes in spores: ${SPORE_DAMAGE} damage.`, 'world');
-      damageUnit(c, out, u, SPORE_DAMAGE);
+    // Everyone breathes at the same moment, so count before anyone goes down.
+    for (const [u, dmg] of standingUnits(b).map((x) => [x, sporeDamage(b, x)] as const)) {
+      if (!dmg) continue;
+      out.log(`${nameOf(c, u.colonistId)} breathes in spores: ${dmg} damage.`, 'world');
+      damageUnit(c, out, u, dmg);
     }
     for (const q of b.clouds) q.turns -= 1;
     b.clouds = b.clouds.filter((q) => q.turns > 0);

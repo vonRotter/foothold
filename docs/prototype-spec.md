@@ -1,10 +1,10 @@
 # Foothold prototype: rules as built
 
-This records every rule the first prototype implements, including the ones the [project description](foothold-project.md) left undefined. Where the prototype departs from the description, it says so and why. All numbers live in `src/sim/data.ts`.
+This records every rule the game implements, including the ones the [project description](foothold-project.md) left undefined. Where the prototype departs from the description, it says so and why. All numbers live in `src/sim/data.ts`.
 
-**Scope (§14.6):** one hand-built 48×48 map, four colonists, three missions (attacks), two species (Grazers and Rootcrawlers), the adaptation rule, dissection reports, scars, a build phase before each mission, building drops, and growth between missions.
+**Scope:** one hand-built 48×48 map, four colonists, six missions with different goals, five species and the Walking Hill (each met on its own before it is mixed with others), the adaptation rule, dissection reports, scars, taken colonists, one thing to learn after each mission, a build phase before each mission, building drops, growth between missions, and an ending. The first build of the prototype (§14.6) had three missions and two species.
 
-**Not in the prototype:** the other six colonists and five roles, six species, the beacon and Earth's ship, taken colonists, Carriers, the signal mast, the armoury, the shelter, the water plant, and stores consumption.
+**Not built:** the other six colonists and five roles, three species (Stalkers, Carriers, whose job the Skimmers do here, and Listeners), the signal mast, the armoury, the shelter, the water plant, and stores consumption. The description has ten attacks; this has six.
 
 ---
 
@@ -48,14 +48,14 @@ As written. Six scar types make a repeat scar unlikely: two random scars match 1
 
 ### 1.5 Beacon
 
-Not in the prototype, which has three attacks. What happens if the beacon is not dropped by the seventh attack is still open for the full game.
+The beacon must be dropped in the build phase before mission 6. It costs no stores, so a poor colony is never stuck, and where to put it is the last building decision of the campaign. Until it is down, Next mission refuses and says why. It is what the last mission is about: if it falls, the ship turns away.
 
 ### 1.6 Intent selection
 
 Implemented in this order:
 
-1. Mission 1: the habitat.
-2. Half the colonists or fewer alive: the colonists.
+1. Mission 1: the habitat. Mission 4: the colonists. Mission 5: the world stays with its nest. Mission 6: the beacon.
+2. Half the colonists or fewer left: the colonists.
 3. A building dropped since the last attack: that building.
 4. Otherwise, the building with the fewest walls within 2 tiles (ties: lowest HP).
 5. Nothing standing: the colonists.
@@ -64,13 +64,13 @@ Implemented in this order:
 
 ### 1.7 What losing an attack costs
 
-The description says losing means "what did they reach". The prototype makes that concrete. A reached building is destroyed and stays destroyed, so its function is gone. If the habitat falls, half the remaining stores go with it. (Mission 1 is the exception: see §2, "The first mission is gentler".) A "colonists" intent is reached when half of those who started the attack are down or dead.
+The description says losing means "what did they reach". The prototype makes that concrete. A reached building is destroyed and stays destroyed, so its function is gone. If the habitat falls, half the remaining stores go with it. (Mission 1 is the exception: see §2, "The first mission is gentler".) A "colonists" intent is reached when half of those who started the attack are down, dead, or taken. A lost mission does not end the campaign: it goes on with whatever is left, unless no colonist is left (§3.5).
 
 ---
 
 ## 2. Combat
 
-- **Turns:** two actions per colonist. Moving within mobility costs 1 action, and dashing to double mobility costs 2. Shooting, throwing, and overwatch end the colonist's turn. Stabilising a downed ally costs 1 action.
+- **Turns:** two actions per colonist. Moving within mobility costs 1 action, and dashing to double mobility costs 2. Shooting, throwing, and overwatch end the colonist's turn (a marksman can learn to shoot and still move). Stabilising a downed ally costs 1 action.
 - **Sight:** colonists see 18 tiles (14 with a lost eye), as far as the long rifle reaches. It was 15 in the first build, which silently cut the long rifle's range.
 - **Hit chance (§14.1, decided):** visible percentages with honest rolls. The target panel lists every modifier. The log prints the chance and the roll, and a hit means roll < chance (0–99).
 
@@ -103,10 +103,22 @@ chance = aim + range + body part + cover + height + adaptations (+ overwatch)
 
 ### Species (fixed tactical rules)
 
-| Species | HP | Move | Behaviour |
-|---|---|---|---|
-| Grazer | 4 | 7 | Runs for the intent. Gnaws a building (1) if adjacent, otherwise bites an adjacent colonist (75%, 2), otherwise flicks quills at a colonist within 4 (60% − cover, 1). |
-| Rootcrawler | 7 | 4 (5 underground) | Moves underground in a straight line under anything but rock, and cannot be shot there. Surfaces near the target or next to a colonist, which triggers overwatch. Then gnaws (2) or slams (75%, 3). |
+Each species has one rule a player can learn and one habit it punishes. The rule and what works against it are on the briefing card when it first comes, and on the hover card in every battle.
+
+| Species | HP | Move | Behaviour | Punishes | Answers |
+|---|---|---|---|---|---|
+| Grazer | 4 | 7 | Runs for the intent. Gnaws a building (1) if adjacent, otherwise bites an adjacent colonist (75%, 2), otherwise flicks quills at a colonist within 4 (60% − cover, 1). | Standing in the open | Cover, shooting it on the way in |
+| Rootcrawler | 7 | 4 (5 underground) | Moves underground in a straight line under anything but rock, and cannot be shot there. Surfaces near the target or next to a colonist, which triggers overwatch. Then gnaws (2) or slams (75%, 3). | Trusting walls | Overwatch near what it wants |
+| Thornback | 12 | 3 | Walks straight for the intent. A wall, low wall, or crate in its way is smashed, which uses the rest of its move. Its plates cover 60° to each side of the way it faces: from there a shot at the body, sense organ, or head does 1 damage, and the head does not kill. It gnaws for 4 and slams for 4 (70%). | Shooting the nearest thing in the body | Legs (slowed), its side or back, grenades and fire, Point out |
+| Skimmer | 3 | 10 | Flies over everything. Goes for the nearest colonist who has no one on a neighbouring tile and snatches them (80%), then flies 6 tiles a turn to the nearest map edge. If no one is alone, it claws (75%, 1). Nothing gives it cover, and nothing hides it. | Standing alone | Pairs, Overwatch (no penalty), raised ground (+15) |
+| Sporecaster | 5 | 4 | Backs away from anyone within 5 tiles, walks up until someone is within 10, and every other turn throws a 3×3 cloud at the colonist with the most others around them. It needs no line of sight. | Bunching up, and waiting | Spreading out, stepping out, going to get it |
+| Walking Hill | 46 | 2 | See below. | Shooting it anywhere | Its legs, then its heart |
+
+A shot at a Skimmer in the colonist's own turn has −20. Killing it, or hitting its legs, makes it let go of whoever it carries: they land on the nearest free tile and can act in their next turn. A colonist carried off the map is **taken**, not dead (§3.5).
+
+**Spores.** A cloud hangs for two world turns. Whoever stands in it when the player ends the turn takes 1 damage for each colonist in that same cloud: 1 alone, 2 each for two, 3 each for three. Aiming from inside has −20. The first version did 2 damage to everyone, and the probe showed that it did not punish bunching at all (21 of 24 missions held by a bot that ignored the clouds, 19 by one that avoided them), so the damage now grows with company.
+
+**The Walking Hill** stands on nine tiles and takes two steps a turn straight to the beacon, crushing what it steps on. Where it will step, and what the slam around its feet will reach, is drawn in red before the player's turn: whoever ends the turn there takes 3 damage. A building in reach is pounded for 5. Shots at its body do 1 less damage (2 less once bodies are keeled), where every other creature takes 1 more, a hit to the sense organ stops the slam from reaching past its feet next turn, and damage to its legs adds up: at 9 (13 once legs are plated) it kneels. It then loses its next turn, and its heart (aimed at as the head) is open for ×3 damage. A grenade counts double against its legs. If it dies, the mission is won at once.
 
 ### Adaptations
 
@@ -127,7 +139,23 @@ chance = aim + range + body part + cover + height + adaptations (+ overwatch)
 | Time → early | Staggered arrival | See §1.2 |
 | Time → late | Surge | See §1.2 |
 
-Adaptations apply to every species, including species that first appear later.
+Adaptations apply to every species, including species that first appear later. Where the general effect would mean nothing, it has a counterpart: leg plates raise what it takes to bring the Hill down from 9 to 13, and Lunge adds 1 to its slam. The rule itself is unchanged, and the kills of the new species count like any others.
+
+### What colonists learn
+
+After each mission survived, one colonist learns one of two things, in the order of the squad. Once everyone has learned something, the last choice is for the whole squad. There is no tree, no points, and no way to get both.
+
+| Who | First | Second |
+|---|---|---|
+| Rifleman | Double watch: on Overwatch, shoots at two creatures | Full belt: three grenades instead of one |
+| Marksman | Shoot and move: a shot costs one action and does not end the turn, still one shot a turn | Steady hands: +20 in a turn without moving first, and on Overwatch |
+| Engineer | Big tank: the flamer works five times, and reaches 2 tiles further | Quick repair: twice a mission, mend 4 of a building's health in battle |
+| Xenobiologist | Field medic: Stabilise puts someone back on their feet with 3 HP, once each per mission | Point out: until the turn ends, everyone has +20 against one creature, and its plates do not help it |
+| Everyone | Thick skin: 2 more HP | Know the ground: 1 tile further with each move |
+
+### Help
+
+The settings have a **Help** choice, off unless the player turns it on: +15 on every shot (shown in the target panel as its own line) and 2 more turns to save someone who is down. The creatures, the waves, and the goals stay the same, and nothing is held back for using it.
 
 **How the player finds out (§14.5, kept open):** the rule is never stated in the interface. With the xeno lab staffed by the xenobiologist during the build phase, the player gets a dissection report in plain language, and the change is added to a "What you know they have become" list. Without it, the battle log describes each adaptation the first time it affects a shot or an attack.
 
@@ -146,15 +174,22 @@ Adaptations apply to every species, including species that first appear later.
 
 ### 3.2 Missions and waves
 
-Each attack is one mission. Before it, a briefing shows what the world is coming for, why, and the **arrival schedule**:
+Each attack is one mission. Before it, a briefing shows the order, why, the creature met for the first time, and the **arrival schedule**:
 
-| Mission | Waves (turn: creatures, approach) |
-|---|---|
-| 1 | 1: 5 Grazers (first) · 3: 3 Grazers (second) |
-| 2 | 1: 4 Grazers (first) · 2: 2 Rootcrawlers (second) · 4: 3 Grazers (first) |
-| 3 | 1: 4 Grazers (first) · 2: 2 Rootcrawlers (second) · 4: 3 Grazers (first) · 5: 1 Rootcrawler (second) |
+| Mission | Hour and weather | Goal | New | Waves (turn: creatures, approach) |
+|---|---|---|---|---|
+| 1 First light | Morning | Defend the habitat | Grazer | 1: 5 Grazers (first) · 3: 3 Grazers (second) |
+| 2 Under the walls | Rain | Defend what they come for | Rootcrawler | 1: 5 Grazers (first) · 2: 2 Rootcrawlers (second) · 4: 3 Grazers, 1 Rootcrawler (first) |
+| 3 Until sunrise | Night | Keep the building standing until the end of turn 8 | Thornback | 1: 2 Thornbacks (first) · 3: 2 Thornbacks (second) · 4: 3 Grazers (third) · 5: 1 Thornback (first) |
+| 4 The takers | Dust | Do not let half of you be taken or down | Skimmer | 1: 4 Skimmers (far) · 3: 2 Skimmers, 3 Grazers (first) · 5: 4 Skimmers (second) |
+| 5 The nest | Haze | Go out and burn the nest before the end of turn 10 | Sporecaster | 1: 3 Sporecasters · 2: 3 Grazers · 4: 1 Thornback (all from the nest) |
+| 6 The walking hill | Storm | Keep the beacon standing until the end of turn 10, or kill the Hill | Walking Hill | 1: the Hill (first) · 2: 3 Grazers (second) · 4: 2 Skimmers (far) · 5: 1 Thornback (second) · 7: 1 Sporecaster, 1 Rootcrawler (third) |
 
-"First" and "second" are the mind's two shortest approaches to its target. Waves arrive on their turn whatever the player kills. **Where they come from** is shown on the map as a red column at the entry, with an arrow at the screen edge when it is out of view: the first wave's approach from the build phase on (computed live, so a dropped building or a wall across their shortest way can change it, and the feed says so when it does), every later wave's one turn before it arrives. (Showing every approach from the start would remove the reason for the signal mast in the full game; showing none made deployment guesswork.) During the mission the objective box shows the next wave's turn and size. A mission ends when every wave has arrived and every creature is dead, when the intent is reached, or when no colonist is standing. A 20-turn limit (they withdraw) exists only as a safety net.
+The weather is only for the eye and changes no rule.
+
+**The nest** grows in one of three places outside the colony (the ravine, the ridge pass, or across the southern ford), fixed by the campaign's seed and shown from the build phase on. A colonist next to it can set it alight for one action, once a turn each; eight fires burn it down. Colonists taken in mission 4 are found alive in it. If it bursts instead, the mission is lost, and its spores hide the valley from the ship: mission 6 lasts two turns longer.
+
+"First", "second", and "third" are the mind's shortest approaches to its target, and "far" is its last. Slow creatures come up part of the way in, so no one waits for them. Waves arrive on their turn whatever the player kills. **Where they come from** is shown on the map as a red column at the entry, with an arrow at the screen edge when it is out of view: the first wave's approach from the build phase on (computed live, so a dropped building or a wall across their shortest way can change it, and the feed says so when it does), every later wave's one turn before it arrives. (Showing every approach from the start would remove the reason for the signal mast in the full game; showing none made deployment guesswork.) During the mission the objective box shows the next wave's turn and size. A mission ends when its goal is met (for missions 1, 2, and 4, when every wave has arrived and every creature is dead; mission 3 also ends that way before sunrise), when the intent is reached, or when no colonist is standing. A 20-turn limit (they withdraw) exists only as a safety net.
 
 ### 3.3 The build phase
 
@@ -200,6 +235,10 @@ Four cargo pods scattered on landing, one out along each approach, beyond the co
 
 They exist so there is a reason to leave the walls: a few stores for a walk toward where the creatures come from. The hint line mentions a pod when one is within the selected colonist's reach and nothing can be shot; the aftermath lists the stores brought in. Not in the description; added for the prototype.
 
+### 3.5 How a campaign ends
+
+The campaign goes on after a lost mission as long as one colonist is left. It is **won** when the last mission is held: the ship lands, and everyone still there goes home. If the beacon falls, the ship flies on (**stranded**). If no one is left at the landing site, it is over at once (**fallen**). The ending names each colonist, what became of them, and what they learned. Couch Party Island is told that the campaign is won only for the first of these. A colonist who is taken and not found in the nest stays missing.
+
 ### Departures from the description
 
 | Description | Prototype | Why |
@@ -218,55 +257,63 @@ They exist so there is a reason to leave the walls: a few stores for a walk towa
 
 Human things are boxes and right angles: walls, buildings, crates, rubble, the apron grid, and the interface icons. The world is curves: thorn as arcing tubes, rounded rocks and scree at the foot of cliffs, Grazers with curved spines, segmented Rootcrawlers, and round hostile markers.
 
-The figures are drawn to be read at battle distance (about 50 pixels tall), in the toon style of Couch Party Island: few chunky parts, three-band toon shading and an ink outline. Colonists wear their role colour over the whole suit (rifleman orange, marksman blue, engineer yellow, xenobiologist green), with a round helmet showing a face that matches their portrait. Creatures have big glowing eyes and a clear silhouette: the Grazer's head and fanned quills, the Rootcrawler's shell segments and mandibles. Figures walk, breathe, raise their weapons and flinch; creatures face the colony when they arrive. The battle map and the build map are the same view.
+The figures are drawn to be read at battle distance (about 50 pixels tall), in the toon style of Couch Party Island: few chunky parts, three-band toon shading and an ink outline. Colonists wear their role colour over the whole suit (rifleman orange, marksman blue, engineer yellow, xenobiologist green), with a round helmet showing a face that matches their portrait. Creatures have big glowing eyes and a clear silhouette: the Grazer's head and fanned quills, the Rootcrawler's shell segments and mandibles, the Thornback's low green bulk behind three bone plates, the Skimmer's wide pale wings over its own shadow, the Sporecaster's purple bulb on three thin legs, and the Walking Hill's four tree-trunk legs under a mossy back with a glowing heart. Figures walk, breathe, raise their weapons and flinch; creatures face the colony when they arrive. The battle map and the build map are the same view.
+
+The ground is one soft surface: colours blend from tile to tile, one-level steps are grassy banks, and cliffs are boulders. No grid is drawn on it. Tiles only show where the selected colonist can walk (blue), as the outline of a dash (yellow), where a tool can place something, and where it is dangerous (red under the Hill, purple in spores). Each mission has its own light, fog, and weather. A shot has a muzzle flash, a tracer, a hit reaction, and debris; a creature that dies falls away from the shot; heavy hits nudge the camera, unless the system asks for reduced motion. `?quality=low` leaves out shadows, antialiasing, and most particles, and keeps the light.
 
 Models come from four Kenney packs (CC0; see `CREDITS.md`), chosen to keep the two languages apart. The colony's buildings, walls and guns come from the Space, Space Station and Blaster kits: boxy, recoloured into the colony's greys and orange. The world's rocks, cliff faces, trees, mushrooms and plants come from the Nature Kit with an "alien treatment" applied in code: purple, teal and crimson canopies, bone-pale or near-black trunks, smoothed surfaces, bent and twisted silhouettes, and a slow sway. Crates stay generated boxes, because the kits' containers are round. If a model fails to load, its primitive stand-in is drawn instead.
 
 The HUD follows XCOM's layout so the map stays visible: an objective box top-left (target and its HP, turn, next wave), hostile markers top-right (click to aim), a three-line event feed that fades, the squad and the selected colonist bottom-left, abilities or build tools bottom-centre with number keys, and the commit button (End turn, Next mission, Start mission) bottom-right. The full log is a drawer (L). A context line above the ability bar always says what the selected colonist can do right now; every refused action (a move out of reach, a shot out of range or sight, an action with none left) says why; hovering an enemy shows the hit chance or the reason there is none. Clicking open ground always moves, even with a weapon chosen; right-click also moves. A how-to-play screen (H or ?) holds the full rules; it no longer opens by itself, because the hint line teaches one step at a time instead: in the first build phase, a low wall and then Next mission; in battle, what the selected colonist can do and why. On landing, the jobs list and the dissection panel stay hidden until there is something to choose or read. Hovering a tile you could move to shows the body-shot chance on each enemy you could then shoot (yellow when it would be flanked), or that the move leaves no action to shoot.
 
-**Saving.** The campaign is a plain-data snapshot (the random generator's state included), saved to the browser's local storage at every settled point: each build change, deployment, the start of each player turn, and after each mission. A restored campaign continues exactly as the original would have (`tests/save.test.ts`). A finished campaign clears its save. Saves carry a version number; an incompatible save is ignored, not misread.
+**Saving.** The campaign is a plain-data snapshot (the random generator's state included), saved to the browser's local storage at every settled point: each build change, deployment, the start of each player turn, and after each mission. A restored campaign continues exactly as the original would have (`tests/save.test.ts`). A finished campaign clears its save. Saves carry a version number; an incompatible save is ignored, not misread. A save from the three-mission version (version 1) is read and goes on to six missions; a mission that was under way is finished by the rules it began with.
 
 ---
 
-## 5. Balance baseline
+## 5. Balance
 
-Measured with `npm run probe` over 50 seeded campaigns with scripted bots, after the build-phase rework. The first two bots build no walls, drop no buildings, and use no fire or grenades, so these are lower bounds, not predictions of human play. A third bot that builds is described below.
+Measured with `npm run probe` (`SEEDS=50`, about six minutes) over 50 seeded campaigns with scripted bots. A bot only uses what a player can see and do. It does not walk to cargo pods, retrain anyone, or plan more than one turn ahead, so these are lower bounds, not predictions of how people play. **No person has played these six missions yet.**
 
-| Bot | Mission 1 held | Mission 2 held | Mission 3 held | Colonists dead per campaign |
-|---|---|---|---|---|
-| Stands still, shoots torso, builds nothing | 45 / 50 | 26 / 50 | 1 / 50 | 0.10 |
-| Guards the target, best shot, repairs the habitat | 50 / 50 | 38 / 50 | 19 / 50 | 0.74 (colony never fell) |
+### Whole campaigns
 
-Effect of the two rule changes of the first-missions pass (same seeds and bots):
+| Bot | Held / played, missions 1 to 6 | Campaigns won | Lost at the last mission | No one left | Dead / taken per campaign |
+|---|---|---|---|---|---|
+| Stands still, shoots the body, builds and learns nothing | 45/50 · 6/50 · 0/50 · 0/50 · 0/3 · 0/0 | 0 | 0 | 50 | 1.48 / 2.52 |
+| Guards the target, takes the best shot, repairs the habitat | 50/50 · 31/50 · 28/50 · 3/50 · 0/19 · 0/4 | 0 | 1 | 49 | 2.12 / 1.86 |
+| Plays with sense: moves, answers each species, builds, and learns | 50/50 · 50/50 · 50/50 · 49/50 · 42/50 · 22/43 | 22 | 20 | 8 | 0.70 / 0.02 |
 
-| Bot | Rules | Held 1 / 2 / 3 | Dead per campaign |
-|---|---|---|---|
-| Stands still | Before (no lean past a wall in front, permanent losses in mission 1) | 42 / 15 / 0 | 0.72 |
-| Stands still | Leaning out past a wall right in front | 45 / 24 / 1 | 0.30 |
-| Stands still | Leaning, and the gentler mission 1 | 45 / 26 / 1 | 0.10 |
-| Guards | Before | 50 / 38 / 19 | 0.88 |
-| Guards | Leaning | 50 / 38 / 19 | 0.72 |
-| Guards | Leaning, and the gentler mission 1 | 50 / 38 / 19 | 0.74 |
+Turns per mission for the third bot: 5.9, 9.3, 8.0, 7.4, 5.1, and 8.4.
 
-Effect of the starting-stores change (10 stores with buildings at 4 / 3 / 3, against 6 stores with every building at 4), same seeds. A third bot was added for this: it guards like the second, and in each build phase sets hurt colonists to Heal, repairs the habitat, drops the infirmary as soon as it can, and puts the stores left into low walls around the habitat, nearest the first wave's side. It does not walk to cargo pods, so its stores come from kills only.
+- Mission 1 is the gentle introduction: standing still holds it in 45 of 50 campaigns, the same as in the three-mission version.
+- From mission 2 on, standing still no longer works (6 of 50, against 26 of 50 before; mission 2 has one more Grazer and one more Rootcrawler).
+- Playing with sense wins 22 campaigns of 50. Most of its losses come at the Walking Hill.
 
-| Bot | Stores | Held 1 / 2 / 3 | Dead per campaign | Low walls built before missions 1 / 2 / 3 |
-|---|---|---|---|---|
-| Stands still | 10, or 6 | 45 / 26 / 1 (no change) | 0.10 | none |
-| Guards, repairs | 10, or 6 | 50 / 38 / 19 (no change) | 0.74 | none |
-| Guards, builds | 10 (infirmary + 7 walls first) | 50 / 50 / 36 | 0.50 | 7.0 / 7.9 / 8.0 |
-| Guards, builds | 6 (infirmary + 2 walls first) | 50 / 48 / 29 | 0.82 | 2.0 / 7.8 / 6.9 |
+### What each habit costs
 
-The two bots that build nothing are not affected (the guarding bot's repairs never ran short of stores). For the building bot, mission 1 is still held in all 50 campaigns with only two new walls; the smaller start shows in missions 2 and 3 (two and seven more missions lost, more colonists dead), because five fewer walls stand from mission 1 on, and the bot never makes that up: its later stores come only from kills. "Held" for this bot includes no withdrawals.
+One mission on its own, 50 seeds, from a colony that has lost nobody, has learned nothing, and faces what the world has usually become by then. The bot is the third one above, with one answer switched off.
 
-The lean helps the stationary bot most (mission 2 held 15 to 24, deaths 0.72 to 0.30). The guarding bot's mission outcomes do not change; its deaths fall from 0.88 to 0.72. The probe does not record where the bots stood when they shot, so which positions the lean opened up is not measured.
+| Mission | Habit | Held | Down or dead | Taken | Building left |
+|---|---|---|---|---|---|
+| 3, Thornbacks | Stands still, shoots the body | 0/50 | 0.00 | 0.00 | 0% |
+| | Plays with sense, but always shoots their body | 2/50 | 0.00 | 0.00 | 0% |
+| | Legs, sides, and grenades | **50/50** | 0.00 | 0.00 | 82% |
+| 4, Skimmers | Stands still, shoots the body | 0/50 | 0.36 | 3.44 | |
+| | Plays with sense, but spreads out | 13/50 | 1.06 | 1.28 | |
+| | Always next to someone | **34/50** | 1.02 | 0.02 | |
+| 5, Sporecasters | Stands still, shoots the body | 0/50 | 3.52 | 0.00 | |
+| | Plays with sense, but sticks together, clouds or not | 9/50 | 3.48 | 0.00 | |
+| | Apart, and out of the clouds | **45/50** | 1.20 | 0.00 | |
+| 6, the Walking Hill | Stands still, shoots the body | 0/50 | 0.00 | 1.96 | 0% |
+| | Plays with sense, but shoots the Hill anywhere | 0/50 | 0.00 | 0.00 | 0% |
+| | Its legs, then its heart | **11/50** | 0.00 | 0.00 | 4% |
 
-"Held" includes missions that hit the 20-turn safety limit. For the guarding bot that is common (13 in mission 1, 22 in mission 2). The cause is the bot, not the creatures: a Grazer behind the starting wall gnaws the habitat 1 HP per turn out of the bot's sight while the bot keeps repairing.
+Missions 4 and 5 ask for opposite things on purpose: what keeps you safe from Skimmers feeds the spores. In mission 6 both are on the map.
 
-What the numbers show:
+The last row is held 11 times of 50 with nothing learned, and 22 of 43 in whole campaigns, where four colonists have each learned something. What they learn is what makes the last mission winnable.
 
-- Mission 1 works as the teaching mission.
-- Standing still and shooting does not hold missions 2 and 3. That's intended: the stationary bot's habits always produce Layered chitin, then Keeled chest, so its damage falls.
-- The starting walls and the build phase made mission 3 much more holdable for the guarding bot (19 / 50, against 4 / 50 on the earlier open map). Whether a person using walls, fire, and repositioning finds it too easy or too hard has not been tested.
+### What the numbers do not show
 
-Tuning history: habitat (formerly pod) HP 14 → 20; dropped buildings 8 → 12 HP; Rootcrawler HP 8 → 7 and gnaw 3 → 2; Keeled chest −2 → −1 body damage; mission 3 reduced from 8 Grazers and 4 Rootcrawlers to 7 and 3; losing the habitat costs half the stores instead of all of them; starting stores 7 → 10 when building moved before mission 1; starting stores 10 → 6 and the infirmary and workshop 3 → 4 stores, so the first build phase is one building or walls, not all three buildings.
+- No bot ever brought a taken colonist home from the nest, because the only bot that reaches mission 5 in shape loses almost no one in mission 4 (one taken in 50 campaigns). The rule is covered by unit tests only.
+- Missions 2 and 3 are never lost by the third bot. They may be too easy for a practised player.
+- Nothing was measured with the help setting on.
+
+Tuning on the way to six missions: Skimmer claw damage 2 → 1; nest from 5 fires to 8 (it burned down in under four turns); spore damage from a flat 2 to 1 for each colonist in the cloud. Earlier tuning, for the three-mission version: habitat HP 14 → 20; dropped buildings 8 → 12 HP; Rootcrawler HP 8 → 7 and gnaw 3 → 2; Keeled chest −2 → −1 body damage; losing the habitat costs half the stores instead of all of them; starting stores 10 → 6 and every building 4 stores, so the first build phase is one building or walls, not everything.

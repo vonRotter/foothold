@@ -7,7 +7,10 @@ import { campaignOver, concludeAttack, finishBuildPhase, newCampaign, repairBuil
 import type { Campaign } from '../src/sim/types';
 import { built, carefulBuild, guard, pickPerk, putBeacon, resetBuilt, sensible, stationary, type Bot } from './bots';
 
-const SEEDS = Number((globalThis as { process?: { env: Record<string, string> } }).process?.env.SEEDS) || 50;
+const ENV = (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env ?? {};
+const SEEDS = Number(ENV.SEEDS) || 50;
+/** MISSION=5 npm run probe -- -t habits: only that mission. */
+const ONLY = (n: number) => !ENV.MISSION || Number(ENV.MISSION) === n;
 const MISSIONS = [1, 2, 3, 4, 5, 6];
 
 function run(name: string, bot: Bot, between: (c: Campaign) => void, perk: (seed: number, n: number) => 0 | 1 | null = (s, n) => (((s >> (n % 3)) & 1) as 0 | 1)) {
@@ -103,25 +106,27 @@ describe('probe', () => {
     run('plays with sense, builds, learns', sensible(), carefulBuild);
     const per = (xs: number[]) => xs.map((x) => (x / SEEDS).toFixed(1)).join(' / ');
     console.log(`  before missions 1 to 6: low walls built ${per(built.walls)} · stores left ${per(built.storesLeft)}`);
+    // The same bot and builds, but every choice of what to learn is let go.
+    run('plays with sense, builds, learns nothing', sensible(), carefulBuild, () => null);
   }, 600000);
 
   it('habits', () => {
     console.log(`\nWhat each habit costs, in the mission that meets it (${SEEDS} seeds; a colony without losses, nothing learned)`);
     console.log('Mission 3, Thornbacks:');
-    mission(3, 'stands still, shoots the body', stationary);
-    mission(3, 'plays with sense, but always shoots their body', sensible({ flank: false }));
-    mission(3, 'plays with sense: legs, sides, grenades', sensible());
+    if (ONLY(3)) mission(3, 'stands still, shoots the body', stationary);
+    if (ONLY(3)) mission(3, 'plays with sense, but always shoots their body', sensible({ flank: false }));
+    if (ONLY(3)) mission(3, 'plays with sense: legs, sides, grenades', sensible());
     console.log('Mission 4, Skimmers:');
-    mission(4, 'stands still, shoots the body', stationary);
-    mission(4, 'plays with sense, but spreads out', sensible({ pairs: false }));
-    mission(4, 'plays with sense: always next to someone', sensible());
+    if (ONLY(4)) mission(4, 'stands still, shoots the body', stationary);
+    if (ONLY(4)) mission(4, 'plays with sense, but spreads out', sensible({ pairs: false }));
+    if (ONLY(4)) mission(4, 'plays with sense: always next to someone', sensible());
     console.log('Mission 5, Sporecasters:');
-    mission(5, 'stands still, shoots the body', stationary);
-    mission(5, 'plays with sense, but bunches up and ignores the clouds', sensible({ spread: false }));
-    mission(5, 'plays with sense: apart, out of the clouds', sensible());
+    if (ONLY(5)) mission(5, 'stands still, shoots the body', stationary);
+    if (ONLY(5)) mission(5, 'plays with sense, but sticks together, clouds or not', sensible({ spread: false }));
+    if (ONLY(5)) mission(5, 'plays with sense: apart, out of the clouds', sensible());
     console.log('Mission 6, the Walking Hill:');
-    mission(6, 'stands still, shoots the body', stationary);
-    mission(6, 'plays with sense, but shoots the Hill anywhere', sensible({ kneel: false }));
-    mission(6, 'plays with sense: legs, then the heart', sensible());
+    if (ONLY(6)) mission(6, 'stands still, shoots the body', stationary);
+    if (ONLY(6)) mission(6, 'plays with sense, but shoots the Hill anywhere', sensible({ kneel: false }));
+    if (ONLY(6)) mission(6, 'plays with sense: legs, then the heart', sensible());
   }, 600000);
 });

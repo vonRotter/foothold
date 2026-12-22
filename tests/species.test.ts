@@ -166,8 +166,24 @@ describe('Sporecasters', () => {
     const before = [hp(1), hp(2)];
     C.endTurn(c);
     expect(hp(1)).toBe(before[0]);
-    expect(hp(2)).toBe(before[1] - SPORE_DAMAGE);
+    expect(hp(2)).toBe(before[1] - 2 * SPORE_DAMAGE); // two of them still share it
     expect(k.alive && b.clouds.length).toBe(1); // it had to fill up again
+  });
+
+  it('hurt each of you by one for every colonist in the same cloud', () => {
+    const c = at(5);
+    alone(c, 'sporecaster', { x: 16, y: 40 });
+    const us = put(c, [{ x: 22, y: 24 }, { x: 22, y: 25 }, { x: 21, y: 25 }, { x: 28, y: 28 }]);
+    const b = c.battle!;
+    b.clouds = [{ at: { x: 22, y: 25 }, turns: 2 }, { at: { x: 28, y: 28 }, turns: 2 }];
+    expect(us.map((u) => C.sporeDamage(b, u))).toEqual([3, 3, 3, 1]);
+    // What it would be somewhere else: the hover text and the bots ask before they step.
+    expect(C.sporeDamage(b, us[3], { x: 21, y: 24 })).toBe(4);
+    expect(C.sporeDamage(b, us[0], { x: 24, y: 24 })).toBe(0);
+    const hp = () => us.map((u) => c.colonists.find((x) => x.id === u.colonistId)!.hp);
+    const before = hp();
+    C.endTurn(c);
+    expect(hp()).toEqual([before[0] - 3, before[1] - 3, before[2] - 3, before[3] - 1]);
   });
 
   it('back away from whoever comes close', () => {

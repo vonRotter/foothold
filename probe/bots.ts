@@ -37,6 +37,7 @@ import {
   pointProblem,
   predictFirstWave,
   shotBreakdown,
+  sporeDamage,
   stabilize,
   startBattle,
   targetProblem,
@@ -120,7 +121,7 @@ export interface Sense {
   flank: boolean;
   /** Stands next to someone while there are Skimmers about. */
   pairs: boolean;
-  /** Steps out of spores, keeps apart, and walks up to Sporecasters. */
+  /** Steps out of spores, keeps apart, and walks up to Sporecasters; otherwise the squad sticks together and stays put in them. */
   spread: boolean;
   /** Goes for the Hill's legs, then its heart. */
   kneel: boolean;
@@ -247,7 +248,7 @@ function bestThrow(c: Campaign, id: string, S: Sense) {
 function placeValue(c: Campaign, u: UnitState, p: Vec, S: Sense, walkTo: Map<number, number> | null): number {
   const b = c.battle!;
   let s = 0;
-  if (inCloud(b, p)) s -= S.spread ? 1.6 : 0;
+  if (S.spread && inCloud(b, p)) s -= 0.3 + 0.6 * sporeDamage(b, u, p);
   if (hillDanger(c).some((q) => samePos(p, q))) s -= 2;
   const live = liveCreatures(b);
   for (const k of live) {
@@ -259,6 +260,7 @@ function placeValue(c: Campaign, u: UnitState, p: Vec, S: Sense, walkTo: Map<num
   }
   const flyers = live.some((k) => k.species === 'skimmer') || (b.goal.kind === 'people' && b.waves.some((w) => !w.arrived));
   if (flyers && S.pairs && isAlone(b, u, p)) s -= 1.6;
+  if (b.goal.kind === 'nest' && !S.spread) s += 0.5 * b.units.filter((o) => o !== u && !o.downed && chebyshev(o.pos, p) <= 1).length;
   if (live.some((k) => k.species === 'sporecaster') && S.spread) {
     s -= 0.35 * b.units.filter((o) => o !== u && !o.downed && chebyshev(o.pos, p) <= 2).length;
     if (!walkTo) s -= 0.05 * Math.min(...live.filter((k) => k.species === 'sporecaster').map((k) => dist(k.pos, p)));

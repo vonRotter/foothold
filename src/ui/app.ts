@@ -64,6 +64,7 @@ import {
   hillDanger,
   inCloud,
   isAlone,
+  sporeDamage,
   kneelAt,
   missionGoal,
   nestTiles,
@@ -561,7 +562,7 @@ export class App {
     const name = (id: string) => this.c.colonists.find((x) => x.id === id)!.name;
     const intentText = s.intent.kind === 'building' ? buildingName(this.c, s.intent.buildingId) : 'the colonists';
     const first = (id: string) => name(id).split(' ')[0];
-    const list = (xs: string[]) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`);
+    const list = andList;
     const died = s.died.map(first);
     const lost = (s.lost ?? []).map((id) => buildingName(this.c, id));
     const rebuilt = (s.rebuilt ?? []).map((id) => buildingName(this.c, id));
@@ -1108,8 +1109,11 @@ export class App {
     const standing = b.units.filter((x) => !x.downed && !x.carriedBy);
     const under = standing.filter((x) => hillDanger(c).some((p) => samePos(p, x.pos))).map((x) => first(x.colonistId));
     if (under.length) return `${andList(under)} ${under.length > 1 ? 'stand' : 'stands'} in the <b>red</b>, where the hill comes down next. Move out before you end your turn.`;
-    const inSpores = standing.filter((x) => inCloud(b, x.pos)).map((x) => first(x.colonistId));
-    if (inSpores.length) return `${andList(inSpores)} ${inSpores.length > 1 ? 'are' : 'is'} in a cloud of <b>spores</b>: 2 damage at the end of your turn, and 20 less to hit. Step out of the purple.`;
+    const inSpores = standing.filter((x) => inCloud(b, x.pos));
+    if (inSpores.length) {
+      const names = inSpores.map((x) => `${first(x.colonistId)} (${sporeDamage(b, x)} damage)`);
+      return `${andList(names)} ${names.length > 1 ? 'breathe' : 'breathes'} in <b>spores</b> when you end your turn. The more of you in one cloud, the worse for each. Step out of the purple.`;
+    }
     const hill = b.creatures.find((k) => k.species === 'hill' && k.alive);
     if (hill?.kneeling) return 'The hill is on its knees, and its <b>heart is open</b>. Aim at the head: three times the damage, this turn only.';
     if (liveCreatures(b).some((k) => k.species === 'skimmer') && standing.length > 1) {
@@ -1516,6 +1520,8 @@ export class App {
     if (btn === 'up' || btn === 'left') return this.padFocusStep(-1);
     if (btn === 'down' || btn === 'right') return this.padFocusStep(1);
     if (btn === 'a') {
+      // A choice that lasts is never made blind: the first press only shows which one is picked.
+      if (!focused && m.querySelector('.choice')) return this.padFocusStep(1);
       const target = focused && focused.tagName === 'BUTTON' ? focused : m.querySelector<HTMLElement>('.btn.primary') ?? m.querySelector<HTMLElement>('.choice') ?? items[items.length - 1];
       target?.click();
       return;
@@ -2381,7 +2387,11 @@ export class App {
       }
     }
     if (b && (this.mode === 'battle' || this.mode === 'deploy') && hillDanger(c).some((p) => samePos(p, h))) bits.push(`<div class="bad">The hill comes down here next: whoever is on red when you end your turn takes ${SPECIES.hill.attackDamage} damage.</div>`);
-    if (b && inCloud(b, h)) bits.push('<div class="bad">Spores: 2 damage to whoever is here when you end your turn, and 20 less to hit.</div>');
+    if (b && inCloud(b, h)) {
+      const me = b.units.find((u) => samePos(u.pos, h) && !u.downed) ?? b.units.find((u) => u.colonistId === this.selected);
+      const dmg = me ? `${sporeDamage(b, me, h)} damage to ${esc(c.colonists.find((x) => x.id === me.colonistId)!.name.split(' ')[0])} here` : '1 damage for each of you in the cloud';
+      bits.push(`<div class="bad">Spores: ${dmg} when you end your turn, and 20 less to hit.</div>`);
+    }
     const k = b && this.mode === 'battle' ? this.creatureAt(h, true) ?? null : null;
     if (k) {
       const sp = SPECIES[k.species];

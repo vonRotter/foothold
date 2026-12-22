@@ -236,7 +236,7 @@ export const SPECIES: Record<SpeciesId, SpeciesDef> = {
     gnaw: 0,
     ranged: null,
     burrows: false,
-    blurb: 'Throws a cloud of spores, over walls, at the spot where most of you stand together. Whoever is still in the cloud when you end your turn takes 2 damage.',
+    blurb: 'Throws a cloud of spores, over walls, at the spot where most of you stand together. Whoever is still in it when you end your turn is hurt: 1 damage alone, 2 each if two of you share it, 3 each for three, and so on.',
     beat: 'Spread out, step out of the clouds, and go and get it: up close it cannot hurt you, only back away. It throws every other turn.',
   },
   hill: {
@@ -259,7 +259,8 @@ export const SPECIES: Record<SpeciesId, SpeciesDef> = {
 /** How near a colonist a Sporecaster lets anyone come before it backs away, and how far it throws. */
 export const SPORE_RANGE = 10;
 export const SPORE_SHY = 5;
-export const SPORE_DAMAGE = 2;
+/** For each colonist standing in the same cloud: 1 alone, 2 each for two, 3 each for three. */
+export const SPORE_DAMAGE = 1;
 /** World turns a cloud hangs for. */
 export const SPORE_TURNS = 2;
 /** Aiming from inside a cloud. */
@@ -282,7 +283,7 @@ export const HEART_FACTOR = 3;
  * them; the exceptions are what makes each one worth aiming at differently.
  */
 export function partEffect(species: SpeciesId, part: BodyPart): string {
-  if (species === 'hill') return { torso: 'thick bark: -2 damage', legs: 'enough of these and it kneels', sense: 'blinds it: no slam next turn', head: 'its heart: open only while it kneels, then x3 damage' }[part];
+  if (species === 'hill') return { torso: 'thick bark: -1 damage', legs: 'enough of these and it kneels', sense: 'blinds it: no slam next turn', head: 'its heart: open only while it kneels, then x3 damage' }[part];
   if (species === 'skimmer' && part === 'legs') return '-1 damage, it lets go of whoever it carries';
   return PARTS[part].effect;
 }

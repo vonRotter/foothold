@@ -381,6 +381,7 @@ const boxed = await app(() => {
   const u = b.units.find((x) => !x.downed);
   u.pos = { x: 23, y: 21 };
   u.actions = 2;
+  u.shot = false; // a fresh turn: they have not fired yet
   a.c.map.tiles[21 * 48 + 22].structure = { kind: 'wall', overgrowth: 0 };
   a.c.map.tiles[21 * 48 + 24].structure = { kind: 'wall', overgrowth: 0 };
   const k = b.creatures.find((x) => x.alive && x.arrived && !x.burrowed);
@@ -473,7 +474,7 @@ await app(() => {
   const a = window.foothold;
   a.finishBuild?.();
   a.c.battle ??= { attack: 1, outcome: 'held' };
-  Object.assign(a.c.battle, { phase: 'over', outcome: 'held', units: [], creatures: [], kills: [], intent: { kind: 'colonists' } });
+  Object.assign(a.c.battle, { phase: 'over', outcome: 'held', units: [], creatures: [], kills: [], intent: { kind: 'colonists' }, goal: { kind: 'defend' }, clouds: [], nest: null, taken: [], freed: [] });
   a.showAftermath();
 });
 const h1 = await heard();
@@ -485,6 +486,197 @@ await app(() => localStorage.removeItem('p.kid.island.from.foothold'));
 await page.reload();
 await page.waitForSelector('#modal [data-act="continue"]');
 check(Object.keys((await heard())?.done ?? {}).join() === 'held1', 'a save from before fills it in');
+
+console.log('• six missions: choices, new creatures, new orders, the ending');
+await page.goto(`${base}?profile=six&seed=42&quality=low&instant=1`);
+await page.waitForSelector('#modal [data-act="begin"]');
+await page.click('#modal [data-act="begin"]');
+await app(() => { window.foothold.endTurnConfirms = 9; });
+const text = (sel) => page.$eval(sel, (e) => (e.hidden ? '' : e.textContent.replace(/\s+/g, ' ')));
+/** End the mission under way as held, the way the game itself would after the last creature falls. */
+const hold = () => app(() => { const a = window.foothold; Object.assign(a.c.battle, { phase: 'over', outcome: 'held' }); a.showAftermath(); });
+const start = async () => {
+  await page.getByRole('button', { name: /^Deploy$/ }).click();
+  await wait(200);
+  await page.getByRole('button', { name: /START MISSION/i }).click();
+  await settle();
+  await wait(200);
+};
+const MEET = { 1: /Grazer/, 2: /Rootcrawler/, 3: /Thornback/, 4: /Skimmer/, 5: /Sporecaster/, 6: /Walking Hill/ };
+const ORDER = { 1: /Defend/, 2: /Defend/, 3: /until sunrise/i, 4: /Do not let them take you/, 5: /burn the nest/i, 6: /until the ship lands/ };
+for (let n = 1; n <= 6; n++) {
+  if (n === 6) {
+    // The last mission needs the beacon: the button says so instead of doing nothing.
+    await page.getByRole('button', { name: /NEXT MISSION/i }).click();
+    await wait(200);
+    check(/beacon/i.test(await text('#toast')) && (await app(() => document.getElementById('modal').hidden)), 'mission 6 does not start without the beacon, and the game says why', await text('#toast'));
+    const at = await app(async () => {
+      const m = await import('/src/sim/campaign.ts');
+      const a = window.foothold;
+      for (let r = 4; r < 9; r++) for (let y = 24 - r; y <= 24 + r; y++) for (let x = 24 - r; x <= 24 + r; x++) if (m.canDrop(a.c, 'beacon', { x, y })) return { x, y };
+      return null;
+    });
+    const tool = page.locator('#bar .ab', { hasText: 'Beacon' });
+    check((await tool.count()) === 1, 'the beacon is among the build tools before the last mission');
+    await tool.click();
+    await app((t) => { window.foothold.clickTile?.(t); window.foothold.scene.focus(t, true); }, at);
+    await frames(3);
+    const p = await app((t) => window.foothold.scene.screenOf(window.foothold.c, t), at);
+    if (!(await app(() => !document.getElementById('modal').hidden))) await page.mouse.click(p.x, p.y);
+    await wait(300);
+    await page.click('#modal [data-act="yes"]');
+    await wait(200);
+    check(await app(() => window.foothold.c.buildings.some((b) => b.kind === 'beacon' && !b.destroyed)), 'the beacon is dropped with the mouse');
+  }
+  await page.getByRole('button', { name: /NEXT MISSION/i }).click();
+  await wait(200);
+  const brief = await text('#modal');
+  const boxFits = await app(() => { const m = document.querySelector('#modal .mbox').getBoundingClientRect(); const go = document.querySelector('#modal [data-act="go"]').getBoundingClientRect(); return m.top >= 0 && go.bottom <= innerHeight; });
+  check(ORDER[n].test(brief) && MEET[n].test(brief) && /What works:/.test(brief) && /Mission \d of 6/i.test(brief), `mission ${n}: the briefing gives the order, the new creature, and what works against it`, brief.slice(0, 90));
+  check(boxFits, `mission ${n}: the briefing fits the window with its button visible`);
+  await start();
+  check(ORDER[n].test(await text('#objective')), `mission ${n}: the order stays on screen`, (await text('#objective')).slice(0, 80));
+  if (n === 2) {
+    const id = await app(() => { const a = window.foothold; const x = a.c.colonists.find((q) => q.perks?.length); if (x) a.select(x.id); return x?.id; });
+    check(!!id && (await page.$$('#squad .chip')).length > 0, 'what a colonist has learned shows on their card', id);
+    // The help setting: a player's choice, off unless asked for, and shown in the numbers.
+    const odds = () => app(async () => {
+      const m = await import('/src/sim/combat.ts');
+      const a = window.foothold;
+      const b = a.c.battle;
+      const u = b.units[0];
+      const k = m.liveCreatures(b).find((q) => !q.burrowed);
+      k.pos = { x: u.pos.x, y: u.pos.y - 9 };
+      const bd = m.shotBreakdown(a.c, u.colonistId, 'rifle', k.id, 'head');
+      return { chance: bd.chance, parts: bd.parts.map((q) => q.label) };
+    });
+    const without = await odds();
+    await page.click('#setbtn');
+    await page.selectOption('#set-help', 'on');
+    await page.click('#modal [data-act="apply"]');
+    await wait(200);
+    const withHelp = await odds();
+    check(!without.parts.includes('Help') && withHelp.parts.includes('Help') && withHelp.chance > without.chance, 'the help setting makes aiming easier, and says so in the breakdown', `${without.chance} -> ${withHelp.chance}`);
+    await page.click('#setbtn');
+    await page.selectOption('#set-help', 'off');
+    await page.click('#modal [data-act="apply"]');
+    await wait(200);
+  }
+  if (n === 4) {
+    // Someone is carried off: the hint leads with it, and hitting the legs brings them down.
+    const r = await app(async () => {
+      const a = window.foothold;
+      const b = a.c.battle;
+      const k = b.creatures.find((q) => q.species === 'skimmer' && q.alive);
+      const [u, v] = b.units;
+      k.arrived = true;
+      k.pos = { x: 24, y: 17 };
+      k.carrying = u.colonistId;
+      u.carriedBy = k.id;
+      u.pos = { ...k.pos };
+      v.actions = 2;
+      a.scene.sync(a.c);
+      a.select(v.colonistId);
+      a.renderAll();
+      return { hint: document.getElementById('hint').textContent, cards: document.getElementById('squad').textContent };
+    });
+    check(/has/.test(r.hint) && /legs/.test(r.hint) && /leaves the map in \d+ turn/.test(r.hint), 'a carried colonist is warned about first, with the turns left and what to do', r.hint.slice(0, 120));
+    await app(() => { const a = window.foothold; for (const u of a.c.battle.units) u.carriedBy = null; for (const k of a.c.battle.creatures) k.carrying = null; });
+  }
+  if (n === 5) {
+    const burn = page.locator('#bar .ab', { hasText: 'Burn nest' });
+    await burn.click({ force: true }); // greyed, but a player can press it, and then hears why not
+    await wait(100);
+    check(/next to the nest/.test(await text('#toast')), 'burning the nest from afar is refused, and the game says why', await text('#toast'));
+    const b0 = await app(() => {
+      const a = window.foothold;
+      const b = a.c.battle;
+      const u = b.units[0];
+      u.pos = { x: b.nest.pos.x - 1, y: b.nest.pos.y };
+      u.actions = 2;
+      b.clouds = [{ at: { ...u.pos }, turns: 2 }];
+      a.scene.sync(a.c);
+      a.select(u.colonistId);
+      return { hp: b.nest.hp, hint: document.getElementById('hint').textContent };
+    });
+    check(/spores/.test(b0.hint) && /1 damage/.test(b0.hint), 'standing in spores is warned about, with the damage it will do', b0.hint.slice(0, 120));
+    await burn.click();
+    await settle();
+    check((await app(() => window.foothold.c.battle.nest.hp)) === b0.hp - 1, 'next to it, the button sets the nest alight');
+  }
+  if (n === 6) {
+    check(/The Walking Hill/.test(await text('#objective')) && /then it kneels/.test(await text('#objective')), 'the hill has its own health and leg count on screen');
+    const red = await app(async () => {
+      const m = await import('/src/sim/combat.ts');
+      const a = window.foothold;
+      const t = m.hillDanger(a.c)[0];
+      if (!t) return null;
+      const u = a.c.battle.units[0];
+      u.pos = t;
+      u.actions = 2;
+      a.scene.sync(a.c);
+      a.select(u.colonistId);
+      return document.getElementById('hint').textContent;
+    });
+    check(!!red && /red/.test(red) && /Move out/.test(red), 'whoever stands where the hill comes down next is told to move', red ?? 'no danger tiles');
+  }
+  await page.screenshot({ path: `${SHOTS}ui-mission${n}.png` });
+  await hold();
+  await wait(200);
+  check(new RegExp(`Mission ${n} of 6`, 'i').test(await text('#modal')), `mission ${n}: the aftermath comes up`);
+  const book = await app(() => Object.keys(JSON.parse(localStorage.getItem('p.six.island.from.foothold'))?.done ?? {}));
+  check(book.includes(`held${n}`) && book.includes('campaign') === (n === 6), `mission ${n}: the island hears of it${n === 6 ? ', and that the campaign is won' : ', and not yet of a won campaign'}`, book.join());
+  await page.click('#modal [data-act="next"]');
+  await wait(200);
+  if (n === 6) break;
+  const choices = await page.$$('#modal .choice');
+  check(choices.length === 2 && /can learn one of these/.test(await text('#modal')), `after mission ${n}: a choice of two things to learn`, await text('#modal h2'));
+  if (n === 1) {
+    // The choice survives a reload: it is asked again, not lost.
+    await page.reload();
+    await page.waitForSelector('#modal [data-act="continue"]');
+    await page.click('#modal [data-act="continue"]');
+    await wait(300);
+    check((await page.$$('#modal .choice')).length === 2, 'closing the game during the choice does not lose it');
+    // With the gamepad: right to the second one, A to take it.
+    const want = await app(() => window.foothold.c.offer.options[1]);
+    await press(0); // nothing is picked yet: this only shows where you are
+    check((await page.$$('#modal .choice.padfocus')).length === 1 && (await page.$$('#modal .choice')).length === 2, 'a first press of A in a lasting choice shows the pick, and does not make it');
+    await press(15);
+    await press(0);
+    await wait(200);
+    check(await app((w) => window.foothold.c.colonists.some((x) => x.perks?.includes(w)), want), 'the gamepad can choose the second one', want);
+    if (!(await app(() => document.getElementById('modal').hidden))) await page.click('#modal .choice');
+  } else {
+    await page.click('#modal .choice');
+  }
+  await wait(200);
+  check(await app(() => window.foothold.mode === 'build' && document.getElementById('modal').hidden), `after mission ${n}: then the build phase`);
+}
+check(/campaign is won/.test(await text('#modal')) && /go home/.test(await text('#modal h2')), 'after six missions, the ending says that the campaign is won', await text('#modal h2'));
+await page.screenshot({ path: `${SHOTS}ui-ending.png` });
+// A save from the three-mission version: read, not crashed on.
+await page.goto(`${base}?profile=old&seed=9&quality=low&instant=1`);
+await page.waitForSelector('#modal [data-act="begin"]');
+await page.click('#modal [data-act="begin"]');
+await wait(200);
+await app(() => {
+  const key = Object.keys(localStorage).find((k) => k.startsWith('p.old.') && /"campaign"/.test(localStorage.getItem(k)));
+  const f = JSON.parse(localStorage.getItem(key));
+  f.version = 1;
+  f.campaign.attack = 2;
+  f.campaign.totalAttacks = 3;
+  delete f.campaign.offer;
+  delete f.campaign.help;
+  for (const c of f.campaign.colonists) delete c.perks;
+  localStorage.setItem(key, JSON.stringify(f));
+});
+await page.reload();
+await page.waitForSelector('#modal [data-act="continue"]');
+await page.click('#modal [data-act="continue"]');
+await wait(300);
+if ((await page.$$('#modal .choice')).length) await page.click('#modal .choice');
+check(/mission 2 of 6/i.test(await text('#objective')), 'a save from the three-mission version goes on, now to six missions', (await text('#objective')).slice(0, 80));
 
 check(errors.length === 0, 'no console errors', errors.slice(0, 3).join(' | '));
 await browser.close();
