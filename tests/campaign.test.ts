@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { campaignOver, concludeAttack, finishBuildPhase, newCampaign } from '../src/sim/campaign';
+import { campaignOver, concludeAttack, dropBuilding, finishBuildPhase, newCampaign, notReady } from '../src/sim/campaign';
 import {
   beginBattle,
   canTarget,
@@ -62,15 +62,17 @@ describe('campaign', () => {
     expect(a.battle!.log).toEqual(b.battle!.log);
   });
 
-  it('plays three attacks to an ending on many seeds', () => {
+  it('plays up to six attacks to an ending on many seeds', () => {
     for (let seed = 1; seed <= 12; seed++) {
       const c = newCampaign(seed);
       while (!campaignOver(c)) {
+        if (notReady(c)) for (let y = 15, done = false; y < 33 && !done; y++) for (let x = 15; x < 33 && !done; x++) done = !!dropBuilding(c, 'beacon', { x, y });
         playBattle(c);
         concludeAttack(c);
       }
       expect(c.history.length).toBeGreaterThan(0);
-      expect(['won', 'fallen']).toContain(campaignOver(c));
+      expect(c.history.length).toBeLessThanOrEqual(6);
+      expect(['won', 'stranded', 'fallen']).toContain(campaignOver(c));
     }
   }, 60000);
 

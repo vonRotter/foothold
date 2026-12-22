@@ -1,11 +1,14 @@
 // Saving is a snapshot of the campaign: all of its state is plain data (including the
 // random generator's state), so a restored campaign continues exactly as the original would.
 
-import { fillPayers, startingPods } from './campaign';
+import { fillPayers, nextOffer, startBuildPhase, startingPods } from './campaign';
+import { TOTAL_ATTACKS } from './data';
 import type { AdaptationId, Campaign } from './types';
 
 /** Bump when the shape of Campaign changes in a way old saves cannot be read into. */
-export const SAVE_VERSION = 1;
+export const SAVE_VERSION = 2;
+/** Saves this old can still be read: `upgrade` fills in what they do not have. */
+const OLDEST = 1;
 
 export interface SaveFile {
   version: number;
@@ -25,7 +28,7 @@ export function deserialize(text: string | null): SaveFile | null {
   if (!text) return null;
   try {
     const f = JSON.parse(text) as SaveFile;
-    if (f.version !== SAVE_VERSION) return null;
+    if (typeof f.version !== 'number' || f.version < OLDEST || f.version > SAVE_VERSION) return null;
     const c = f.campaign;
     if (!c || !c.map?.tiles?.length || !Array.isArray(c.colonists) || typeof c.rng?.state !== 'number') return null;
     // Saves from before the cargo pods: the pods are still lying where they landed.
@@ -37,10 +40,39 @@ export function deserialize(text: string | null): SaveFile | null {
     }
     // Saves from before build points had owners: say who paid for what was placed.
     fillPayers(c);
-    return { ...f, known: Array.isArray(f.known) ? f.known : [] };
+    if (f.version < 2) upgrade(c);
+    return { ...f, version: SAVE_VERSION, known: Array.isArray(f.known) ? f.known : [] };
   } catch {
     return null;
   }
+}
+
+/**
+ * Version 1 was the three-mission prototype. Its map, colonists, and rules are all still here, so
+ * a campaign from then goes on where it was: three more missions follow the ones it knew.
+ */
+function upgrade(c: Campaign): void {
+  c.totalAttacks = TOTAL_ATTACKS;
+  c.offer ??= null;
+  for (const col of c.colonists) col.perks ??= [];
+  // The old last mission had been played: there is a fourth to prepare for now.
+  if (!c.battle && !c.build && c.history.length && c.colonists.some((x) => x.status === 'active')) {
+    c.offer = nextOffer(c);
+    startBuildPhase(c);
+  }
+  const b = c.battle;
+  if (!b) return;
+  // A mission under way is finished by the rules it began with: hold the target.
+  b.goal ??= { kind: 'defend' };
+  b.clouds ??= [];
+  b.nest ??= null;
+  b.taken ??= [];
+  b.freed ??= [];
+  for (const w of b.waves) {
+    const entry = c.map.approaches.find((a) => a.id === w.approach)?.entry;
+    w.at ??= entry?.length ? { ...entry[Math.floor(entry.length / 2)] } : { x: 24, y: 0 };
+  }
+  for (const k of b.creatures) k.facing ??= { x: 0, y: 1 };
 }
 
 /** A short line for the title screen: where the saved campaign stands. */

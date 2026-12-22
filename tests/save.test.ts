@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { finishBuildPhase, newCampaign, placeWall } from '../src/sim/campaign';
+import { campaignOver, concludeAttack, finishBuildPhase, newCampaign, placeWall } from '../src/sim/campaign';
 import { beginBattle, endTurn, overwatch, startBattle } from '../src/sim/combat';
 import { SAVE_VERSION, describeSave, deserialize, serialize } from '../src/sim/save';
 import type { Campaign } from '../src/sim/types';
@@ -37,8 +37,47 @@ describe('save', () => {
     expect(deserialize(JSON.stringify({ ...good, campaign: { ...good.campaign, colonists: null } }))).toBeNull();
   });
 
+  it('reads a save from the three-mission version, and goes on to six', () => {
+    const old = (c: Campaign) => {
+      const f = JSON.parse(serialize(c, []));
+      f.version = 1;
+      f.campaign.totalAttacks = 3;
+      delete f.campaign.offer;
+      delete f.campaign.help;
+      for (const x of f.campaign.colonists) delete x.perks;
+      const b = f.campaign.battle;
+      if (b) {
+        for (const k of ['goal', 'clouds', 'nest', 'taken', 'freed']) delete b[k];
+        for (const w of b.waves) delete w.at;
+        for (const k of b.creatures) delete k.facing;
+      }
+      return deserialize(JSON.stringify(f))!.campaign;
+    };
+    // in the middle of a mission: it can be played to its end
+    const a = newCampaign(9);
+    finishBuildPhase(a);
+    startBattle(a);
+    beginBattle(a);
+    playTurns(a, 1);
+    const mid = old(a);
+    expect(mid.totalAttacks).toBe(6);
+    playTurns(mid, 40);
+    expect(mid.battle!.phase).toBe('over');
+    concludeAttack(mid);
+    expect(campaignOver(mid)).toBeNull();
+    // after its last mission: not won, but on to the fourth
+    const b = newCampaign(9);
+    for (let n = 1; n <= 3; n++) b.history.push({ ...mid.history[0], attack: n, outcome: 'held' });
+    b.build = null;
+    const done = old(b);
+    expect(campaignOver(done)).toBeNull();
+    expect(done.attack).toBe(4);
+    expect(done.build).not.toBeNull();
+    expect(done.offer).not.toBeNull();
+  });
+
   it('describes where the campaign stands', () => {
     const c = newCampaign(3);
-    expect(describeSave(deserialize(serialize(c, []))!)).toMatch(/^Building before mission 1 of 3 · 4 of 4 colonists · seed 3$/);
+    expect(describeSave(deserialize(serialize(c, []))!)).toMatch(/^Building before mission 1 of 6 · 4 of 4 colonists · seed 3$/);
   });
 });

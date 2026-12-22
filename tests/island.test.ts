@@ -31,15 +31,16 @@ const after = (...outcomes: AttackSummary['outcome'][]): Campaign => {
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 describe('what the island hears', () => {
-  it('names the missions held, and the campaign only when the habitat stands', async () => {
+  it('names the missions held, and the campaign only when all six are played and the ship landed', async () => {
     const { doneIn } = await open('');
     expect(doneIn(after())).toEqual([]);
     expect(doneIn(after('held'))).toEqual(['held1']);
     expect(doneIn(after('intent_reached', 'withdrew'))).toEqual(['held2']);
-    expect(doneIn(after('held', 'fallen', 'held'))).toEqual(['held1', 'held3', 'campaign']);
-    const lost = after('held', 'held', 'intent_reached');
-    lost.buildings.find((b) => b.kind === 'habitat')!.destroyed = true;
-    expect(doneIn(lost)).toEqual(['held1', 'held2']);
+    // three missions were the whole campaign once: they are half of it now
+    expect(doneIn(after('held', 'intent_reached', 'held'))).toEqual(['held1', 'held3']);
+    expect(doneIn(after('held', 'held', 'held', 'held', 'held'))).not.toContain('campaign');
+    expect(doneIn(after('held', 'intent_reached', 'held', 'held', 'intent_reached', 'held'))).toEqual(['held1', 'held3', 'held4', 'held6', 'campaign']);
+    expect(doneIn(after('held', 'held', 'held', 'held', 'held', 'intent_reached'))).toEqual(['held1', 'held2', 'held3', 'held4', 'held5']);
     const dead = after('held', 'held', 'fallen');
     for (const x of dead.colonists) x.status = 'dead';
     expect(doneIn(dead)).toEqual(['held1', 'held2']);

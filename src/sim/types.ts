@@ -49,7 +49,7 @@ export interface Approach {
 
 // ---------------------------------------------------------------- buildings
 
-export type BuildingKind = 'habitat' | 'lab' | 'infirmary' | 'workshop';
+export type BuildingKind = 'habitat' | 'lab' | 'infirmary' | 'workshop' | 'beacon';
 
 export interface Building {
   id: string;
@@ -83,17 +83,38 @@ export interface Colonist {
   maxHp: number;
   scars: ScarId[];
   downings: number;
-  status: 'active' | 'dead';
+  /** `taken`: carried off by a Skimmer. Not dead: burning the nest in mission 5 brings them back. */
+  status: 'active' | 'dead' | 'taken';
   /** Two scars of the same kind: may never fight again. Still on the map. */
   retired: boolean;
   /** Training progress toward a new role (days). */
   training: { role: RoleId; days: number } | null;
   portraitSeed: number;
+  /** What this colonist has learned: one choice after each mission survived. */
+  perks?: PerkId[];
+}
+
+export type PerkId =
+  | 'double_watch'
+  | 'grenadier'
+  | 'fire_move'
+  | 'steady_aim'
+  | 'fuel'
+  | 'patch'
+  | 'medic'
+  | 'point_out'
+  | 'tough'
+  | 'swift';
+
+/** A choice waiting to be made after a mission. `colonistId` null: it is for everyone. */
+export interface PerkOffer {
+  colonistId: string | null;
+  options: [PerkId, PerkId];
 }
 
 // ---------------------------------------------------------------- creatures
 
-export type SpeciesId = 'grazer' | 'rootcrawler';
+export type SpeciesId = 'grazer' | 'rootcrawler' | 'thornback' | 'skimmer' | 'sporecaster' | 'hill';
 
 export type AdaptationId =
   | 'resist_ballistic'
@@ -152,6 +173,22 @@ export interface Creature {
   arrivesOn: number;
   arrived: boolean;
   alive: boolean;
+  /** The way it looks: the way it last walked. Matters for Thornbacks (armoured in front). */
+  facing?: Vec;
+  /** Skimmers: the colonist it is carrying off. */
+  carrying?: string | null;
+  /** Left the map alive. */
+  gone?: boolean;
+  /** Sporecasters: it cast last turn, and has to fill up again. */
+  spent?: boolean;
+  /** Pointed out by a colonist this turn: easier to hit, and armour does not help it. */
+  marked?: boolean;
+  /** The Walking Hill: damage to its legs since it last knelt. */
+  legHurt?: number;
+  /** The Walking Hill: down on its knees, heart open, until the world has moved. */
+  kneeling?: boolean;
+  /** The Walking Hill: where its middle will stand after its next step. Shown to the player. */
+  next?: Vec | null;
 }
 
 export interface KillSource {
@@ -171,6 +208,50 @@ export interface UnitState {
   stabilized: boolean;
   charges: Partial<Record<WeaponId, number>>;
   everDowned: boolean;
+  /** In a Skimmer's claws: this creature's id. */
+  carriedBy?: string | null;
+  /** Moved, or shot, this turn (for what they have learned). */
+  moved?: boolean;
+  shot?: boolean;
+  /** Overwatch shots left this turn. */
+  watches?: number;
+  /** Creatures already shot at from Overwatch this turn. */
+  watched?: string[];
+  /** Has set the nest alight this turn. */
+  lit?: boolean;
+  /** Repairs left (Quick repair). */
+  patches?: number;
+  /** Put back on their feet by a field medic once this mission. */
+  revived?: boolean;
+}
+
+/** What decides a mission, besides everyone going down. */
+export type Goal =
+  /** Hold the target until every wave has come and died. */
+  | { kind: 'defend' }
+  /** Hold the target until the end of turn `until`: at sunrise they stop. */
+  | { kind: 'sunrise'; until: number }
+  /** They come for the people: do not lose half of them. */
+  | { kind: 'people' }
+  /** Go out and burn the nest before the end of turn `until`. */
+  | { kind: 'nest'; until: number }
+  /** Keep the beacon standing until the ship lands, at the end of turn `until`. */
+  | { kind: 'ship'; until: number };
+
+export interface Nest {
+  /** Top-left corner of its 2×2 footprint. */
+  pos: Vec;
+  size: number;
+  /** Times it still has to be set alight. */
+  hp: number;
+  maxHp: number;
+  where: string;
+}
+
+/** Spores hanging over a 3×3 area. Whoever ends the player's turn in one is hurt. */
+export interface Cloud {
+  at: Vec;
+  turns: number;
 }
 
 export interface Battle {
@@ -198,11 +279,20 @@ export interface Battle {
   carried?: string[];
   /** Stores lost with the habitat during this mission. */
   storesLost?: number;
+  goal: Goal;
+  clouds: Cloud[];
+  nest: Nest | null;
+  /** Colonists carried off the map in this mission. */
+  taken: string[];
+  /** Colonists brought home from the nest in this mission. */
+  freed: string[];
 }
 
 export interface Wave {
   turn: number;
   approach: ApproachId;
+  /** Where on the way in they appear (the map's edge, or closer). */
+  at: Vec;
   creatureIds: string[];
   arrived: boolean;
 }
@@ -255,6 +345,10 @@ export interface Campaign {
   lastGrowth: number;
   /** Cargo pods scattered on landing; `taken` once a colonist has brought one in. */
   pods: Pod[];
+  /** A choice of what to learn that has not been made yet. */
+  offer?: PerkOffer | null;
+  /** The help the player has asked for in the settings: easier shots, longer to save the downed. */
+  help?: boolean;
 }
 
 export interface Pod {
@@ -285,4 +379,8 @@ export interface AttackSummary {
   rebuilt?: string[];
   /** Stores that went with the habitat. */
   storesLost?: number;
+  /** Carried off alive in this mission. */
+  taken?: string[];
+  /** Brought home from the nest in this mission. */
+  freed?: string[];
 }

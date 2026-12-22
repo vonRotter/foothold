@@ -27,9 +27,9 @@ export function tellIsland(done: string[]): void {
   } catch { /* storage full or blocked: tried again next time */ }
 }
 
-/** What a campaign shows has been done: each mission held, and the campaign won with the habitat still standing. */
+/** What a campaign shows has been done: each mission held (held1 to held6), and the campaign won: all six played, and the ship landed. */
 export function doneIn(c: Campaign): string[] {
   const out = c.history.filter((h) => h.outcome === 'held' || h.outcome === 'withdrew').map((h) => `held${h.attack}`);
-  if (campaignOver(c) === 'won' && c.buildings.some((b) => b.kind === 'habitat' && !b.destroyed)) out.push('campaign');
+  if (campaignOver(c) === 'won') out.push('campaign');
   return out;
 }

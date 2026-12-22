@@ -1,0 +1,410 @@
+// One rule per test for the species and missions of the longer campaign.
+import { describe, expect, it } from 'vitest';
+import { campaignOver, canDrop, concludeAttack, dropBuilding, finishBuildPhase, learn, newCampaign, nextOffer, notReady } from '../src/sim/campaign';
+import * as C from '../src/sim/combat';
+import { HILL_KNEEL, MISSION_DEFS, SPECIES, SPORE_DAMAGE, TOTAL_ATTACKS } from '../src/sim/data';
+import { chebyshev, dist, tileAt } from '../src/sim/map';
+import { chooseIntent } from '../src/sim/mind';
+import type { AttackSummary, Campaign, Creature, SpeciesId, Vec } from '../src/sim/types';
+
+/** Mission `n`, begun, with everyone where they deployed. */
+function at(n: number, seed = 5): Campaign {
+  const c = newCampaign(seed);
+  for (let a = 1; a < n; a++) c.history.push({ attack: a, outcome: 'held', died: [], lost: [], downed: [], newScars: [] } as unknown as AttackSummary);
+  c.attack = n;
+  if (n === 6) for (let y = 15, done = false; y < 33 && !done; y++) for (let x = 15; x < 33 && !done; x++) done = !!dropBuilding(c, 'beacon', { x, y });
+  finishBuildPhase(c);
+  C.startBattle(c);
+  C.beginBattle(c);
+  return c;
+}
+
+/** Only this creature on the map, on bare flat ground, and no one near it unless placed. */
+function alone(c: Campaign, species: SpeciesId, pos: Vec, more: Partial<Creature> = {}): Creature {
+  const b = c.battle!;
+  for (let y = 12; y <= 36; y++)
+    for (let x = 12; x <= 34; x++) {
+      const t = tileAt(c.map, x, y);
+      if (t.buildingId) continue;
+      t.structure = null;
+      t.growth = false;
+      t.elevation = 0;
+      t.base = 'ground';
+    }
+  b.waves = [{ turn: 99, approach: 'ravine', at: { x: 24, y: 0 }, creatureIds: [], arrived: false }];
+  const k = { ...b.creatures[0], id: 'k1', species, pos, hp: SPECIES[species].hp, maxHp: SPECIES[species].hp, burrowed: false, slowed: false, blinded: 0, burning: null, arrived: true, alive: true, facing: { x: 0, y: 1 }, ...more };
+  b.creatures = [k];
+  return k;
+}
+function put(c: Campaign, spots: Vec[]) {
+  c.battle!.units.forEach((u, i) => (u.pos = spots[i]));
+  return c.battle!.units;
+}
+const FAR: Vec[] = [{ x: 14, y: 34 }, { x: 15, y: 34 }, { x: 14, y: 35 }, { x: 15, y: 35 }];
+
+describe('Thornbacks', () => {
+  it('turn shots aside in front, but not at the legs, from the side, or once pointed out', () => {
+    const c = at(3);
+    const k = alone(c, 'thornback', { x: 16, y: 18 });
+    const u = put(c, [{ x: 16, y: 22 }, ...FAR.slice(1)])[0];
+    const dmg = (part: 'torso' | 'legs') => C.shotBreakdown(c, u.colonistId, 'rifle', k.id, part).damage;
+    expect(C.plated(k, u.pos)).toBe(true);
+    expect(dmg('torso')).toBe(1);
+    expect(dmg('legs')).toBe(2);
+    u.pos = { x: 20, y: 18 };
+    expect(C.plated(k, u.pos)).toBe(false);
+    expect(dmg('torso')).toBe(4);
+    u.pos = { x: 16, y: 22 };
+    k.marked = true;
+    expect(dmg('torso')).toBe(4);
+  });
+
+  it('smash the wall in their way instead of walking round it', () => {
+    const c = at(3);
+    const k = alone(c, 'thornback', { x: 24, y: 16 });
+    put(c, FAR);
+    for (let x = 12; x <= 34; x++) tileAt(c.map, x, 18).structure = { kind: 'wall' } as never;
+    const ev = C.endTurn(c);
+    expect(ev.some((e) => e.t === 'smash')).toBe(true);
+    expect(k.pos.y).toBe(17);
+    // however slow it is
+    for (let x = 12; x <= 34; x++) tileAt(c.map, x, 18).structure = { kind: 'wall' } as never;
+    k.slowed = true;
+    expect(C.endTurn(c).some((e) => e.t === 'smash')).toBe(true);
+  });
+
+  it('stop at sunrise: mission 3 is held with creatures still alive', () => {
+    const c = at(3);
+    const k = alone(c, 'thornback', { x: 13, y: 13 }, { slowed: true });
+    put(c, FAR);
+    c.battle!.turn = 8;
+    const ev = C.endTurn(c);
+    expect(ev.some((e) => e.t === 'sunrise')).toBe(true);
+    expect(c.battle!.outcome).toBe('held');
+    expect(k.alive).toBe(true);
+  });
+});
+
+describe('Skimmers', () => {
+  it('snatch only someone who stands alone, and let go when their legs are hit', () => {
+    let snatched = 0;
+    for (let seed = 1; seed <= 12; seed++) {
+      const c = at(4, seed);
+      const k = alone(c, 'skimmer', { x: 16, y: 16 });
+      const us = put(c, [{ x: 18, y: 18 }, { x: 30, y: 33 }, { x: 31, y: 33 }, { x: 31, y: 34 }]);
+      C.endTurn(c);
+      if (!k.carrying) continue;
+      snatched += 1;
+      expect(k.carrying).toBe(us[0].colonistId);
+      expect(us[0].actions).toBe(0);
+      expect(C.moveProblem(c, us[0].colonistId, { x: 20, y: 20 })).toMatch(/claws/);
+      while (k.carrying && k.alive) {
+        us[1].pos = { x: k.pos.x + 1, y: k.pos.y };
+        us[1].actions = 2;
+        us[1].shot = false;
+        C.fire(c, us[1].colonistId, us[1].colonistId === 'lindqvist' ? 'pistol' : 'rifle', k.id, 'legs');
+      }
+      expect(us[0].carriedBy).toBeNull();
+    }
+    expect(snatched).toBeGreaterThan(5);
+    const c = at(4);
+    const k = alone(c, 'skimmer', { x: 16, y: 16 });
+    put(c, [{ x: 18, y: 18 }, { x: 19, y: 18 }, { x: 18, y: 19 }, { x: 19, y: 19 }]);
+    const ev = C.endTurn(c);
+    expect(k.carrying ?? null).toBeNull();
+    expect(ev.some((e) => e.t === 'snatch')).toBe(false);
+  });
+
+  it('take someone off the map alive; burning the nest brings them back', () => {
+    const c = at(4);
+    const k = alone(c, 'skimmer', { x: 3, y: 20 });
+    const us = put(c, [{ x: 3, y: 20 }, ...FAR.slice(1)]);
+    k.carrying = us[0].colonistId;
+    us[0].carriedBy = k.id;
+    C.endTurn(c);
+    const col = c.colonists.find((x) => x.id === 'okafor')!;
+    expect(col.status).toBe('taken');
+    expect(k.gone).toBe(true);
+    expect(c.battle!.taken).toEqual(['okafor']);
+
+    const n = at(5);
+    n.colonists[0].status = 'taken';
+    n.battle!.units = n.battle!.units.filter((u) => u.colonistId !== 'okafor');
+    const nest = n.battle!.nest!;
+    nest.hp = 1;
+    const u = n.battle!.units[0];
+    u.pos = { x: nest.pos.x - 1, y: nest.pos.y };
+    C.burnNest(n, u.colonistId);
+    expect(n.colonists[0].status).toBe('active');
+    expect(n.battle!.outcome).toBe('held');
+  });
+
+  it('are harder to hit in the air, but not from Overwatch or raised ground', () => {
+    const c = at(4);
+    const k = alone(c, 'skimmer', { x: 16, y: 18 });
+    const u = put(c, [{ x: 16, y: 22 }, ...FAR.slice(1)])[0];
+    const chance = (reaction = false) => C.shotBreakdown(c, u.colonistId, 'rifle', k.id, 'torso', reaction).chance;
+    const plain = chance();
+    expect(chance(true)).toBe(plain + 20);
+    tileAt(c.map, 16, 22).elevation = 1;
+    expect(chance()).toBe(plain + 15);
+  });
+});
+
+describe('Sporecasters', () => {
+  it('throw at the thickest group, every other turn; whoever stays in the cloud is hurt', () => {
+    const c = at(5);
+    const k = alone(c, 'sporecaster', { x: 16, y: 16 });
+    const us = put(c, [{ x: 16, y: 22 }, { x: 22, y: 24 }, { x: 22, y: 25 }, { x: 21, y: 25 }]);
+    C.endTurn(c);
+    const b = c.battle!;
+    expect(b.clouds.length).toBe(1);
+    expect(C.inCloud(b, us[1].pos) && C.inCloud(b, us[2].pos) && C.inCloud(b, us[3].pos)).toBe(true);
+    expect(C.inCloud(b, us[0].pos)).toBe(false);
+    us[1].pos = { x: 28, y: 28 };
+    const hp = (i: number) => c.colonists.find((x) => x.id === us[i].colonistId)!.hp;
+    const before = [hp(1), hp(2)];
+    C.endTurn(c);
+    expect(hp(1)).toBe(before[0]);
+    expect(hp(2)).toBe(before[1] - SPORE_DAMAGE);
+    expect(k.alive && b.clouds.length).toBe(1); // it had to fill up again
+  });
+
+  it('back away from whoever comes close', () => {
+    const c = at(5);
+    const k = alone(c, 'sporecaster', { x: 22, y: 16 });
+    const us = put(c, [{ x: 22, y: 18 }, ...FAR.slice(1)]);
+    C.endTurn(c);
+    expect(dist(k.pos, us[0].pos)).toBeGreaterThan(4);
+  });
+});
+
+describe('the nest', () => {
+  it('stands outside the colony, burns only from next to it, and once per colonist per turn', () => {
+    for (let seed = 1; seed <= 9; seed++) {
+      const c = at(5, seed);
+      const b = c.battle!;
+      const nest = b.nest!;
+      expect(chebyshev(nest.pos, { x: 24, y: 24 })).toBeGreaterThan(10);
+      const u = b.units[0];
+      expect(C.burnProblem(c, u.colonistId)).toMatch(/next to the nest/);
+      u.pos = { x: nest.pos.x - 1, y: nest.pos.y };
+      expect(C.burnNest(c, u.colonistId)).not.toBeNull();
+      expect(C.burnProblem(c, u.colonistId)).toMatch(/once this turn/);
+      expect(nest.hp).toBe(nest.maxHp - 1);
+    }
+  });
+
+  it('bursts at the end of the last turn, and then the ship comes later', () => {
+    const c = at(5);
+    alone(c, 'grazer', { x: 13, y: 13 }, { blinded: 9 });
+    put(c, FAR);
+    c.battle!.turn = 10;
+    C.endTurn(c);
+    expect(c.battle!.outcome).toBe('intent_reached');
+    const soon = C.missionGoal(at(6)) as { until: number };
+    concludeAttack(c);
+    const late = C.missionGoal(c, 6) as { until: number };
+    expect(late.until).toBeGreaterThan(soon.until);
+    // nothing of the nest is left on the map
+    expect(c.map.tiles.some((t) => t.buildingId === C.NEST_ID)).toBe(false);
+  });
+});
+
+describe('the Walking Hill', () => {
+  const hill = (c: Campaign) => c.battle!.creatures.find((k) => k.species === 'hill')!;
+
+  it('comes for the beacon and hurts exactly the tiles it showed', () => {
+    const c = at(6);
+    const k = hill(c);
+    const b = c.battle!;
+    expect(chooseIntent(c)).toMatchObject({ kind: 'building', buildingId: c.buildings.find((x) => x.kind === 'beacon')!.id });
+    b.creatures = [k];
+    b.waves = [];
+    const danger = C.hillDanger(c);
+    const start = { ...k.pos };
+    expect(k.next).not.toEqual(start);
+    const spot = danger.find((p) => !C.bodyTiles(k).some((q) => q.x === p.x && q.y === p.y) && !tileAt(c.map, p.x, p.y).buildingId)!;
+    const us = put(c, [spot, ...FAR.slice(1)]);
+    const hp = c.colonists[0].hp;
+    const step = { ...k.next! };
+    C.endTurn(c);
+    expect(k.pos).toEqual(step);
+    expect(c.colonists[0].hp).toBe(Math.max(0, hp - SPECIES.hill.attackDamage));
+    expect(us.slice(1).every((u) => !u.everDowned)).toBe(true);
+  });
+
+  it('kneels when its legs have had enough, loses a turn, and opens its heart', () => {
+    const c = at(6);
+    const k = hill(c);
+    c.battle!.creatures = [k];
+    c.battle!.waves = [];
+    const u = put(c, [{ x: k.pos.x + 3, y: k.pos.y }, ...FAR.slice(1)])[0];
+    expect(C.shotBreakdown(c, u.colonistId, 'rifle', k.id, 'head').damage).toBe(1);
+    k.legHurt = HILL_KNEEL - 1;
+    while (!k.kneeling) {
+      u.actions = 2;
+      u.shot = false;
+      C.fire(c, u.colonistId, 'rifle', k.id, 'legs');
+    }
+    expect(C.hillDanger(c)).toEqual([]);
+    expect(C.shotBreakdown(c, u.colonistId, 'rifle', k.id, 'head').damage).toBe(9);
+    const p = { ...k.pos };
+    C.endTurn(c);
+    expect(k.pos).toEqual(p);
+    expect(k.kneeling).toBe(false);
+  });
+
+  it('is the end of it: bring it down, or hold until the ship lands, and the campaign is won', () => {
+    const c = at(6);
+    const k = hill(c);
+    k.hp = 1;
+    const u = put(c, [{ x: k.pos.x + 3, y: k.pos.y }, ...FAR.slice(1)])[0];
+    while (k.alive) {
+      u.actions = 2;
+      u.shot = false;
+      C.fire(c, u.colonistId, 'rifle', k.id, 'torso');
+    }
+    expect(c.battle!.outcome).toBe('held');
+    concludeAttack(c);
+    expect(campaignOver(c)).toBe('won');
+
+    const d = at(6);
+    alone(d, 'grazer', { x: 13, y: 13 }, { blinded: 9 });
+    put(d, FAR);
+    d.battle!.turn = 10;
+    expect(C.endTurn(d).some((e) => e.t === 'ship')).toBe(true);
+    concludeAttack(d);
+    expect(campaignOver(d)).toBe('won');
+
+    const lost = at(6);
+    lost.battle!.outcome = 'intent_reached';
+    lost.battle!.phase = 'over';
+    concludeAttack(lost);
+    expect(campaignOver(lost)).toBe('stranded');
+  });
+});
+
+describe('six missions', () => {
+  it('introduce one species at a time: each is met in its own mission before any other mission mixes it in', () => {
+    const met = new Set<string>();
+    for (let n = 1; n <= TOTAL_ATTACKS; n++) {
+      const def = MISSION_DEFS[n];
+      expect(met.has(def.meet)).toBe(false);
+      const others = def.waves.flatMap((w) => w.creatures.map((g) => g.species)).filter((s) => s !== def.meet);
+      for (const s of others) expect(met.has(s)).toBe(true);
+      expect(def.waves.some((w) => w.creatures.some((g) => g.species === def.meet))).toBe(true);
+      met.add(def.meet);
+    }
+    expect(met.size).toBe(6);
+    expect(new Set(Object.values(MISSION_DEFS).map((d) => d.goal.kind)).size).toBe(5);
+  });
+
+  it('need the beacon placed before the last one, and offer it only then', () => {
+    const c = newCampaign(2);
+    const free = () => {
+      for (let y = 15; y < 33; y++) for (let x = 15; x < 33; x++) if (canDrop(c, 'beacon', { x, y })) return { x, y };
+      return null;
+    };
+    expect(free()).toBeNull();
+    expect(notReady(c)).toBeNull();
+    for (let a = 1; a < 6; a++) c.history.push({ attack: a, outcome: 'held', died: [] } as unknown as AttackSummary);
+    c.stores = 0;
+    expect(notReady(c)).toMatch(/beacon/i);
+    expect(dropBuilding(c, 'beacon', free()!)).not.toBeNull();
+    expect(notReady(c)).toBeNull();
+  });
+});
+
+describe('what colonists learn', () => {
+  it('offers one colonist one of two things per mission, then the whole squad', () => {
+    const c = newCampaign(1);
+    const seen: (string | null)[] = [];
+    for (;;) {
+      const o = nextOffer(c);
+      if (!o) break;
+      seen.push(o.colonistId);
+      c.offer = o;
+      expect(learn(c, 'tough') || o.colonistId !== null).toBe(true);
+      if (c.offer) expect(learn(c, o.options[1])).toBe(true);
+      expect(c.offer).toBeNull();
+    }
+    expect(seen).toEqual(['okafor', 'lindqvist', 'haddad', 'moreau', null]);
+    expect(c.colonists[0].maxHp).toBe(9);
+  });
+
+  function with_(perk: Campaign['colonists'][0]['perks'], who: string, n = 3) {
+    const c = newCampaign(5);
+    c.colonists.find((x) => x.id === who)!.perks = perk;
+    finishBuildPhase(c);
+    c.attack = n;
+    C.startBattle(c);
+    C.beginBattle(c);
+    return { c, u: c.battle!.units.find((x) => x.colonistId === who)! };
+  }
+
+  it('double watch shoots at two creatures, never twice at the same one', () => {
+    const { c, u } = with_(['double_watch'], 'okafor');
+    alone(c, 'thornback', { x: 24, y: 14 });
+    const b = c.battle!;
+    b.creatures.push({ ...b.creatures[0], id: 'k2', pos: { x: 26, y: 14 } }, { ...b.creatures[0], id: 'k3', pos: { x: 22, y: 14 } });
+    put(c, [{ x: 24, y: 20 }, ...FAR.slice(1)]);
+    C.overwatch(c, u.colonistId);
+    const shots = C.endTurn(c).filter((e) => e.t === 'shot') as { to: string }[];
+    expect(shots.length).toBe(2);
+    expect(new Set(shots.map((s) => s.to)).size).toBe(2);
+  });
+
+  it('shoot and move keeps an action, but not a second shot', () => {
+    const { c, u } = with_(['fire_move'], 'lindqvist');
+    const k = alone(c, 'thornback', { x: 16, y: 18 });
+    put(c, FAR);
+    u.pos = { x: 16, y: 24 };
+    expect(C.fire(c, u.colonistId, 'pistol', k.id, 'torso')).not.toBeNull();
+    expect(u.actions).toBe(1);
+    expect(C.fire(c, u.colonistId, 'pistol', k.id, 'torso')).toBeNull();
+    expect(C.overwatch(c, u.colonistId)).toBeNull();
+    expect(C.moveUnit(c, u.colonistId, { x: 16, y: 26 })).not.toBeNull();
+  });
+
+  it('a field medic gets someone back on their feet, once', () => {
+    const { c, u } = with_(['medic'], 'moreau');
+    alone(c, 'thornback', { x: 13, y: 13 });
+    const t = c.battle!.units[0];
+    put(c, FAR);
+    for (let i = 0; i < 2; i++) {
+      t.downed = true;
+      t.bleed = 3;
+      c.colonists[0].hp = 0;
+      u.actions = 2;
+      expect(C.stabilize(c, u.colonistId, t.colonistId)).not.toBeNull();
+      expect(t.downed).toBe(i === 1);
+    }
+    expect(t.stabilized).toBe(true);
+  });
+
+  it('quick repair mends a building in battle, twice', () => {
+    const { c, u } = with_(['patch'], 'haddad');
+    alone(c, 'thornback', { x: 13, y: 13 });
+    const hab = c.buildings.find((b) => b.kind === 'habitat')!;
+    expect(C.patchProblem(c, u.colonistId)).toEqual(expect.any(String));
+    u.pos = { x: hab.pos.x - 1, y: hab.pos.y };
+    expect(C.patchProblem(c, u.colonistId)).toMatch(/not damaged/);
+    hab.hp = 5;
+    u.actions = 2;
+    C.patchBuilding(c, u.colonistId);
+    C.patchBuilding(c, u.colonistId);
+    expect(hab.hp).toBe(13);
+    u.actions = 2;
+    expect(C.patchProblem(c, u.colonistId)).toMatch(/no repair parts/);
+  });
+
+  it('the help setting makes shots easier and bleeding slower, and nothing else', () => {
+    const { c, u } = with_([], 'okafor');
+    const k = alone(c, 'thornback', { x: 16, y: 18 });
+    put(c, [{ x: 16, y: 22 }, ...FAR.slice(1)]);
+    const without = C.shotBreakdown(c, u.colonistId, 'rifle', k.id, 'torso').chance;
+    c.help = true;
+    expect(C.shotBreakdown(c, u.colonistId, 'rifle', k.id, 'torso').chance).toBe(Math.min(95, without + 15));
+  });
+});

@@ -4,7 +4,7 @@
 // Every choice here is a fixed rule over data the player produced, so every choice
 // can be explained afterwards in one sentence.
 
-import { ADAPTATIONS, BUILDINGS, CATEGORY_ORDER, CATEGORY_VALUES, VALUE_LABEL, adaptationFor } from './data';
+import { ADAPTATIONS, BUILDINGS, CATEGORY_ORDER, CATEGORY_VALUES, NEST_SITES, VALUE_LABEL, adaptationFor } from './data';
 import { CENTER, buildingTiles, chebyshev, key, tileAt, touchesBuilding } from './map';
 import { canStand, reach } from './path';
 import type { Adaptation, ApproachId, Building, Campaign, Intent, KillCategory, KillRecord, Vec } from './types';
@@ -133,6 +133,12 @@ export function chooseIntent(c: Campaign): Intent {
   if (c.attack === 1 && habitat) {
     return { kind: 'building', buildingId: habitat.id, reason: 'The habitat is the first thing that came down. It has been watching it since.' };
   }
+  const beacon = standing.find((b) => b.kind === 'beacon');
+  if (c.attack === 6 && beacon) {
+    return { kind: 'building', buildingId: beacon.id, reason: 'The beacon calls the ship down. It knows what a ship is now.' };
+  }
+  if (c.attack === 5) return { kind: 'colonists', reason: 'It has stopped coming to you. It is growing something out there, and guarding it.' };
+  if (c.attack === 4) return { kind: 'colonists', reason: 'It has learned that walls do not walk. It wants the people inside them.' };
   if (alive.length <= Math.ceil(c.colonists.length / 2)) {
     return { kind: 'colonists', reason: `Only ${alive.length} of you are left. It is coming for the people.` };
   }
@@ -166,6 +172,12 @@ export function goalTiles(c: Campaign, intent: Intent): Vec[] {
     return out;
   }
   return [{ ...CENTER }];
+}
+
+/** Where the nest of mission 5 grows in this campaign, and which approach it lies on. */
+export function nestSite(c: Campaign): { pos: Vec; where: string; approach: ApproachId } {
+  const i = (Math.imul(c.seed, 2654435761) >>> 0) % NEST_SITES.length;
+  return { ...NEST_SITES[i], approach: (['ravine', 'ridge', 'ford'] as const)[i] };
 }
 
 /** Approaches ranked by how short the walk is from each to the intent. */

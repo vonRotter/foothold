@@ -1,12 +1,12 @@
-// The campaign: one map, the same colonists, three attacks. Nothing resets.
+// The campaign: one map, the same colonists, six attacks. Nothing resets.
 // The game starts in a build phase; each mission is followed by another one.
 
-import { battleOf, gentleMission } from './combat';
-import { BUILDINGS, REBUILT_HP_SHARE, COSTS, PODS, REPAIR_HP, ROLES, ROSTER, SCAR_ORDER, START_STORES, STARTING_BASE, TOTAL_ATTACKS } from './data';
+import { battleOf, clearNest, gentleMission } from './combat';
+import { BUILDINGS, REBUILT_HP_SHARE, COSTS, PERKS, PODS, REPAIR_HP, ROLES, ROSTER, SCAR_ORDER, START_STORES, STARTING_BASE, TOTAL_ATTACKS } from './data';
 import { chooseAdaptation } from './mind';
 import { CENTER, COLONY_RADIUS, canPlaceBuilding, chebyshev, dist, inBounds, inColony, parseMap, placeBuilding, samePos, tileAt } from './map';
 import { makeRng, next, pick } from './rng';
-import type { AttackSummary, Building, BuildingKind, BuildPhase, Campaign, Colonist, Job, Placement, ScarId, StructureKind, Vec } from './types';
+import type { AttackSummary, Building, BuildingKind, BuildPhase, Campaign, Colonist, Job, PerkId, PerkOffer, Placement, ScarId, StructureKind, Vec } from './types';
 
 export function newCampaign(seed: number): Campaign {
   const map = parseMap();
@@ -28,6 +28,7 @@ export function newCampaign(seed: number): Campaign {
     retired: false,
     training: null,
     portraitSeed: seed * 31 + i * 7919,
+    perks: [],
   }));
   const c: Campaign = {
     seed,
@@ -47,6 +48,8 @@ export function newCampaign(seed: number): Campaign {
     history: [],
     lastGrowth: 0,
     pods: startingPods(),
+    offer: null,
+    help: false,
   };
   startBuildPhase(c);
   return c;
@@ -81,6 +84,8 @@ export function concludeAttack(c: Campaign): AttackSummary {
     lost: [],
     rebuilt: [],
     storesLost: b.storesLost ?? 0,
+    taken: [...b.taken],
+    freed: [...b.freed],
   };
   const gentle = gentleMission(b.attack);
 
@@ -128,6 +133,7 @@ export function concludeAttack(c: Campaign): AttackSummary {
     } else summary.lost!.push(bld.id);
   }
 
+  if (b.nest) clearNest(c, b.nest.hp <= 0);
   c.kills.push(...b.kills);
   const chosen = chooseAdaptation(b.kills, c.adaptations, b.attack);
   if (chosen) {
@@ -136,14 +142,55 @@ export function concludeAttack(c: Campaign): AttackSummary {
   }
   c.history.push(summary);
   c.lastGrowth = growWorld(c);
-  if (!campaignOver(c)) startBuildPhase(c);
+  if (!campaignOver(c)) {
+    c.offer = nextOffer(c);
+    startBuildPhase(c);
+  }
   return summary;
 }
 
-export function campaignOver(c: Campaign): 'won' | 'fallen' | null {
-  if (c.colonists.every((x) => x.status === 'dead')) return 'fallen';
-  if (c.history.length >= c.totalAttacks) return 'won';
-  return null;
+// ---------------------------------------------------------------- what colonists learn
+
+/**
+ * After every mission survived, one colonist learns one of two things: each in turn, in the order
+ * of the squad, two that suit their role. Once everyone on their feet has learned something, the
+ * choice is for the whole squad.
+ */
+export function nextOffer(c: Campaign): PerkOffer | null {
+  const pairFor = (role: Colonist['role'] | null) => Object.values(PERKS).filter((p) => p.role === role).map((p) => p.id) as [PerkId, PerkId];
+  for (const col of c.colonists) {
+    if (col.status !== 'active' || col.retired || col.perks?.length) continue;
+    return { colonistId: col.id, options: pairFor(col.role) };
+  }
+  const squad = pairFor(null);
+  return c.colonists.some((x) => squad.some((p) => x.perks?.includes(p))) ? null : { colonistId: null, options: squad };
+}
+
+/** Take one of the two things on offer. False if it is not on offer. */
+export function learn(c: Campaign, perk: PerkId): boolean {
+  const o = c.offer;
+  if (!o || !o.options.includes(perk)) return false;
+  for (const col of c.colonists) {
+    if (o.colonistId ? col.id !== o.colonistId : col.status === 'dead') continue;
+    col.perks = [...(col.perks ?? []), perk];
+    if (perk === 'tough') {
+      col.maxHp += 2;
+      if (col.status === 'active') col.hp += 2;
+    }
+  }
+  c.offer = null;
+  return true;
+}
+
+/**
+ * How the campaign ended, if it has: `won` when the ship landed, `stranded` when the last mission
+ * was lost but someone is still there, `fallen` when no one is left at the landing site.
+ */
+export function campaignOver(c: Campaign): 'won' | 'stranded' | 'fallen' | null {
+  if (c.colonists.every((x) => x.status !== 'active')) return 'fallen';
+  if (c.history.length < c.totalAttacks) return null;
+  const last = c.history[c.history.length - 1].outcome;
+  return last === 'held' || last === 'withdrew' ? 'won' : 'stranded';
 }
 
 // ---------------------------------------------------------------- the world grows
@@ -511,9 +558,21 @@ function undoPlacement(c: Campaign, i: number) {
   }
 }
 
+/** The beacon comes down before the last mission, not sooner. */
+export function beaconDue(c: Campaign): boolean {
+  return c.history.length === c.totalAttacks - 1;
+}
+
+/** What still has to be done before the next mission can start, or null. */
+export function notReady(c: Campaign): string | null {
+  if (beaconDue(c) && !c.buildings.some((b) => b.kind === 'beacon')) return 'The beacon is not down yet, and without it the ship cannot land. Choose Beacon in the tool bar, then a place for it inside the dashed line. It is free.';
+  return null;
+}
+
 export function canDrop(c: Campaign, kind: BuildingKind, pos: Vec): boolean {
   if (kind === 'habitat' || !c.build) return false;
   if (c.buildings.some((b) => b.kind === kind)) return false;
+  if (kind === 'beacon' && !beaconDue(c)) return false;
   if (c.stores < BUILDINGS[kind].cost) return false;
   return canPlaceBuilding(c.map, pos, BUILDINGS[kind].size);
 }
@@ -549,7 +608,7 @@ export function finishBuildPhase(c: Campaign): string[] {
     } else if (j.kind === 'train' && canTrain(col)) {
       const old = ROLES[col.role].name.toLowerCase();
       col.role = j.role;
-      col.maxHp = ROLES[j.role].hp;
+      col.maxHp = ROLES[j.role].hp + (col.perks?.includes('tough') ? 2 : 0);
       col.hp = Math.min(col.hp, col.maxHp);
       lines.push(`${first} is no longer a ${old}. They are a ${ROLES[j.role].name.toLowerCase()} now.`);
     }

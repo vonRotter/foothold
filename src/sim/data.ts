@@ -2,7 +2,9 @@ import type {
   AdaptationId,
   BodyPart,
   BuildingKind,
+  Goal,
   KillCategory,
+  PerkId,
   PositionBucket,
   RoleId,
   ScarId,
@@ -157,7 +159,16 @@ export interface SpeciesDef {
   /** Short-range ranged attack, reduced by cover. */
   ranged: { damage: number; aim: number; range: number } | null;
   burrows: boolean;
+  /** Flies: over walls, the river, and cliffs. Nothing hides it, and nothing gives it cover. */
+  flies?: boolean;
+  /** Walks through walls and crates by smashing them. */
+  breaks?: boolean;
+  /** Tiles on a side. 1 unless said otherwise. */
+  size?: number;
+  /** What it does, in one or two sentences. */
   blurb: string;
+  /** What to do about it, in one or two sentences. */
+  beat: string;
 }
 
 export const SPECIES: Record<SpeciesId, SpeciesDef> = {
@@ -171,7 +182,8 @@ export const SPECIES: Record<SpeciesId, SpeciesDef> = {
     gnaw: 1,
     ranged: { damage: 1, aim: 60, range: 4 },
     burrows: false,
-    blurb: 'Fast, fragile, numerous. Runs for its target; flicks quills at anyone close.',
+    blurb: 'Fast, fragile, and many. It runs for its target and flicks quills at anyone close.',
+    beat: 'Stay behind cover and shoot it on the way in. One good hit to the body is enough.',
   },
   rootcrawler: {
     id: 'rootcrawler',
@@ -183,9 +195,97 @@ export const SPECIES: Record<SpeciesId, SpeciesDef> = {
     gnaw: 2,
     ranged: null,
     burrows: true,
-    blurb: 'Moves underground, ignoring walls. Cannot be shot until it surfaces.',
+    blurb: 'Moves underground, so walls do not stop it. Cannot be shot until it comes up.',
+    beat: 'Put someone on Overwatch near what it wants: they shoot the moment it comes up.',
+  },
+  thornback: {
+    id: 'thornback',
+    name: 'Thornback',
+    hp: 12,
+    mobility: 3,
+    attackDamage: 4,
+    attackAim: 70,
+    gnaw: 4,
+    ranged: null,
+    burrows: false,
+    breaks: true,
+    blurb: 'Slow and very heavy. It smashes walls to get where it is going. Shots at its front glance off its plates and do 1 damage.',
+    beat: 'Shoot its legs to slow it down. For real damage, get to its side or behind it: it always faces the way it walks. Grenades and fire work from any side.',
+  },
+  skimmer: {
+    id: 'skimmer',
+    name: 'Skimmer',
+    hp: 3,
+    mobility: 10,
+    attackDamage: 1,
+    attackAim: 75,
+    gnaw: 0,
+    ranged: null,
+    burrows: false,
+    flies: true,
+    blurb: 'Flies over walls and the river. It snatches a colonist who stands alone, and carries them off the map.',
+    beat: 'Stand next to someone: it cannot lift two. It darts about, so shots are 20% harder, but Overwatch catches it as it comes in, with no penalty. Raised ground helps too. If it has someone, kill it or hit its legs, and it lets go.',
+  },
+  sporecaster: {
+    id: 'sporecaster',
+    name: 'Sporecaster',
+    hp: 5,
+    mobility: 4,
+    attackDamage: 0,
+    attackAim: 0,
+    gnaw: 0,
+    ranged: null,
+    burrows: false,
+    blurb: 'Throws a cloud of spores, over walls, at the spot where most of you stand together. Whoever is still in the cloud when you end your turn takes 2 damage.',
+    beat: 'Spread out, step out of the clouds, and go and get it: up close it cannot hurt you, only back away. It throws every other turn.',
+  },
+  hill: {
+    id: 'hill',
+    name: 'Walking Hill',
+    hp: 46,
+    mobility: 2,
+    attackDamage: 3,
+    attackAim: 100,
+    gnaw: 5,
+    ranged: null,
+    burrows: false,
+    flies: false,
+    size: 3,
+    blurb: 'A hill that has stood up. It walks straight to the beacon, two tiles a turn, through everything. Whoever stands in the red when you end your turn is hurt.',
+    beat: 'Hurt its legs until it kneels: it loses a turn, and its glowing heart opens. Then shoot the heart. Grenades count double against its legs.',
   },
 };
+
+/** How near a colonist a Sporecaster lets anyone come before it backs away, and how far it throws. */
+export const SPORE_RANGE = 10;
+export const SPORE_SHY = 5;
+export const SPORE_DAMAGE = 2;
+/** World turns a cloud hangs for. */
+export const SPORE_TURNS = 2;
+/** Aiming from inside a cloud. */
+export const SPORE_AIM = -20;
+/** A Skimmer's chance to get hold of someone standing alone, and how far it flies with them. */
+export const SNATCH_CHANCE = 80;
+export const CARRY_SPEED = 6;
+/** Colonists on raised ground shoot a flyer from its own height. */
+export const HIGH_VS_FLYER = 15;
+/** Shooting at something that darts about in the air, in your own turn. Overwatch waits for it to come straight in: no penalty at all. */
+export const FLYER_AIM = -20;
+/** Damage to the Walking Hill's legs that brings it to its knees (more with plated legs). */
+export const HILL_KNEEL = 9;
+export const HILL_KNEEL_PLATED = 13;
+/** Shots into the open heart do this many times the damage. */
+export const HEART_FACTOR = 3;
+
+/**
+ * What a hit on each part does to this species, in a few words. The same four parts for all of
+ * them; the exceptions are what makes each one worth aiming at differently.
+ */
+export function partEffect(species: SpeciesId, part: BodyPart): string {
+  if (species === 'hill') return { torso: 'thick bark: -2 damage', legs: 'enough of these and it kneels', sense: 'blinds it: no slam next turn', head: 'its heart: open only while it kneels, then x3 damage' }[part];
+  if (species === 'skimmer' && part === 'legs') return '-1 damage, it lets go of whoever it carries';
+  return PARTS[part].effect;
+}
 
 // ---------------------------------------------------------------- scars
 
@@ -222,10 +322,13 @@ export const BUILDINGS: Record<BuildingKind, BuildingDef> = {
   habitat: { kind: 'habitat', name: 'Habitat module', size: 3, hp: 20, cost: 0, gives: 'Where everyone sleeps, and where the ship\'s stores are kept. If it falls, half of what is left goes with it.', needs: null },
   lab: { kind: 'lab', name: 'Xeno lab', size: 2, hp: 12, cost: 4, gives: 'A staffed lab produces a dissection report before the next attack.', needs: 'xenobiologist' },
   infirmary: { kind: 'infirmary', name: 'Infirmary', size: 2, hp: 12, cost: 4, gives: 'Heal restores full health; downed colonists bleed out one turn slower.', needs: null },
+  beacon: { kind: 'beacon', name: 'Beacon', size: 2, hp: 16, cost: 0, gives: 'Shows Earth\'s ship where to land. Without it, no one comes.', needs: null },
   workshop: { kind: 'workshop', name: 'Workshop', size: 2, hp: 12, cost: 4, gives: 'A staffed workshop lets anyone build full walls.', needs: 'engineer' },
 };
 
 export const DROPPABLE: BuildingKind[] = ['lab', 'infirmary', 'workshop'];
+/** Added to the list before the last mission: it has to be placed, and costs nothing. */
+export const LAST_DROP: BuildingKind = 'beacon';
 
 // ---------------------------------------------------------------- the mind
 
@@ -313,7 +416,7 @@ export function adaptationDef(id: AdaptationId): AdaptationDef {
 
 // ---------------------------------------------------------------- campaign constants
 
-export const TOTAL_ATTACKS = 3;
+export const TOTAL_ATTACKS = 6;
 /**
  * Stores on landing: enough for one building and a couple of walls, or a ring of walls, never
  * for everything. The other buildings are paid for over the campaign with kills and cargo pods.
@@ -355,31 +458,163 @@ export const ROSTER: { id: string; name: string; role: RoleId }[] = [
 /**
  * The fixed arrival schedule for each attack. Waves come on these turns whatever the
  * player kills; only the time adaptations shift them, and the shifted schedule is shown
- * before the attack starts. `from` picks the approach: the mind's first or second choice.
+ * before the attack starts. `from` picks the approach: the mind's first choice (the shortest
+ * way in), its second, and so on; `far` is its last, the side you least expect.
  */
 export interface WaveDef {
   turn: number;
-  from: 'first' | 'second';
+  from: 'first' | 'second' | 'third' | 'far' | 'nest';
   creatures: { species: SpeciesId; count: number }[];
+  /**
+   * How many steps outside the colony's edge they come up, along their way in. Left out: at the
+   * map's edge. Slow creatures start closer, so there is no waiting for them.
+   */
+  out?: number;
 }
 
-export const MISSIONS: Record<number, WaveDef[]> = {
-  1: [
-    { turn: 1, from: 'first', creatures: [{ species: 'grazer', count: 5 }] },
-    { turn: 3, from: 'second', creatures: [{ species: 'grazer', count: 3 }] },
-  ],
-  2: [
-    { turn: 1, from: 'first', creatures: [{ species: 'grazer', count: 4 }] },
-    { turn: 2, from: 'second', creatures: [{ species: 'rootcrawler', count: 2 }] },
-    { turn: 4, from: 'first', creatures: [{ species: 'grazer', count: 3 }] },
-  ],
-  3: [
-    { turn: 1, from: 'first', creatures: [{ species: 'grazer', count: 4 }] },
-    { turn: 2, from: 'second', creatures: [{ species: 'rootcrawler', count: 2 }] },
-    { turn: 4, from: 'first', creatures: [{ species: 'grazer', count: 3 }] },
-    { turn: 5, from: 'second', creatures: [{ species: 'rootcrawler', count: 1 }] },
-  ],
+/** The hour and the weather a mission is fought in. Only for the eye: it changes no rule. */
+export type Sky = 'morning' | 'rain' | 'night' | 'dust' | 'haze' | 'storm';
+
+export interface MissionDef {
+  name: string;
+  sky: Sky;
+  goal: Goal;
+  /** What to do, as an order: the big line of the briefing. {target} is what they come for. */
+  order: string;
+  /** Why, and how it is decided. */
+  brief: string;
+  /** The species met for the first time here. */
+  meet: SpeciesId;
+  waves: WaveDef[];
+}
+
+export const MISSION_DEFS: Record<number, MissionDef> = {
+  1: {
+    name: 'First light',
+    sky: 'morning',
+    goal: { kind: 'defend' },
+    order: 'Defend {target}.',
+    brief: 'Stop every one of them, and the mission is yours.',
+    meet: 'grazer',
+    waves: [
+      { turn: 1, from: 'first', creatures: [{ species: 'grazer', count: 5 }] },
+      { turn: 3, from: 'second', creatures: [{ species: 'grazer', count: 3 }] },
+    ],
+  },
+  2: {
+    name: 'Under the walls',
+    sky: 'rain',
+    goal: { kind: 'defend' },
+    order: 'Defend {target}.',
+    brief: 'Something is digging. Walls will not stop it. Stop every one of them, and the mission is yours.',
+    meet: 'rootcrawler',
+    waves: [
+      { turn: 1, from: 'first', creatures: [{ species: 'grazer', count: 5 }] },
+      { turn: 2, from: 'second', creatures: [{ species: 'rootcrawler', count: 2 }] },
+      { turn: 4, from: 'first', creatures: [{ species: 'grazer', count: 3 }, { species: 'rootcrawler', count: 1 }] },
+    ],
+  },
+  3: {
+    name: 'Until sunrise',
+    sky: 'night',
+    goal: { kind: 'sunrise', until: 8 },
+    order: 'Hold {target} until sunrise.',
+    brief: 'The heavy ones only walk at night. You do not have to kill them all: slow them down, and keep {target} standing until the sun comes up at the end of turn {until}.',
+    meet: 'thornback',
+    waves: [
+      { turn: 1, from: 'first', out: 2, creatures: [{ species: 'thornback', count: 2 }] },
+      { turn: 3, from: 'second', out: 2, creatures: [{ species: 'thornback', count: 2 }] },
+      { turn: 4, from: 'third', creatures: [{ species: 'grazer', count: 3 }] },
+      { turn: 5, from: 'first', out: 2, creatures: [{ species: 'thornback', count: 1 }] },
+    ],
+  },
+  4: {
+    name: 'The takers',
+    sky: 'dust',
+    goal: { kind: 'people' },
+    order: 'Do not let them take you.',
+    brief: 'They come through the air, and they come for the people. If half of you are taken or down, the mission is lost. Whoever is taken can be saved until the Skimmer leaves the map.',
+    meet: 'skimmer',
+    waves: [
+      { turn: 1, from: 'far', creatures: [{ species: 'skimmer', count: 4 }] },
+      { turn: 3, from: 'first', creatures: [{ species: 'skimmer', count: 2 }, { species: 'grazer', count: 3 }] },
+      { turn: 5, from: 'second', creatures: [{ species: 'skimmer', count: 4 }] },
+    ],
+  },
+  5: {
+    name: 'The nest',
+    sky: 'haze',
+    goal: { kind: 'nest', until: 10 },
+    order: 'Go out and burn the nest.',
+    brief: 'It is growing a nest {where}, outside your walls. Get next to it and set it alight five times (each colonist once a turn) before it bursts at the end of turn {until}.',
+    meet: 'sporecaster',
+    waves: [
+      { turn: 1, from: 'nest', creatures: [{ species: 'sporecaster', count: 3 }] },
+      { turn: 2, from: 'nest', creatures: [{ species: 'grazer', count: 3 }] },
+      { turn: 4, from: 'nest', creatures: [{ species: 'thornback', count: 1 }] },
+    ],
+  },
+  6: {
+    name: 'The walking hill',
+    sky: 'storm',
+    goal: { kind: 'ship', until: 10 },
+    order: 'Keep the beacon standing until the ship lands.',
+    brief: 'The world has put everything into one body, and it is walking to the beacon. The ship lands at the end of turn {until}. Hold out until then, or bring the hill down.',
+    meet: 'hill',
+    waves: [
+      { turn: 1, from: 'first', out: 3, creatures: [{ species: 'hill', count: 1 }] },
+      { turn: 2, from: 'second', creatures: [{ species: 'grazer', count: 3 }] },
+      { turn: 4, from: 'far', creatures: [{ species: 'skimmer', count: 2 }] },
+      { turn: 5, from: 'second', out: 2, creatures: [{ species: 'thornback', count: 1 }] },
+      { turn: 7, from: 'third', out: 2, creatures: [{ species: 'sporecaster', count: 1 }, { species: 'rootcrawler', count: 1 }] },
+    ],
+  },
 };
+
+export function missionDef(attack: number): MissionDef {
+  return MISSION_DEFS[attack] ?? MISSION_DEFS[2];
+}
+
+/** If the nest burst in mission 5, its spores hide the landing site: the ship comes this much later. */
+export const SHIP_DELAY = 2;
+
+/** Where a nest can grow in mission 5: outside the colony, out along an approach. */
+export const NEST_SITES: { pos: Vec; where: string }[] = [
+  { pos: { x: 24, y: 3 }, where: 'in the ravine' },
+  { pos: { x: 43, y: 20 }, where: 'on the ridge pass' },
+  { pos: { x: 27, y: 43 }, where: 'across the southern ford' },
+];
+export const NEST_HP = 5;
+
+// ---------------------------------------------------------------- what colonists learn
+
+export interface PerkDef {
+  id: PerkId;
+  /** Whose it is; null: everyone's. */
+  role: RoleId | null;
+  name: string;
+  effect: string;
+}
+
+export const PERKS: Record<PerkId, PerkDef> = {
+  double_watch: { id: 'double_watch', role: 'rifleman', name: 'Double watch', effect: 'On Overwatch, shoots at two creatures instead of one.' },
+  grenadier: { id: 'grenadier', role: 'rifleman', name: 'Full belt', effect: 'Carries three grenades instead of one.' },
+  fire_move: { id: 'fire_move', role: 'marksman', name: 'Shoot and move', effect: 'A shot costs one action and does not end the turn. Still one shot a turn.' },
+  steady_aim: { id: 'steady_aim', role: 'marksman', name: 'Steady hands', effect: '+20 to hit in a turn without moving first, and on Overwatch.' },
+  fuel: { id: 'fuel', role: 'engineer', name: 'Big tank', effect: 'The flamer works five times instead of two, and reaches 2 tiles further.' },
+  patch: { id: 'patch', role: 'engineer', name: 'Quick repair', effect: 'New action in battle, twice a mission: stand next to a building and mend 4 of its health.' },
+  medic: { id: 'medic', role: 'xenobiologist', name: 'Field medic', effect: 'Stabilise puts a downed colonist back on their feet with 3 health, once each per mission.' },
+  point_out: { id: 'point_out', role: 'xenobiologist', name: 'Point out', effect: 'New action: point at a creature. Until the turn ends, everyone has +20 to hit it, and its plates do not help it.' },
+  tough: { id: 'tough', role: null, name: 'Thick skin', effect: 'Everyone gets 2 more health.' },
+  swift: { id: 'swift', role: null, name: 'Know the ground', effect: 'Everyone walks 1 tile further with each move.' },
+};
+export const POINT_OUT_AIM = 20;
+export const STEADY_AIM = 20;
+export const PATCH_HP = 4;
+export const PATCH_USES = 2;
+/** What the help setting gives: a better chance on every shot, and more time to save the downed. */
+export const HELP_AIM = 15;
+export const HELP_BLEED = 2;
 
 /** What came down with the first landing, around the habitat at the centre of the map. */
 export const STARTING_BASE: { habitat: { x: number; y: number }; structures: { x: number; y: number; kind: 'lowwall' | 'wall' | 'crate' }[] } = {

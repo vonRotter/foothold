@@ -1,7 +1,11 @@
 import { inBounds, isSolid, isWater, key, tileAt } from './map';
 import type { GameMap, Vec } from './types';
 
-export type Mover = 'colonist' | 'creature' | 'burrowed';
+/** `breaker` smashes through walls and crates; `flyer` crosses anything. */
+export type Mover = 'colonist' | 'creature' | 'burrowed' | 'breaker' | 'flyer';
+
+/** What smashing a wall costs a breaker when it works out its way: worth it for a shorter walk. */
+const SMASH_COST = 2;
 
 export interface MoveOpts {
   mover: Mover;
@@ -28,7 +32,9 @@ export function stepCost(map: GameMap, a: Vec, b: Vec, opts: MoveOpts): number {
     if (tb.base === 'rock') return Infinity;
     return base;
   }
-  if (isSolid(tb) || isWater(tb)) return Infinity;
+  if (opts.mover === 'flyer') return base;
+  const breaker = opts.mover === 'breaker';
+  if ((isSolid(tb) && !(breaker && tb.structure)) || isWater(tb)) return Infinity;
   if (diag) {
     // No cutting corners past solid tiles.
     const s1 = tileAt(map, a.x, b.y);
@@ -40,7 +46,8 @@ export function stepCost(map: GameMap, a: Vec, b: Vec, opts: MoveOpts): number {
   if (climb >= 2) return Infinity;
   let cost = base;
   if (climb === 1 && !opts.climbers) cost += 1;
-  if (tb.structure && tb.structure.kind !== 'wall') cost += 1; // vault a low wall or crate
+  if (tb.structure && breaker) cost += SMASH_COST;
+  else if (tb.structure && tb.structure.kind !== 'wall') cost += 1; // vault a low wall or crate
   if (tb.base === 'ford') cost += 1; // wading
   if (tb.growth && opts.mover === 'colonist') cost += 1;
   return cost;
@@ -51,6 +58,13 @@ export function canStand(map: GameMap, p: Vec): boolean {
   if (!inBounds(map, p.x, p.y)) return false;
   const t = tileAt(map, p.x, p.y);
   return !isSolid(t) && !isWater(t) && !t.structure;
+}
+
+/** Can a flyer stop here? Anywhere but in a building or against tall rock. */
+export function canHover(map: GameMap, p: Vec): boolean {
+  if (!inBounds(map, p.x, p.y)) return false;
+  const t = tileAt(map, p.x, p.y);
+  return t.base !== 'rock' && t.buildingId === null;
 }
 
 export interface Reach {

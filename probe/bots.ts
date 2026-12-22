@@ -1,0 +1,415 @@
+// Scripted players for the balance probe. They only use what a player can see and do.
+import {
+  beaconDue,
+  buildBlocked,
+  buildPointsLeft,
+  canDrop,
+  dropBuilding,
+  learn,
+  material,
+  placeWall,
+  repairBuilding,
+  setJob,
+} from '../src/sim/campaign';
+import {
+  beginBattle,
+  bodyTiles,
+  burnNest,
+  burnProblem,
+  canDeployAt,
+  canStabilize,
+  canTarget,
+  canThrow,
+  deploy,
+  endTurn,
+  fire,
+  hillDanger,
+  inCloud,
+  isAlone,
+  liveCreatures,
+  moveRange,
+  moveUnit,
+  nearestBody,
+  nestTiles,
+  overwatch,
+  patchBuilding,
+  pointOut,
+  pointProblem,
+  predictFirstWave,
+  shotBreakdown,
+  stabilize,
+  startBattle,
+  targetProblem,
+  throwArea,
+  unitStats,
+} from '../src/sim/combat';
+import { SPECIES, WEAPONS } from '../src/sim/data';
+import { CENTER, adjacent, chebyshev, coverAgainst, dist, samePos } from '../src/sim/map';
+import { goalTiles, rankApproaches } from '../src/sim/mind';
+import { reach } from '../src/sim/path';
+import type { BodyPart, Campaign, Creature, UnitState, Vec, WeaponId } from '../src/sim/types';
+
+export type Bot = (c: Campaign) => void;
+
+export function turns(c: Campaign, act: (colonistId: string) => void, before?: () => void) {
+  let guardN = 0;
+  while (c.battle!.phase !== 'over' && guardN++ < 200) {
+    before?.();
+    for (const u of [...c.battle!.units]) {
+      if (c.battle!.phase !== 'player' || u.downed || u.carriedBy || u.actions === 0) continue;
+      act(u.colonistId);
+    }
+    if (c.battle!.phase === 'player') endTurn(c);
+  }
+}
+
+/** Stays where it deployed, shoots the first thing it can at the torso, otherwise overwatches. */
+export function stationary(c: Campaign) {
+  startBattle(c);
+  beginBattle(c);
+  turns(c, (u) => {
+    const b = c.battle!;
+    const st = unitStats(c.colonists.find((x) => x.id === u)!);
+    for (const w of st.weapons) {
+      const t = liveCreatures(b).find((k) => !k.burrowed && canTarget(c, u, w, k.id));
+      if (t) return void fire(c, u, w, t.id, 'torso');
+    }
+    overwatch(c, u);
+  });
+}
+
+/** Deploys next to the target, takes the best expected shot (any part), prioritises rootcrawlers. */
+export function guard(c: Campaign) {
+  const b0 = startBattle(c);
+  const goals = goalTiles(c, b0.intent).filter((p) => canDeployAt(c, p));
+  b0.units.forEach((u, i) => {
+    const g = goals[(i * 3) % Math.max(1, goals.length)];
+    if (g) deploy(c, u.colonistId, g);
+  });
+  beginBattle(c);
+  turns(c, (u) => {
+    const b = c.battle!;
+    const unit = b.units.find((x) => x.colonistId === u)!;
+    const st = unitStats(c.colonists.find((x) => x.id === u)!);
+    const ts = liveCreatures(b).filter((k) => !k.burrowed);
+    let best: { w: WeaponId; k: string; part: BodyPart; ev: number } | null = null;
+    for (const w of st.weapons)
+      for (const k of ts) {
+        if (!canTarget(c, u, w, k.id)) continue;
+        for (const part of ['torso', 'head', 'legs'] as BodyPart[]) {
+          const bd = shotBreakdown(c, u, w, k.id, part);
+          const ev = ((bd.chance / 100) * Math.min(bd.damage, k.hp)) / k.hp + (k.species === 'rootcrawler' ? 0.2 : 0);
+          if (!best || ev > best.ev) best = { w, k: k.id, part, ev };
+        }
+      }
+    if (best) return void fire(c, u, best.w, best.k, best.part);
+    const near = ts.sort((p, q) => dist(p.pos, unit.pos) - dist(q.pos, unit.pos))[0];
+    if (near && dist(near.pos, unit.pos) > 10) {
+      const d = moveRange(c, u).walk.sort((p, q) => dist(p, near.pos) - dist(q, near.pos))[0];
+      if (d) moveUnit(c, u, d);
+    }
+    overwatch(c, u);
+  });
+}
+
+// ---------------------------------------------------------------- the bot that plays with sense
+
+/** Which answers the bot knows. Each can be turned off, to measure what the habit it replaces costs. */
+export interface Sense {
+  /** Legs, sides, and explosives against Thornbacks; otherwise always the body. */
+  flank: boolean;
+  /** Stands next to someone while there are Skimmers about. */
+  pairs: boolean;
+  /** Steps out of spores, keeps apart, and walks up to Sporecasters. */
+  spread: boolean;
+  /** Goes for the Hill's legs, then its heart. */
+  kneel: boolean;
+  /** Moves at all, for a better shot or a safer place. */
+  moves: boolean;
+}
+export const FULL: Sense = { flank: true, pairs: true, spread: true, kneel: true, moves: true };
+
+const WORTH: Record<Creature['species'], number> = { grazer: 1, rootcrawler: 1.5, thornback: 1.7, skimmer: 1.4, sporecaster: 1.4, hill: 3 };
+
+export function sensible(sense: Partial<Sense> = {}): Bot {
+  const S = { ...FULL, ...sense };
+  return (c) => {
+    const b0 = startBattle(c);
+    deployWell(c, S);
+    beginBattle(c);
+    void b0;
+    turns(c, (id) => play(c, id, S));
+  };
+}
+
+function targetCentre(c: Campaign): Vec {
+  const b = c.battle!;
+  if (b.nest) return { x: b.nest.pos.x, y: b.nest.pos.y };
+  if (b.intent.kind === 'building') {
+    const id = b.intent.buildingId;
+    const x = c.buildings.find((q) => q.id === id)!;
+    return { x: x.pos.x + (x.size - 1) / 2, y: x.pos.y + (x.size - 1) / 2 };
+  }
+  return CENTER;
+}
+
+function deployWell(c: Campaign, S: Sense) {
+  const b = c.battle!;
+  const from = b.waves[0].at;
+  const mid = targetCentre(c);
+  const spots: Vec[] = [];
+  for (let y = CENTER.y - 10; y <= CENTER.y + 10; y++) for (let x = CENTER.x - 10; x <= CENTER.x + 10; x++) if (canDeployAt(c, { x, y })) spots.push({ x, y });
+  const taken: Vec[] = [];
+  b.units.forEach((u) => {
+    let best: Vec | null = null;
+    let score = -Infinity;
+    for (const p of spots) {
+      if (taken.some((q) => samePos(p, q))) continue;
+      let s = 0;
+      if (b.goal.kind === 'nest') s -= dist(p, b.nest!.pos) * 1.0;
+      else s -= Math.abs(dist(p, mid) - 4) * 0.5 + dist(p, from) * 0.06;
+      s += coverAgainst(c.map, p, from) * 0.8;
+      const near = Math.min(...taken.map((q) => chebyshev(p, q)), 99);
+      if (b.goal.kind === 'people') s += S.pairs ? (near === 1 ? 6 : taken.length ? -4 : 0) : near >= 4 ? 4 : 0;
+      else s += near === 1 ? (b.goal.kind === 'nest' ? -2 : 0) : near <= 4 ? 0.8 : 0;
+      if (s > score) {
+        score = s;
+        best = p;
+      }
+    }
+    if (best) {
+      taken.push(best);
+      deploy(c, u.colonistId, best);
+    }
+  });
+}
+
+/** What a shot is worth: how much of the creature it takes, how much that matters, and side effects. */
+function worthOf(c: Campaign, id: string, w: WeaponId, k: Creature, part: BodyPart, S: Sense, at?: Vec): number {
+  const bd = shotBreakdown(c, id, w, k.id, part, false, at);
+  const p = bd.chance / 100;
+  if (k.species === 'hill') {
+    if (!S.kneel) return part === 'torso' ? p * 0.5 : -1;
+    if (part === 'head') return k.kneeling ? (p * bd.damage) / 6 : -1;
+    if (part === 'legs') return k.kneeling ? p * 0.3 : (p * bd.damage) / 5;
+    return p * 0.3;
+  }
+  if (k.species === 'thornback' && !S.flank && part !== 'torso') return -1;
+  let v = ((p * Math.min(bd.damage, k.hp)) / k.hp) * WORTH[k.species];
+  if (bd.damage >= k.hp) v += p * 0.4;
+  if (k.carrying) v *= 3;
+  if (bd.effect === 'lets go') v += p * 3;
+  if (k.species === 'thornback' && bd.effect === 'slows' && !k.slowed) v += p * 1.1;
+  return v;
+}
+
+function bestShot(c: Campaign, id: string, S: Sense, at?: Vec) {
+  const st = unitStats(c.colonists.find((x) => x.id === id)!);
+  let best: { w: WeaponId; k: string; part: BodyPart; v: number } | null = null;
+  for (const k of liveCreatures(c.battle!)) {
+    if (k.burrowed) continue;
+    for (const w of st.weapons) {
+      if (WEAPONS[w].area || targetProblem(c, id, w, k.id, at)) continue;
+      for (const part of ['torso', 'legs', 'head'] as BodyPart[]) {
+        const v = worthOf(c, id, w, k, part, S, at);
+        if (v > 0 && (!best || v > best.v)) best = { w, k: k.id, part, v };
+      }
+    }
+  }
+  return best;
+}
+
+function bestThrow(c: Campaign, id: string, S: Sense) {
+  const b = c.battle!;
+  const st = unitStats(c.colonists.find((x) => x.id === id)!);
+  let best: { w: WeaponId; at: Vec; v: number } | null = null;
+  for (const w of st.weapons) {
+    if (!WEAPONS[w].area) continue;
+    for (const k of liveCreatures(b)) {
+      if (k.burrowed) continue;
+      for (const t of [k.pos, { x: k.pos.x + 1, y: k.pos.y }, { x: k.pos.x - 1, y: k.pos.y }, { x: k.pos.x, y: k.pos.y + 1 }, { x: k.pos.x, y: k.pos.y - 1 }]) {
+        if (!canThrow(c, id, w, t)) continue;
+        if (b.units.some((u) => chebyshev(u.pos, t) <= 1)) continue;
+        let v = -0.5;
+        for (const q of liveCreatures(b)) {
+          if (q.burrowed || !bodyTiles(q).some((p) => chebyshev(p, t) <= 1)) continue;
+          const dmg = WEAPONS[w].damage + (w === 'flamer' ? 1 : 0);
+          v += q.species === 'hill' ? (S.kneel ? 1.6 : 0.3) : (Math.min(dmg, q.hp) / q.hp) * WORTH[q.species] + (dmg >= q.hp ? 0.4 : 0);
+        }
+        if (v > 0 && (!best || v > best.v)) best = { w, at: t, v };
+      }
+    }
+  }
+  return best;
+}
+
+/** How good a tile is to end the turn on. */
+function placeValue(c: Campaign, u: UnitState, p: Vec, S: Sense, walkTo: Map<number, number> | null): number {
+  const b = c.battle!;
+  let s = 0;
+  if (inCloud(b, p)) s -= S.spread ? 1.6 : 0;
+  if (hillDanger(c).some((q) => samePos(p, q))) s -= 2;
+  const live = liveCreatures(b);
+  for (const k of live) {
+    if (k.burrowed || k.species === 'hill') continue;
+    const d = dist(p, k.pos);
+    if (k.species === 'grazer' && d <= 9) s -= 0.12 * (2 - coverAgainst(c.map, p, k.pos));
+    if (k.species === 'thornback' && d <= (k.slowed ? 2.5 : 4.5)) s -= 0.5;
+    if (k.species === 'rootcrawler' && d <= 3) s -= 0.4;
+  }
+  const flyers = live.some((k) => k.species === 'skimmer') || (b.goal.kind === 'people' && b.waves.some((w) => !w.arrived));
+  if (flyers && S.pairs && isAlone(b, u, p)) s -= 1.6;
+  if (live.some((k) => k.species === 'sporecaster') && S.spread) {
+    s -= 0.35 * b.units.filter((o) => o !== u && !o.downed && chebyshev(o.pos, p) <= 2).length;
+    if (!walkTo) s -= 0.05 * Math.min(...live.filter((k) => k.species === 'sporecaster').map((k) => dist(k.pos, p)));
+  }
+  if (walkTo) s -= 0.3 * (walkTo.get(p.y * 1000 + p.x) ?? 60);
+  else s -= 0.05 * Math.max(0, dist(p, targetCentre(c)) - 5);
+  return s;
+}
+
+function play(c: Campaign, id: string, S: Sense) {
+  const b = c.battle!;
+  const u = b.units.find((x) => x.colonistId === id)!;
+  const col = c.colonists.find((x) => x.id === id)!;
+  const isUp = () => b.phase === 'player' && b.units.includes(u) && !u.downed && !u.carriedBy && u.actions > 0;
+  // The way to the nest, once per call.
+  let walkTo: Map<number, number> | null = null;
+  if (b.nest && b.nest.hp > 0) {
+    walkTo = new Map();
+    for (const t of nestTiles(b.nest)) {
+      const r = reach(c.map, t, 40, { mover: 'creature', blocked: new Set(), occupied: new Set() });
+      for (const [k, v] of r.cost) walkTo.set(k, Math.min(v, walkTo.get(k) ?? Infinity));
+    }
+    while (isUp() && !burnProblem(c, id)) burnNest(c, id);
+    if (!isUp()) return;
+  }
+  // Someone bleeding within reach comes first.
+  const down = b.units.filter((x) => x.downed && !x.stabilized).sort((p, q) => dist(p.pos, u.pos) - dist(q.pos, u.pos))[0];
+  if (down) {
+    if (canStabilize(c, id, down.colonistId)) stabilize(c, id, down.colonistId);
+    else if (S.moves && u.actions === 2) {
+      const spot = moveRange(c, id).walk.filter((p) => adjacent(p, down.pos)).sort((p, q) => placeValue(c, u, q, S, null) - placeValue(c, u, p, S, null))[0];
+      if (spot) {
+        moveUnit(c, id, spot);
+        if (canStabilize(c, id, down.colonistId)) stabilize(c, id, down.colonistId);
+      }
+    }
+    if (!isUp()) return;
+  }
+  if (typeof patchBuilding === 'function' && b.intent.kind === 'building') patchBuilding(c, id);
+  if (!isUp()) return;
+  if (col.perks?.includes('point_out') && u.actions === 2) {
+    const k = liveCreatures(b).filter((q) => !pointProblem(c, id, q.id)).sort((p, q) => WORTH[q.species] * Math.min(8, q.hp) - WORTH[p.species] * Math.min(8, p.hp))[0];
+    if (k && k.hp > 3) pointOut(c, id, k.id);
+  }
+  // Move and shoot, or shoot from here: whichever is worth most.
+  const here = placeValue(c, u, u.pos, S, walkTo);
+  let plan: { to: Vec | null; v: number } = { to: null, v: here + Math.max(bestShot(c, id, S)?.v ?? 0, bestThrow(c, id, S)?.v ?? 0) };
+  if (S.moves && u.actions === 2) {
+    const r = moveRange(c, id);
+    const cands = r.walk.map((p) => ({ p, v: placeValue(c, u, p, S, walkTo) })).sort((p, q) => q.v - p.v);
+    for (const q of cands.slice(0, 14)) {
+      const v = q.v + (bestShot(c, id, S, q.p)?.v ?? 0) - 0.05;
+      if (v > plan.v) plan = { to: q.p, v };
+    }
+    // On the way to the nest, running is worth a turn without a shot while it is far.
+    if (walkTo) {
+      const far = walkTo.get(u.pos.y * 1000 + u.pos.x) ?? 60;
+      if (far > 11) {
+        const d = r.dash.map((p) => ({ p, v: placeValue(c, u, p, S, walkTo) })).sort((p, q) => q.v - p.v)[0];
+        if (d && d.v > plan.v) return void moveUnit(c, id, d.p);
+      }
+    }
+  }
+  if (plan.to) moveUnit(c, id, plan.to);
+  if (!isUp()) return;
+  while (isUp() && b.nest && !burnProblem(c, id)) burnNest(c, id);
+  if (!isUp()) return;
+  const shot = bestShot(c, id, S);
+  const thr = bestThrow(c, id, S);
+  if (thr && thr.v > (shot?.v ?? 0) + 0.2) throwArea(c, id, thr.w, thr.at);
+  else if (shot && (shot.v > 0.12 || !walkTo)) fire(c, id, shot.w, shot.k, shot.part);
+  if (!isUp()) return;
+  // An action left after shooting (shoot and move), or nothing to shoot.
+  if (S.moves) {
+    const d = moveRange(c, id).walk.map((p) => ({ p, v: placeValue(c, u, p, S, walkTo) })).sort((p, q) => q.v - p.v)[0];
+    if (d && d.v > placeValue(c, u, u.pos, S, walkTo) + 0.2 && (u.shot || walkTo || u.actions === 2)) moveUnit(c, id, d.p);
+  }
+  if (!isUp()) return;
+  while (isUp() && b.nest && !burnProblem(c, id)) burnNest(c, id);
+  if (isUp()) overwatch(c, id);
+}
+
+// ---------------------------------------------------------------- between missions
+
+/** The beacon has to be put down before the last mission: near the middle, without much thought. */
+export function putBeacon(c: Campaign, clever = false) {
+  if (!beaconDue(c) || c.buildings.some((b) => b.kind === 'beacon')) return;
+  const spots: Vec[] = [];
+  for (let y = 15; y <= 32; y++) for (let x = 15; x <= 32; x++) if (canDrop(c, 'beacon', { x, y })) spots.push({ x, y });
+  spots.sort((p, q) => dist(p, CENTER) - dist(q, CENTER));
+  let best = spots[0];
+  if (clever) {
+    // Far from every way in, and with the habitat between it and the shortest one if there is a choice.
+    let score = -Infinity;
+    for (const p of spots) {
+      const ways = c.map.approaches.map((a) => dist(a.entry[Math.floor(a.entry.length / 2)], p)).sort((x, y) => x - y);
+      const s = ways[0] + ways[1] * 0.3 - dist(p, CENTER) * 0.2;
+      if (s > score) {
+        score = s;
+        best = p;
+      }
+    }
+  }
+  if (best) dropBuilding(c, 'beacon', best);
+}
+
+/** Take the first or the second thing on offer. */
+export function pickPerk(c: Campaign, which: 0 | 1) {
+  if (c.offer) learn(c, c.offer.options[which]);
+}
+
+export const built = { walls: [0, 0, 0, 0, 0, 0], infirmary: [0, 0, 0, 0, 0, 0], storesLeft: [0, 0, 0, 0, 0, 0] };
+export function resetBuilt() {
+  for (const k of ['walls', 'infirmary', 'storesLeft'] as const) built[k].fill(0);
+}
+
+/**
+ * A careful new player's build phase: hurt colonists heal, the habitat is repaired, the
+ * infirmary is dropped as soon as it is affordable, and the stores left go on low walls around
+ * the habitat, nearest the side the first wave comes from.
+ */
+export function carefulBuild(c: Campaign) {
+  const phaseN = c.history.length;
+  for (const col of c.colonists) if (col.status === 'active' && col.hp + 1 < col.maxHp && col.role !== 'engineer') setJob(c, col.id, { kind: 'heal' });
+  while (repairBuilding(c, 'habitat') === null);
+  if (!c.buildings.some((b) => b.kind === 'infirmary')) {
+    outer: for (let r = 4; r <= 9; r++)
+      for (let y = 24 - r; y <= 24 + r; y++)
+        for (let x = 24 - r; x <= 24 + r; x++)
+          if (canDrop(c, 'infirmary', { x, y })) {
+            dropBuilding(c, 'infirmary', { x, y });
+            built.infirmary[phaseN] += 1;
+            break outer;
+          }
+  }
+  const hab = c.buildings.find((b) => b.kind === 'habitat')!;
+  const mid = { x: hab.pos.x + 1, y: hab.pos.y + 1 };
+  const ap = c.map.approaches.find((a) => a.id === predictFirstWave(c).approach)!;
+  const from = ap.entry[Math.floor(ap.entry.length / 2)];
+  const spots: Vec[] = [];
+  for (let y = mid.y - 5; y <= mid.y + 5; y++)
+    for (let x = mid.x - 5; x <= mid.x + 5; x++) {
+      const d = chebyshev({ x, y }, mid);
+      if (d >= 4 && d <= 5 && buildBlocked(c, { x, y }, 'lowwall') === null && !c.map.tiles[y * c.map.w + x].structure) spots.push({ x, y });
+    }
+  spots.sort((p, q) => dist(p, from) - dist(q, from));
+  for (const p of spots) {
+    if (material(c) < 1 || buildPointsLeft(c) < 1) break;
+    if (placeWall(c, p, 'lowwall') === null) built.walls[phaseN] += 1;
+  }
+  built.storesLeft[phaseN] += material(c);
+}
+
+export { SPECIES, nearestBody, rankApproaches };
