@@ -546,7 +546,7 @@ export const MISSION_DEFS: Record<number, MissionDef> = {
     sky: 'haze',
     goal: { kind: 'nest', until: 10 },
     order: 'Go out and burn the nest.',
-    brief: 'It is growing a nest {where}, outside your walls. Get next to it and set it alight five times (each colonist once a turn) before it bursts at the end of turn {until}.',
+    brief: 'It is growing a nest {where}, outside your walls. Get next to it and set it alight eight times (each colonist once a turn) before it bursts at the end of turn {until}.',
     meet: 'sporecaster',
     waves: [
       { turn: 1, from: 'nest', creatures: [{ species: 'sporecaster', count: 3 }] },
@@ -584,7 +584,7 @@ export const NEST_SITES: { pos: Vec; where: string }[] = [
   { pos: { x: 43, y: 20 }, where: 'on the ridge pass' },
   { pos: { x: 27, y: 43 }, where: 'across the southern ford' },
 ];
-export const NEST_HP = 5;
+export const NEST_HP = 8;
 
 // ---------------------------------------------------------------- what colonists learn
 

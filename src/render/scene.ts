@@ -2,13 +2,18 @@ import * as THREE from 'three';
 import type { BattleEvent } from '../sim/combat';
 import { ROLES, WEAPONS } from '../sim/data';
 import { CENTER, COLONY_RADIUS, MAP_SIZE, chebyshev, inBounds, tileAt } from '../sim/map';
-import type { Building, Campaign, Vec } from '../sim/types';
+import type { Building, Campaign, Creature, Vec } from '../sim/types';
+import type { Sky } from '../sim/data';
+import { nestTiles } from '../sim/combat';
 import { PAL, lookOf } from './palette';
 import { WORLD_TIME, instanced, modelObject, type Assets, type FileKey, type Model, type Treatment } from './assets';
-import { SURFACE, groundMaterial, grassTufts, spores } from './look';
+import { SURFACE, groundMaterial, groundPicture, grassTufts, spores } from './look';
+import { MOODS, SkyBox } from './sky';
+import { Effects } from './fx';
 import { animateFigure, colonistMesh as figureColonist, creatureLabelHeight, creatureMesh, setBurrowed } from './figures';
 
 const ELEV = 0.55; // world height per elevation level
+const BANK = 0.42; // how far a one-level bank runs out over the lower tile
 const WATER_LEVEL = -0.14;
 const FORD_LEVEL = -0.06;
 
@@ -31,6 +36,8 @@ export interface OverlaySpec {
   selected?: Vec | null;
   targets?: Vec[];
   cover?: Vec | null; // show cover shields around this tile
+  /** Where ending the turn will hurt: under the Walking Hill's next step. */
+  danger?: Vec[];
 }
 
 interface Tween {
@@ -54,6 +61,13 @@ function hash(n: number): number {
 }
 
 const COLONY_ORANGE = 0xe07a2e;
+/** What comes out of each species when it is hit. */
+const BLOOD: Record<Creature['species'], [number, number]> = {
+  grazer: [0xe25a9c, 0x7a1e52], rootcrawler: [0xc08a50, 0x6e3456], thornback: [0xe8b98c, 0x3c4a34],
+  skimmer: [0x8fe0e8, 0x3f8fb0], sporecaster: [0xc07af0, 0x2c4a4a], hill: [0x8aa45a, 0x4e3c34],
+};
+/** How large people are drawn: a little over life size, to be found at a glance. */
+const COLONIST_SIZE = 1.14;
 
 export class Scene3D {
   readonly renderer: THREE.WebGLRenderer;
@@ -74,7 +88,7 @@ export class Scene3D {
   private previewLabels: { el: HTMLDivElement; pos: THREE.Vector3 }[] = [];
   private yaw = 0;
   private yawGoal = 0;
-  private distance = 22;
+  private distance = 19;
   private pitch = 0.82;
   private keys = new Set<string>();
 
@@ -86,6 +100,12 @@ export class Scene3D {
   private floaters: { el: HTMLDivElement; pos: THREE.Vector3; t: number }[] = [];
   private tweens: Tween[] = [];
   private fx = new THREE.Group();
+  private effects!: Effects;
+  private skybox!: SkyBox;
+  private sky: Sky = 'morning';
+  /** The nest and the spore clouds of the mission under way. */
+  private props = new THREE.Group();
+  private spores: THREE.Points | null = null;
   private time = 0;
 
   speed = 1;
@@ -113,29 +133,12 @@ export class Scene3D {
     container.appendChild(this.labelLayer);
 
     this.camera = new THREE.PerspectiveCamera(38, 1, 0.1, 300);
-    this.scene.background = new THREE.Color(PAL.sky);
-    this.scene.fog = new THREE.Fog(PAL.fog, 55, 110);
+    this.skybox = new SkyBox(this.scene, this.renderer, this.lowQuality);
+    this.skybox.set(this.sky);
+    this.effects = new Effects(this.lowQuality);
+    if (!opts.lowQuality) this.scene.add((this.spores = spores(MAP_SIZE, MAP_SIZE, 260)));
 
-    const hemi = new THREE.HemisphereLight(0xcfd8e0, 0x3a3328, 1.1);
-    this.scene.add(hemi);
-    const sun = new THREE.DirectionalLight(0xfff1dc, 2.0);
-    sun.position.set(8, 30, -6);
-    sun.target.position.set(24, 0, 24);
-    sun.castShadow = true;
-    sun.shadow.mapSize.set(2048, 2048);
-    const sc = sun.shadow.camera;
-    sc.left = -38; sc.right = 38; sc.top = 38; sc.bottom = -38; sc.near = 1; sc.far = 90;
-    sun.shadow.bias = -0.0008;
-    sun.position.add(new THREE.Vector3(24, 0, 24));
-    this.scene.add(sun, sun.target);
-    // A cool rim from behind the camera's usual view, so figures separate from the ground.
-    const rim = new THREE.DirectionalLight(0x9fc4ff, 0.9);
-    rim.position.set(24 - 20, 14, 24 + 26);
-    rim.target.position.set(24, 0, 24);
-    this.scene.add(rim, rim.target);
-    if (!opts.lowQuality) this.scene.add(spores(MAP_SIZE, MAP_SIZE, 420));
-
-    this.scene.add(this.terrain, this.overlay, this.fx, this.markers);
+    this.scene.add(this.terrain, this.overlay, this.fx, this.markers, this.props, this.effects.group);
     window.addEventListener('resize', () => this.resize());
     window.addEventListener('keydown', (e) => {
       if ((e.target as HTMLElement)?.tagName === 'SELECT') return;
@@ -152,6 +155,13 @@ export class Scene3D {
     this.installDragPan();
     this.resize();
     this.renderer.setAnimationLoop(() => this.frame());
+  }
+
+  /** The hour and weather of a mission. Takes effect at once; `buildTerrain` adds the lamps and the wet. */
+  setSky(sky: Sky) {
+    this.sky = sky;
+    this.skybox.set(sky);
+    if (this.spores) this.spores.visible = sky === 'morning' || sky === 'night';
   }
 
   private installDragPan() {
@@ -256,6 +266,9 @@ export class Scene3D {
     this.target.lerp(this.goal, Math.min(1, dt * 5));
     this.camera.position.copy(this.target).add(off);
     this.camera.lookAt(this.target);
+    this.effects.frame(dt * Math.min(1.6, this.speed));
+    this.camera.position.add(this.effects.offset);
+    this.skybox.frame(dt, this.target);
 
     for (const tw of [...this.tweens]) {
       tw.t += dt * this.speed;
@@ -264,6 +277,23 @@ export class Scene3D {
       if (k >= 1) {
         this.tweens.splice(this.tweens.indexOf(tw), 1);
         tw.done();
+      }
+    }
+    // Whoever hangs in a Skimmer's claws goes where it goes.
+    for (const g of this.units.values()) {
+      const who = g.userData.rider ? this.units.get(g.userData.rider) : null;
+      if (!who) continue;
+      who.position.set(g.position.x, g.position.y + 0.42 + Math.sin(this.time * 5) * 0.05, g.position.z);
+      who.rotation.y = g.rotation.y;
+    }
+    // The nest breathes, and the clouds turn.
+    for (const p of this.props.children) {
+      if (p.userData.breathe) p.scale.set(1 + Math.sin(this.time * 2) * 0.03, 1 + Math.sin(this.time * 2 + 0.6) * 0.05, 1 + Math.sin(this.time * 2) * 0.03);
+      if (p.userData.cloud) for (const q of p.children) if (q.userData.puff !== undefined) {
+        const a = q.userData.puff + this.time * 0.35;
+        q.position.x = Math.cos(a) * q.userData.r;
+        q.position.z = Math.sin(a) * q.userData.r;
+        q.position.y = q.userData.h + Math.sin(this.time * 1.3 + q.userData.puff * 3) * 0.12;
       }
     }
     // Walk cycles, breathing, aiming and flinching.
@@ -374,9 +404,13 @@ export class Scene3D {
     this.mapW = map.w;
     const n = map.w * map.h;
     const box = new THREE.BoxGeometry(1, 1, 1);
+    // The side faces stop just short of the top, or their upper edge shows as a hairline between tiles.
+    const bp = box.getAttribute('position');
+    for (let v = 0; v < bp.count; v++) if ((v < 8 || v > 11) && bp.getY(v) > 0) bp.setY(v, 0.47);
     const surf = new Float32Array(n);
     box.setAttribute('aSurface', new THREE.InstancedBufferAttribute(surf, 1));
-    const tiles = new THREE.InstancedMesh(box, groundMaterial(), n);
+    const colours: THREE.Color[] = new Array(n);
+    const tiles = new THREE.InstancedMesh(box, undefined, n);
     const grass: { x: number; y: number; z: number; s: number; r: number }[] = [];
     tiles.receiveShadow = true;
     const m4 = new THREE.Matrix4();
@@ -390,6 +424,8 @@ export class Scene3D {
     const shallows: THREE.Matrix4[] = [];
     const stones: THREE.Matrix4[] = [];
     const crates: THREE.Matrix4[] = [];
+    const banks: THREE.Matrix4[] = [];
+    const corners: THREE.Matrix4[] = [];
     // Model placements, grouped per model so each becomes a few instanced meshes.
     const buckets = new Map<Model, THREE.Matrix4[]>();
     const A = this.assets;
@@ -414,7 +450,8 @@ export class Scene3D {
         const t = tileAt(map, x, y);
         const top = t.base === 'water' ? -0.5 : t.base === 'ford' ? -0.2 : t.elevation * ELEV;
         const h = top + 0.6;
-        m4.makeScale(1, h, 1).setPosition(x, top - h / 2, y);
+        // A hair wider than a tile, so that no seam shows between neighbours.
+        m4.makeScale(1.012, h, 1.012).setPosition(x, top - h / 2, y);
         tiles.setMatrixAt(i, m4);
         const r = hash(i);
         if (t.base === 'water' || t.base === 'ford') col.setHex(PAL.riverbed);
@@ -422,11 +459,12 @@ export class Scene3D {
         else if (t.base === 'sand') col.setHex(PAL.sand);
         else if (t.base === 'pad') col.setHex(PAL.pad);
         else col.setHex([PAL.ground, PAL.groundHigh, PAL.groundTop, PAL.groundPeak][t.elevation] ?? PAL.groundPeak);
-        if (t.base !== 'pad') col.offsetHSL(0, 0, (r - 0.5) * 0.04);
         // Cliff edges read darker, like exposed stone.
         const drop = Math.max(lowerBy(x + 1, y, t.elevation), lowerBy(x - 1, y, t.elevation), lowerBy(x, y + 1, t.elevation), lowerBy(x, y - 1, t.elevation));
         if (drop >= 2 && t.base !== 'water' && t.base !== 'ford') col.lerp(new THREE.Color(PAL.cliff), 0.45);
-        tiles.setColorAt(i, col);
+        // The shader blends every kind of ground but the pad, which keeps its own edge.
+        colours[i] = t.base === 'pad' ? new THREE.Color(PAL.ground) : col.clone();
+        tiles.setColorAt(i, t.base === 'pad' ? col : new THREE.Color(1, 1, 1));
         surf[i] = t.base === 'pad' ? SURFACE.pad : t.base === 'water' || t.base === 'ford' ? SURFACE.bed : SURFACE.natural;
         if (t.base === 'ground' && !t.structure && !t.buildingId && !t.growth && !t.burned && !t.rubble) {
           const tufts = chebyshev({ x, y }, CENTER) <= COLONY_RADIUS ? 1 : 3;
@@ -465,6 +503,18 @@ export class Scene3D {
             new THREE.Vector3(s * 1.3, s, s * 1.1),
           ));
         }
+        // A step of one level is a grassy bank, not a cut edge.
+        if (t.base !== 'water' && t.base !== 'ford' && t.elevation > 0) {
+          const drops = (dx: number, dy: number) => inBounds(map, x + dx, y + dy) && !tileAt(map, x + dx, y + dy).buildingId && t.elevation - tileAt(map, x + dx, y + dy).elevation === 1 && tileAt(map, x + dx, y + dy).base !== 'water' && tileAt(map, x + dx, y + dy).base !== 'ford';
+          for (const [dx, dy] of [[1, 0], [0, -1], [-1, 0], [0, 1]]) {
+            if (!drops(dx, dy)) continue;
+            const turn = Math.atan2(-dy, dx);
+            banks.push(new THREE.Matrix4().makeRotationY(turn).setPosition(x + dx * 0.5, top - ELEV, y + dy * 0.5));
+            // Round the corner to the next side, if that drops too.
+            const [ex, ey] = [dy, -dx];
+            if (drops(ex, ey) && drops(dx + ex, dy + ey)) corners.push(new THREE.Matrix4().makeTranslation(x + (dx + ex) * 0.5, top - ELEV, y + (dy + ey) * 0.5));
+          }
+        }
         // Cliff faces: a rock wall down every edge that drops two levels or more.
         if (t.base !== 'water' && t.base !== 'ford') {
           for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
@@ -472,12 +522,15 @@ export class Scene3D {
             const lt = tileAt(map, x + dx, y + dy);
             const lower = lt.base === 'water' ? WATER_LEVEL : lt.base === 'ford' ? FORD_LEVEL : lt.elevation * ELEV;
             if (t.elevation - lt.elevation < 2) continue;
-            const cliff = model('cliff', 'cliff');
-            put(cliff, cliff && place(cliff, x + dx * 0.36, lower - 0.05, y + dy * 0.36, { dims: [1.02, top - lower + 0.12, 0.34], rot: Math.atan2(dx, dy) + Math.PI }));
+            // Boulders shoulder to shoulder, each its own height: no two metres of cliff alike.
+            const q = hash(i * 131 + dx * 7 + dy * 3);
+            const rm = model(ROCKS[Math.floor(q * ROCKS.length)], 'rock', Math.floor(hash(i * 137 + dx) * 3));
+            const along = (hash(i * 139 + dy) - 0.5) * 0.25;
+            put(rm, rm && place(rm, x + dx * 0.42 + dy * along, lower - 0.1, y + dy * 0.42 + dx * along, { dims: [1.15 + q * 0.35, top - lower + 0.02 + q * 0.34, 0.75 + hash(i * 149) * 0.3], rot: Math.atan2(dx, dy) + (q - 0.5) * 0.5 }));
           }
         }
         if (t.structure?.kind === 'crate') {
-          crates.push(new THREE.Matrix4().compose(new THREE.Vector3(x, top + 0.3, y), new THREE.Quaternion().setFromEuler(new THREE.Euler(0, (Math.floor(r * 4) * Math.PI) / 2, 0)), new THREE.Vector3(0.8, 0.6, 0.6)));
+          crates.push(new THREE.Matrix4().compose(new THREE.Vector3(x, top, y), new THREE.Quaternion().setFromEuler(new THREE.Euler(0, (Math.floor(r * 4) * Math.PI) / 2 + (hash(i + 21) - 0.5) * 0.2, 0)), new THREE.Vector3(1, 1, 1)));
         }
 
         if (t.base === 'tree') {
@@ -524,10 +577,22 @@ export class Scene3D {
         }
       }
     }
+    (tiles.material as THREE.Material).dispose();
+    this.picture?.dispose();
+    this.picture = groundPicture(map.w, map.h, (x, y) => colours[y * map.w + x]);
+    tiles.material = groundMaterial(this.picture, map.w, map.h, MOODS[this.sky].fall === 'rain');
     tiles.instanceMatrix.needsUpdate = true;
     if (tiles.instanceColor) tiles.instanceColor.needsUpdate = true;
     this.tileMesh = tiles;
     this.terrain.add(tiles);
+    for (const [geo, list] of [[bankGeometry(), banks], [cornerGeometry(), corners]] as const) {
+      if (!list.length) continue;
+      geo.setAttribute('aSurface', new THREE.InstancedBufferAttribute(new Float32Array(list.length), 1));
+      const im = new THREE.InstancedMesh(geo, tiles.material, list.length);
+      list.forEach((x, i) => im.setMatrixAt(i, x));
+      im.receiveShadow = true;
+      this.terrain.add(im);
+    }
     const tuftMesh = this.lowQuality ? null : grassTufts(grass);
     if (tuftMesh) this.terrain.add(tuftMesh);
 
@@ -538,13 +603,15 @@ export class Scene3D {
       for (let x = padMin.x; x <= padMax.x + 1; x++) pts.push(x - 0.5, 0.012, padMin.y - 0.5, x - 0.5, 0.012, padMax.y + 0.5);
       for (let y = padMin.y; y <= padMax.y + 1; y++) pts.push(padMin.x - 0.5, 0.012, y - 0.5, padMax.x + 0.5, 0.012, y - 0.5);
       g.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
-      this.terrain.add(new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: PAL.padLine, transparent: true, opacity: 0.45 })));
+      this.terrain.add(new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: PAL.padLine, transparent: true, opacity: 0.22 })));
     }
     const surface = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
     this.addInstanced(surface, new THREE.MeshStandardMaterial({ color: PAL.water, roughness: 0.15, metalness: 0.1, transparent: true, opacity: 0.82 }), water, false);
     this.addInstanced(surface, new THREE.MeshStandardMaterial({ color: PAL.ford, roughness: 0.2, transparent: true, opacity: 0.6 }), shallows, false);
     this.addInstanced(new THREE.CylinderGeometry(0.5, 0.56, 1, 7), new THREE.MeshStandardMaterial({ color: 0xd8d2c0, roughness: 0.8, flatShading: true }), stones, false);
-    this.addInstanced(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial({ color: PAL.crate, roughness: 0.6 }), crates);
+    this.addInstanced(crateGeometry(false), new THREE.MeshStandardMaterial({ color: 0xc9b48a, roughness: 0.7 }), crates);
+    this.addInstanced(crateGeometry(true), new THREE.MeshStandardMaterial({ color: 0x4a5058, roughness: 0.6 }), crates);
+    this.addInstanced(new THREE.BoxGeometry(0.26, 0.012, 0.42).translate(0, 0.632, 0), new THREE.MeshStandardMaterial({ color: PAL.buildingTrim, roughness: 0.6 }), crates);
     this.addInstanced(new THREE.IcosahedronGeometry(0.55, 1), new THREE.MeshStandardMaterial({ color: PAL.canopy, roughness: 0.9, flatShading: true }), trees);
     this.addInstanced(new THREE.CylinderGeometry(0.07, 0.11, 0.6, 6), new THREE.MeshStandardMaterial({ color: PAL.trunk, roughness: 1 }), trunks);
     this.addInstanced(new THREE.DodecahedronGeometry(0.6, 1), new THREE.MeshStandardMaterial({ color: PAL.rock, roughness: 1, flatShading: true }), rocks);
@@ -553,6 +620,11 @@ export class Scene3D {
     this.addInstanced(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial({ color: PAL.rubble, roughness: 1 }), rubble);
 
     // Structures.
+    const wallNew: THREE.Matrix4[] = [];
+    const wallOld: THREE.Matrix4[] = [];
+    const wallDark: THREE.Matrix4[] = [];
+    const wallCap: THREE.Matrix4[] = [];
+    const wallLine: THREE.Matrix4[] = [];
     for (let y = 0; y < map.h; y++) {
       for (let x = 0; x < map.w; x++) {
         const t = tileAt(map, x, y);
@@ -560,33 +632,23 @@ export class Scene3D {
         const top = t.elevation * ELEV;
         const tall = t.structure.kind === 'wall' ? 1.15 : 0.5;
         const overgrown = t.structure.overgrowth >= 2;
-        const wallModel = model('wall', overgrown ? 'overgrownWall' : 'colonyWall');
-        if (wallModel) {
-          const ax = this.hasWall(c, x - 1, y) || this.hasWall(c, x + 1, y);
-          const az = this.hasWall(c, x, y - 1) || this.hasWall(c, x, y + 1);
-          const thick = t.structure.kind === 'wall' ? 0.42 : 0.36;
-          if (ax || !az) put(wallModel, place(wallModel, x, top, y, { dims: [1.0, tall, thick] }));
-          if (az) put(wallModel, place(wallModel, x, top, y, { dims: [1.0, tall, thick], rot: Math.PI / 2 }));
-          if (t.structure.overgrowth > 0) {
-            const vine = new THREE.Mesh(thornGeometry(Math.floor(hash(x * 41 + y) * 3)), thornMat);
-            vine.position.set(x, top + tall * 0.6, y);
-            vine.scale.set(0.9, 0.5 + t.structure.overgrowth * 0.15, 0.9);
-            this.terrain.add(vine);
-          }
-          continue;
-        }
-        const mat = new THREE.MeshStandardMaterial({ color: overgrown ? PAL.wallOvergrown : PAL.wall, roughness: 0.8 });
-        // Join to neighbouring walls so lines read as lines.
-        const wx = this.hasWall(c, x - 1, y) || this.hasWall(c, x + 1, y);
-        const wz = this.hasWall(c, x, y - 1) || this.hasWall(c, x, y + 1);
-        const sx = wx || !wz ? 1 : 0.3;
-        const sz = wz || !wx ? 1 : 0.3;
-        const mesh = new THREE.Mesh(new THREE.BoxGeometry(wx && !wz ? 1 : sx, tall, wz && !wx ? 1 : sz), mat);
-        if (!wx && !wz) mesh.scale.set(0.8, 1, 0.8);
-        mesh.position.set(x, top + tall / 2, y);
-        mesh.castShadow = true;
-        mesh.receiveShadow = true;
-        this.terrain.add(mesh);
+        // A post on every tile, and panels to each neighbouring wall, so a line of walls is one wall.
+        const thick = tall > 1 ? 0.4 : 0.36;
+        const arms: [number, number][] = ([[1, 0], [-1, 0], [0, 1], [0, -1]] as [number, number][]).filter(([dx, dy]) => this.hasWall(c, x + dx, y + dy));
+        if (!arms.length) arms.push([1, 0], [-1, 0]); // on its own: a short piece facing north and south
+        const alone = !arms.some(([dx, dy]) => this.hasWall(c, x + dx, y + dy));
+        const long = alone ? 0.42 : 0.5;
+        const piece = (list: THREE.Matrix4[], w: number, h: number, d: number, px: number, py: number, pz: number) => list.push(new THREE.Matrix4().makeScale(w, h, d).setPosition(px, py, pz));
+        const panel = overgrown ? wallOld : wallNew;
+        // The same height and thickness all along: posts only fill the corners.
+        const part = (w: number, d: number, px: number, py: number) => {
+          piece(wallDark, w + 0.06, 0.12, d + 0.06, px, top + 0.06, py);
+          piece(panel, w, tall - 0.1, d, px, top + 0.05 + (tall - 0.1) / 2, py);
+          piece(wallCap, w + 0.05, 0.07, d + 0.05, px, top + tall - 0.03, py);
+          piece(wallLine, w + 0.012, 0.05, d + 0.012, px, top + tall * 0.7, py);
+        };
+        part(thick, thick, x, y);
+        for (const [dx, dy] of arms) part(dx ? long : thick, dx ? thick : long, x + (dx * long) / 2, y + (dy * long) / 2);
         if (t.structure.overgrowth > 0) {
           const vine = new THREE.Mesh(thornGeometry(Math.floor(hash(x * 41 + y) * 3)), thornMat);
           vine.position.set(x, top + tall * 0.6, y);
@@ -595,8 +657,15 @@ export class Scene3D {
         }
       }
     }
+    const brick = new THREE.BoxGeometry(1, 1, 1);
+    this.addInstanced(brick, new THREE.MeshStandardMaterial({ color: 0xe6dfcf, roughness: 0.75 }), wallNew);
+    this.addInstanced(brick, new THREE.MeshStandardMaterial({ color: PAL.wallOvergrown, roughness: 0.85 }), wallOld);
+    this.addInstanced(brick, new THREE.MeshStandardMaterial({ color: PAL.buildingDark, roughness: 0.8 }), wallDark);
+    this.addInstanced(brick, new THREE.MeshStandardMaterial({ color: 0x8b949b, roughness: 0.55, metalness: 0.15 }), wallCap);
+    this.addInstanced(brick, new THREE.MeshStandardMaterial({ color: PAL.buildingTrim, roughness: 0.7 }), wallLine);
 
     for (const b of c.buildings) if (!b.destroyed) this.terrain.add(buildingMesh(c, b, this.assets));
+    if (MOODS[this.sky].lamps) this.lightLamps(c);
     this.beacons = [];
     for (const pod of c.pods ?? []) {
       if (pod.taken) continue;
@@ -616,6 +685,8 @@ export class Scene3D {
     }
   }
 
+  private picture: THREE.DataTexture | null = null;
+
   private hasWall(c: Campaign, x: number, y: number): boolean {
     const st = inBounds(c.map, x, y) ? tileAt(c.map, x, y).structure : null;
     return !!st && st.kind !== 'crate';
@@ -630,9 +701,50 @@ export class Scene3D {
     this.terrain.add(m);
   }
 
+  /** Warm light by every building, for the dark missions. */
+  private lightLamps(c: Campaign) {
+    for (const b of c.buildings.filter((x) => !x.destroyed)) {
+      const cx = b.pos.x + (b.size - 1) / 2;
+      const cz = b.pos.y + (b.size - 1) / 2;
+      const y = tileAt(c.map, b.pos.x, b.pos.y).elevation * ELEV;
+      const glow = new THREE.Mesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ map: softDisc(), color: 0xffb060, transparent: true, opacity: 0.4, blending: THREE.AdditiveBlending, depthWrite: false }));
+      glow.scale.setScalar(b.size + 7);
+      glow.position.set(cx, y + 0.05, cz);
+      glow.renderOrder = 1;
+      this.terrain.add(glow);
+      if (this.lowQuality) continue;
+      const lamp = new THREE.PointLight(0xffb870, 26, 10, 1.7);
+      lamp.position.set(cx, y + 2.6, cz + b.size / 2 + 0.6);
+      this.terrain.add(lamp);
+    }
+  }
+
+  // ---------------------------------------------------------------- nest and spores
+
+  /** Draw the nest and the clouds as they are now. */
+  private syncProps(c: Campaign) {
+    for (const ch of [...this.props.children]) this.props.remove(ch);
+    const b = c.battle;
+    if (!b) return;
+    if (b.nest && b.nest.hp > 0 && b.phase !== 'over') {
+      const at = this.world(c, nestTiles(b.nest)[0]);
+      const g = nestMesh(b.nest.hp, b.nest.maxHp);
+      g.position.set(at.x + (b.nest.size - 1) / 2, at.y, at.z + (b.nest.size - 1) / 2);
+      g.userData.breathe = true;
+      this.props.add(g);
+    }
+    for (const q of b.clouds ?? []) {
+      const g = cloudMesh(q.turns);
+      g.position.copy(this.world(c, q.at));
+      g.userData.cloud = true;
+      this.props.add(g);
+    }
+  }
+
   // ---------------------------------------------------------------- units
 
   sync(c: Campaign) {
+    this.syncProps(c);
     const b = c.battle;
     const seen = new Set<string>();
     if (b) {
@@ -647,7 +759,8 @@ export class Scene3D {
           g.rotation.y = Math.atan2(u.pos.x - CENTER.x, u.pos.y - CENTER.y) || Math.PI;
           this.scene.add(g);
           this.units.set(u.colonistId, g);
-          this.addLabel(u.colonistId, g, 1.52);
+          g.getObjectByName('figure')!.scale.setScalar(COLONIST_SIZE);
+          this.addLabel(u.colonistId, g, 1.72);
         }
         g.userData.tile = { ...u.pos };
         g.position.copy(this.world(c, u.pos));
@@ -656,6 +769,7 @@ export class Scene3D {
         body.position.y = u.downed ? 0.2 : 0;
         const ow = g.getObjectByName('overwatch')!;
         ow.visible = u.overwatch;
+        body.rotation.x = u.carriedBy ? 0.5 : 0;
       }
       for (const k of b.creatures) {
         if (!k.alive || !k.arrived) continue;
@@ -664,13 +778,15 @@ export class Scene3D {
         if (!g) {
           g = creatureMesh(k);
           g.userData.kind = 'creature';
-          faceCentre(g, k.pos);
+          if (k.facing) g.rotation.y = Math.atan2(k.facing.x, k.facing.y);
+          else faceCentre(g, k.pos);
           this.scene.add(g);
           this.units.set(k.id, g);
           this.addLabel(k.id, g, creatureLabelHeight(k.species));
         }
         g.userData.tile = { ...k.pos };
         g.position.copy(this.world(c, k.pos));
+        this.dress(g, k);
         setBurrowed(g, k.burrowed);
       }
     }
@@ -683,7 +799,19 @@ export class Scene3D {
     this.refreshLabels(c);
   }
 
+  /** What a creature's state changes about its figure. */
+  private dress(g: THREE.Group, k: Creature) {
+    g.userData.rider = k.carrying ?? null;
+    g.userData.slowed = k.slowed;
+    g.userData.kneeling = !!k.kneeling;
+    if (k.species === 'thornback' && k.facing) g.rotation.y = Math.atan2(k.facing.x, k.facing.y);
+  }
+
   clearUnits() {
+    for (const o of this.remains) this.scene.remove(o);
+    this.remains = [];
+    for (const ch of [...this.props.children]) this.props.remove(ch);
+    this.effects.clear();
     for (const [id, g] of this.units) {
       this.scene.remove(g);
       this.removeLabel(id);
@@ -693,6 +821,9 @@ export class Scene3D {
     for (const f of this.floaters) f.el.remove();
     this.floaters = [];
   }
+
+  /** What stays lying on the map: the hill, and the ship. */
+  private remains: THREE.Object3D[] = [];
 
   // ---------------------------------------------------------------- labels (HP pips)
 
@@ -719,14 +850,14 @@ export class Scene3D {
           l.el.innerHTML = '<span class="tag">underground</span>';
           continue;
         }
-        const flags = [k.slowed ? 'slowed' : '', k.blinded > 0 ? 'blind' : '', k.burning ? 'burning' : ''].filter(Boolean);
+        const flags = [k.slowed ? 'slowed' : '', k.blinded > 0 ? 'blind' : '', k.burning ? 'burning' : '', k.marked ? 'pointed out' : '', k.kneeling ? 'heart open' : ''].filter(Boolean);
         l.el.innerHTML = pips(k.hp, k.maxHp, 'world') + (flags.length ? `<span class="tag">${flags.join(' · ')}</span>` : '');
         continue;
       }
       const u = b.units.find((x) => x.colonistId === id);
       const col = c.colonists.find((x) => x.id === id);
       if (u && col) {
-        const status = u.downed ? `<span class="tag danger">${u.stabilized ? 'stable' : `bleeding ${u.bleed}`}</span>` : u.overwatch ? '<span class="tag">overwatch</span>' : '';
+        const status = u.downed ? `<span class="tag danger">${u.stabilized ? 'stable' : `bleeding ${u.bleed}`}</span>` : u.carriedBy ? '<span class="tag danger">taken!</span>' : u.overwatch ? '<span class="tag">overwatch</span>' : '';
         l.el.innerHTML = pips(col.hp, col.maxHp, 'colony') + status;
       }
     }
@@ -776,7 +907,7 @@ export class Scene3D {
       el.className = `preview-label${p.good ? ' good' : ''}`;
       el.textContent = p.text;
       this.labelLayer.appendChild(el);
-      return { el, pos: this.world(c, p.at, 1.55) };
+      return { el, pos: this.world(c, p.at, 1.75) };
     });
   }
 
@@ -832,7 +963,7 @@ export class Scene3D {
       const lw = m.el.offsetWidth / 2 + 8;
       const lh = m.el.offsetHeight / 2 + 8;
       const px = THREE.MathUtils.clamp(((x + 1) / 2) * w, lw, w - lw);
-      let py = THREE.MathUtils.clamp(((1 - y) / 2) * h, lh + 50, h - lh - 120);
+      let py = THREE.MathUtils.clamp(((1 - y) / 2) * h, lh + 50, h - lh - 215);
       // Never under the HUD's message lines: slide down below them.
       for (const r of this.labelAvoid?.() ?? []) {
         if (px + lw - 8 > r.x0 && px - lw + 8 < r.x1 && py + lh - 8 > r.y0 && py - lh + 8 < r.y1) py = r.y1 + lh - 4;
@@ -902,18 +1033,35 @@ export class Scene3D {
       this.overlay.remove(ch);
       (ch as THREE.Mesh).geometry?.dispose();
     }
-    const quad = new THREE.PlaneGeometry(0.92, 0.92).rotateX(-Math.PI / 2);
-    const addTiles = (tiles: Vec[] | undefined, color: number, opacity: number, lift = 0.03) => {
+    const quad = new THREE.PlaneGeometry(0.94, 0.94).rotateX(-Math.PI / 2);
+    const addTiles = (tiles: Vec[] | undefined, color: number, opacity: number, lift = 0.03, cells = true) => {
       if (!tiles?.length) return;
-      const m = new THREE.InstancedMesh(quad, new THREE.MeshBasicMaterial({ color, transparent: true, opacity, depthWrite: false }), tiles.length);
+      const m = new THREE.InstancedMesh(cells ? quad : new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color, map: cells ? tileFace() : null, transparent: true, opacity, depthWrite: false }), tiles.length);
       tiles.forEach((p, i) => m.setMatrixAt(i, new THREE.Matrix4().setPosition(p.x, this.height(c, p) + lift, p.y)));
       m.renderOrder = 2;
       this.overlay.add(m);
     };
-    addTiles(o.zone, PAL.zone, 0.12);
-    addTiles(o.dash, PAL.dash, 0.28);
-    addTiles(o.walk, PAL.walk, 0.32);
-    addTiles(o.area, o.areaValid === false ? PAL.retired : PAL.danger, 0.4, 0.05);
+    // An area as one shape: a light wash, and a clear line round its edge.
+    const addArea = (tiles: Vec[] | undefined, color: number, opacity: number, line: number, lift = 0.04, cells = true) => {
+      if (!tiles?.length) return;
+      addTiles(tiles, color, opacity, lift, cells);
+      const inside = new Set(tiles.map((p) => p.y * 1000 + p.x));
+      const bars: THREE.Matrix4[] = [];
+      for (const p of tiles)
+        for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          if (inside.has((p.y + dy) * 1000 + p.x + dx)) continue;
+          bars.push(new THREE.Matrix4().makeScale(dx ? 0.07 : 1.05, 1, dx ? 1.05 : 0.07).setPosition(p.x + dx * 0.5, this.height(c, p) + lift + 0.015, p.y + dy * 0.5));
+        }
+      const m = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: line, depthWrite: false }), bars.length);
+      bars.forEach((x, i) => m.setMatrixAt(i, x));
+      m.renderOrder = 3;
+      this.overlay.add(m);
+    };
+    addArea(o.zone, PAL.zone, 0.12, 0.35);
+    addArea(o.dash, PAL.dash, 0.07, 0.8, 0.04, false);
+    addArea(o.walk, PAL.walk, 0.26, 0.95);
+    addArea(o.danger, PAL.danger, 0.5, 1, 0.06);
+    addArea(o.area, o.areaValid === false ? PAL.retired : PAL.danger, 0.45, 1, 0.07);
     if (o.footprint) addTiles(o.footprint.tiles, o.footprint.valid ? PAL.zone : PAL.danger, 0.5, 0.05);
     addTiles(o.marks, PAL.buildingTrim, 0.35, 0.05);
     if (o.preview) addTiles(o.preview.tiles, o.preview.valid ? PAL.zone : PAL.danger, 0.55, 0.06);
@@ -955,12 +1103,19 @@ export class Scene3D {
         new THREE.ConeGeometry(0.16, 0.26, 4).rotateX(Math.PI),
         new THREE.MeshBasicMaterial({ color: COLONY_ORANGE, depthTest: false }),
       );
-      chevron.position.copy(this.world(c, o.selected, 1.75));
+      chevron.position.copy(this.world(c, o.selected, 2.05));
       chevron.userData.bob = chevron.position.y;
       chevron.renderOrder = 9;
       this.overlay.add(chevron);
     }
-    for (const t of o.targets ?? []) square(t, PAL.danger, 0.9, 0.06);
+    for (const t of o.targets ?? []) {
+      const frame = new THREE.Mesh(new THREE.RingGeometry(0.58, 0.67, 4, 1).rotateX(-Math.PI / 2).rotateY(Math.PI / 4), new THREE.MeshBasicMaterial({ color: PAL.danger, depthTest: false, transparent: true }));
+      frame.position.copy(this.world(c, t, 0.07));
+      frame.renderOrder = 5;
+      const k = c.battle?.creatures.find((q) => q.alive && q.species === 'hill' && q.pos.x === t.x && q.pos.y === t.y);
+      if (k) frame.scale.setScalar(3.1);
+      this.overlay.add(frame);
+    }
 
     if (o.path && o.path.length > 1) {
       const pts = o.path.map((p) => this.world(c, p, 0.12));
@@ -1019,10 +1174,12 @@ export class Scene3D {
             const b = this.world(c, e.path[i]);
             // Everyone faces where they walk.
             g.rotation.y = Math.atan2(b.x - a.x, b.z - a.z);
-            await this.tween(0.09, (k) => {
+            const big = g.userData.species === 'hill';
+            await this.tween(big ? 0.9 : g.userData.species === 'thornback' ? 0.15 : 0.09, (k) => {
               g.position.lerpVectors(a, b, k);
               g.position.y += Math.sin(k * Math.PI) * 0.08;
             });
+            if (big) this.effects.nudge(0.6);
           }
           g.userData.tile = { ...e.path[e.path.length - 1] };
           break;
@@ -1036,6 +1193,16 @@ export class Scene3D {
           g.position.copy(this.world(c, e.at));
           setBurrowed(g, k.burrowed);
           faceCentre(g, e.at);
+          this.dress(g, k);
+          if (k.species === 'hill') {
+            // The finale's threat gets a proper entrance.
+            this.focus(e.at);
+            const y = g.position.y;
+            this.scene.add(g);
+            this.effects.nudge(1);
+            this.puff(g.position, 1.8, 0x7a6a50);
+            await this.tween(1.3, (q) => (g.position.y = y - 3.2 * (1 - q) ** 2));
+          }
           this.scene.add(g);
           this.units.set(e.id, g);
           this.addLabel(e.id, g, creatureLabelHeight(k.species));
@@ -1047,6 +1214,8 @@ export class Scene3D {
           g.position.copy(this.world(c, e.at));
           g.userData.tile = { ...e.at };
           setBurrowed(g, false);
+          this.puff(g.position, 0.5, 0x6a5238);
+          this.effects.nudge(0.35);
           await this.tween(0.35, (k) => (g.position.y = this.height(c, e.at) - 0.6 * (1 - k)));
           break;
         }
@@ -1062,40 +1231,80 @@ export class Scene3D {
             await this.wait(0.3);
           }
           from.userData.attack = 1;
-          const a = from.position.clone().add(new THREE.Vector3(0, 0.8, 0));
-          const b = to.position.clone().add(new THREE.Vector3(0, 0.45, 0));
-          if (!e.hit) b.add(new THREE.Vector3((Math.random() - 0.5) * 1.2, 0.3, (Math.random() - 0.5) * 1.2));
+          const a = from.position.clone().add(new THREE.Vector3(0, 0.92, 0));
+          const tall = to.userData.species === 'skimmer' ? 1.6 : to.userData.species === 'hill' ? 1.1 : 0.62;
+          const b = to.position.clone().add(new THREE.Vector3(0, tall, 0));
+          if (to.userData.species === 'hill') {
+            // Not into its middle: at the hide on this side, or up at the open heart.
+            const side = a.clone().sub(b).setY(0).normalize();
+            b.addScaledVector(side, 1.25);
+            if (e.t === 'shot' && e.part === 'head') b.y += 0.9;
+          }
           const isColony = e.t === 'shot';
           const melee = e.t === 'strike' ? e.kind !== 'quills' : WEAPONS[e.weapon].melee;
+          if (!e.hit) b.add(new THREE.Vector3((Math.random() - 0.5) * 1.4, -0.1 + Math.random() * 0.4, (Math.random() - 0.5) * 1.4));
+          const dir = b.clone().sub(a).normalize();
           if (melee) {
             const home = from.position.clone();
             const lunge = from.position.clone().lerp(to.position, 0.45);
             await this.tween(0.12, (k) => from.position.lerpVectors(home, lunge, k));
-            await this.tween(0.12, (k) => from.position.lerpVectors(lunge, home, k));
+            void this.tween(0.14, (k) => from.position.lerpVectors(lunge, home, k));
           } else {
-            const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints([a, b]), new THREE.LineBasicMaterial({ color: isColony ? 0xffe2a8 : PAL.thornTip, transparent: true }));
-            this.fx.add(line);
-            await this.tween(0.22, (k) => ((line.material as THREE.LineBasicMaterial).opacity = 1 - k));
-            this.fx.remove(line);
-            line.geometry.dispose();
+            await this.wait(0.1); // the gun comes up
+            if (!this.instant) this.effects.shot(a, b, { color: isColony ? (e.weapon === 'longrifle' ? 0x9fe0ff : 0xffdc8a) : PAL.thornTip, heavy: isColony && WEAPONS[e.weapon].heavy, colony: isColony });
+            await this.wait(0.07);
           }
-          if (e.hit) to.userData.hit = 1;
-          this.float(e.hit ? (e.damage >= 99 ? 'kill' : `-${e.damage}`) : 'miss', to.position.clone().add(new THREE.Vector3(0, 1.25, 0)), e.hit ? (isColony ? 'hit-world' : 'hit-colony') : 'miss');
+          if (e.hit) {
+            to.userData.hit = 1;
+            this.flinch(to, dir);
+            if (!this.instant) {
+              const sp = to.userData.species as Creature['species'] | undefined;
+              const [c1, c2] = sp ? BLOOD[sp] : [0xffd9a0, 0xf0ece2];
+              // A glancing hit rings off in sparks; a real one takes something with it.
+              const glance = isColony && e.damage <= 1;
+              this.effects.burst(b, glance ? 7 : 8 + Math.min(10, e.damage * 2), { color: glance ? 0xfff0b0 : c1, color2: glance ? 0xffc050 : c2, size: glance ? 0.07 : 0.13, speed: glance ? 4.5 : 3, life: 0.65, dir: glance ? dir.clone().negate() : dir, floor: to.position.y });
+              if (!isColony) this.effects.nudge(0.5);
+              else if (e.damage >= 4) this.effects.nudge(0.3);
+            }
+          } else if (!this.instant && !melee) {
+            // A miss kicks up dirt behind the target.
+            const g = b.clone().addScaledVector(dir, 0.8).setY(to.position.y + 0.05);
+            this.effects.burst(g, 5, { color: 0x8a7a5c, color2: 0x5c503c, size: 0.09, speed: 2.4, life: 0.5, floor: to.position.y });
+          }
+          this.float(e.hit ? (e.damage >= 99 ? 'kill' : `-${e.damage}`) : 'miss', to.position.clone().add(new THREE.Vector3(0, tall + 0.8, 0)), e.hit ? (isColony ? 'hit-world' : 'hit-colony') : 'miss');
           await this.wait(0.12);
           break;
         }
         case 'area': {
           const center = this.world(c, e.at, 0.3);
-          const color = e.weapon === 'flamer' ? 0xff8a2a : 0xfff0c0;
-          const ball = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 12), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.8 }));
-          ball.position.copy(center);
-          this.fx.add(ball);
-          await this.tween(0.4, (k) => {
-            ball.scale.setScalar(0.2 + k * (e.radius + 0.6));
-            (ball.material as THREE.MeshBasicMaterial).opacity = 0.8 * (1 - k);
-          });
-          this.fx.remove(ball);
-          ball.geometry.dispose();
+          const from = this.units.get(e.from);
+          if (from) from.rotation.y = Math.atan2(center.x - from.position.x, center.z - from.position.z);
+          if (from) from.userData.attack = 1;
+          if (!this.onScreen(center)) this.focus(e.at);
+          if (from && !this.instant) {
+            const a = from.position.clone().add(new THREE.Vector3(0, 0.95, 0));
+            if (e.weapon === 'flamer') {
+              // A stream of fire from the nozzle to the tile.
+              const dir = center.clone().sub(a);
+              for (let i = 0; i < 6; i++) {
+                this.effects.burst(a.clone().addScaledVector(dir, 0.12 + i * 0.15), 3, { color: 0xffc040, color2: 0xff6a20, size: 0.16 + i * 0.05, speed: 0.7, life: 0.5, gravity: -1.5, grow: 1, fade: true });
+                await this.wait(0.035);
+              }
+            } else {
+              const nade = new THREE.Mesh(new THREE.IcosahedronGeometry(0.11, 0), new THREE.MeshStandardMaterial({ color: 0x3a4a3a, emissive: 0xff4020, emissiveIntensity: 0.6 }));
+              this.fx.add(nade);
+              await this.tween(0.42, (k) => {
+                nade.position.lerpVectors(a, center, k);
+                nade.position.y += Math.sin(k * Math.PI) * 1.9;
+                nade.rotation.set(k * 14, k * 9, 0);
+              });
+              this.fx.remove(nade);
+              nade.geometry.dispose();
+            }
+          }
+          if (!this.instant) this.effects.blast(center, e.radius + 0.5, e.weapon === 'flamer');
+          for (const g of this.units.values()) if (Math.hypot(g.position.x - center.x, g.position.z - center.z) < e.radius + 1 && g !== from) g.userData.hit = 1;
+          await this.wait(0.3);
           break;
         }
         case 'gnaw': {
@@ -1103,6 +1312,13 @@ export class Scene3D {
           if (g) {
             const home = g.position.clone();
             await this.tween(0.2, (k) => (g.position.y = home.y + Math.sin(k * Math.PI) * 0.2));
+            const bld = c.buildings.find((x) => x.id === e.building);
+            if (bld && !this.instant) {
+              const p = new THREE.Vector3(THREE.MathUtils.clamp(home.x, bld.pos.x - 0.4, bld.pos.x + bld.size - 0.6), home.y + 0.5, THREE.MathUtils.clamp(home.z, bld.pos.y - 0.4, bld.pos.y + bld.size - 0.6));
+              this.effects.burst(p, 6 + e.damage * 2, { color: PAL.building, color2: PAL.buildingTrim, size: 0.13, speed: 3, life: 0.8, floor: home.y });
+              this.effects.nudge(0.12 * e.damage);
+            }
+            g.userData.attack = 1;
             this.float(`-${e.damage}`, home.clone().add(new THREE.Vector3(0, 1.2, 0)), 'hit-colony');
           }
           break;
@@ -1127,13 +1343,8 @@ export class Scene3D {
           if (!g) break;
           g.userData.dead = true;
           this.removeLabel(e.id);
-          const y0 = g.position.y;
-          await this.tween(0.45, (k) => {
-            g.position.y = y0 - k * 0.6;
-            g.scale.setScalar(1 - k * 0.5);
-          });
-          this.scene.remove(g);
           this.units.delete(e.id);
+          await this.dying(g);
           break;
         }
         case 'carried': {
@@ -1161,9 +1372,199 @@ export class Scene3D {
           });
           break;
         }
-        case 'destroyed':
+        case 'destroyed': {
+          const bld = c.buildings.find((x) => x.id === e.building);
+          if (bld && !this.instant) {
+            const at = this.world(c, bld.pos, 0.4).add(new THREE.Vector3((bld.size - 1) / 2, 0, (bld.size - 1) / 2));
+            this.effects.blast(at, bld.size * 0.7, true);
+            this.effects.burst(at, 30, { color: PAL.building, color2: PAL.buildingDark, size: 0.28, speed: 6, life: 1.4, floor: at.y - 0.4, spread: bld.size });
+          }
+          this.buildTerrain(c);
+          await this.wait(0.5);
+          break;
+        }
         case 'terrain':
           this.buildTerrain(c);
+          break;
+        case 'smash':
+          if (!this.instant) {
+            const at = this.world(c, e.at, 0.4);
+            if (!this.onScreen(at)) this.focus(e.at);
+            const g = this.units.get(e.id);
+            if (g) g.userData.attack = 1;
+            this.effects.burst(at, 20, { color: PAL.wall, color2: PAL.rubble, size: 0.2, speed: 4.5, life: 1, floor: at.y - 0.4, spread: 0.7 });
+            this.puff(at, 0.5, 0xb0a898);
+            this.effects.nudge(0.8);
+          }
+          await this.wait(0.35);
+          break;
+        case 'snatch': {
+          const k = this.units.get(e.from);
+          const u = this.units.get(e.to);
+          if (!k || !u) break;
+          k.userData.attack = 1;
+          if (!this.onScreen(u.position)) this.focus({ x: u.position.x, y: u.position.z });
+          k.rotation.y = Math.atan2(u.position.x - k.position.x, u.position.z - k.position.z);
+          const home = k.position.clone();
+          await this.tween(0.25, (q) => k.position.lerpVectors(home, u.position, q * 0.8));
+          if (e.hit) {
+            const a = u.position.clone();
+            this.float('snatched!', a.clone().add(new THREE.Vector3(0, 1.6, 0)), 'hit-colony');
+            await this.tween(0.45, (q) => {
+              k.position.lerpVectors(a, home, q);
+              u.position.set(k.position.x, k.position.y + 0.42 * q, k.position.z);
+            });
+            k.userData.rider = e.to;
+          } else {
+            this.float('miss', u.position.clone().add(new THREE.Vector3(0, 1.4, 0)), 'miss');
+            await this.tween(0.25, (q) => k.position.lerpVectors(u.position, home, 0.2 + q * 0.8));
+          }
+          break;
+        }
+        case 'dropped': {
+          const u = this.units.get(e.id);
+          for (const g of this.units.values()) if (g.userData.rider === e.id) g.userData.rider = null;
+          if (!u) break;
+          const a = u.position.clone();
+          const b = this.world(c, e.at);
+          u.userData.tile = { ...e.at };
+          await this.tween(0.3, (q) => {
+            u.position.lerpVectors(a, b, q);
+            u.position.y = THREE.MathUtils.lerp(a.y, b.y, q * q);
+          });
+          this.puff(b, 0.4, 0x8a7a5c);
+          break;
+        }
+        case 'taken':
+          this.float('taken', (this.units.get(e.by)?.position ?? new THREE.Vector3()).clone().add(new THREE.Vector3(0, 1.8, 0)), 'hit-colony');
+          break;
+        case 'leave': {
+          // Up and away over the edge, with whoever it has.
+          const g = this.units.get(e.id);
+          if (!g) break;
+          this.removeLabel(e.id);
+          const who = g.userData.rider as string | null;
+          const a = g.position.clone();
+          const out = a.clone().sub(new THREE.Vector3(CENTER.x, 0, CENTER.y)).setY(0).normalize();
+          await this.tween(0.9, (q) => g.position.copy(a).addScaledVector(out, q * 7).setY(a.y + q * q * 5));
+          for (const id of [e.id, who]) {
+            const o = id ? this.units.get(id) : null;
+            if (!o || !id) continue;
+            this.scene.remove(o);
+            this.units.delete(id);
+            this.removeLabel(id);
+          }
+          break;
+        }
+        case 'cast': {
+          const g = this.units.get(e.from);
+          const at = this.world(c, e.at, 0.4);
+          if (!this.onScreen(at)) {
+            this.focus(e.at);
+            await this.wait(0.3);
+          }
+          if (g) {
+            g.rotation.y = Math.atan2(at.x - g.position.x, at.z - g.position.z);
+            g.userData.attack = 1;
+            await this.wait(0.2);
+            const a = g.position.clone().add(new THREE.Vector3(0, 1.6, 0));
+            const ball = new THREE.Mesh(new THREE.SphereGeometry(0.2, 12, 10), new THREE.MeshBasicMaterial({ color: 0xc070ff }));
+            this.fx.add(ball);
+            await this.tween(0.6, (q) => {
+              ball.position.lerpVectors(a, at, q);
+              ball.position.y += Math.sin(q * Math.PI) * 3.4;
+            });
+            this.fx.remove(ball);
+            ball.geometry.dispose();
+          }
+          this.puff(at, 1.3, 0xb878f0);
+          this.syncProps(c);
+          await this.wait(0.25);
+          break;
+        }
+        case 'clouds':
+          this.syncProps(c);
+          break;
+        case 'slam': {
+          const g = this.units.get(e.id);
+          if (g) await this.tween(0.3, (q) => (g.userData.stomp = Math.sin(q * Math.PI * 0.5)));
+          if (g) await this.tween(0.1, (q) => (g.userData.stomp = 1 - q));
+          this.effects.nudge(1);
+          if (!this.instant) for (const t of e.tiles) if (hash(t.x * 31 + t.y) < 0.55) this.effects.burst(this.world(c, t, 0.1), 2, { color: 0x7a6a4c, color2: 0x4a3e2e, size: 0.16, speed: 3.2, life: 0.8, floor: this.height(c, t), up: 1.6 });
+          await this.wait(0.3);
+          break;
+        }
+        case 'kneel': {
+          const g = this.units.get(e.id);
+          if (!g) break;
+          this.focus({ x: g.position.x, y: g.position.z });
+          g.userData.kneeling = true;
+          this.effects.nudge(1);
+          this.puff(g.position, 1.8, 0x8a7a5c);
+          this.float('it kneels!', g.position.clone().add(new THREE.Vector3(0, 3, 0)), 'hit-world');
+          await this.wait(0.9);
+          break;
+        }
+        case 'rise': {
+          const g = this.units.get(e.id);
+          if (g) g.userData.kneeling = false;
+          await this.wait(0.5);
+          break;
+        }
+        case 'shove': {
+          const g = this.units.get(e.id);
+          if (!g) break;
+          const a = g.position.clone();
+          const b = this.world(c, e.to);
+          g.userData.tile = { ...e.to };
+          await this.tween(0.2, (q) => {
+            g.position.lerpVectors(a, b, q);
+            g.position.y += Math.sin(q * Math.PI) * 0.7;
+          });
+          break;
+        }
+        case 'burn':
+        case 'nestgone': {
+          const n = c.battle?.nest;
+          if (n && !this.instant) {
+            const at = this.world(c, n.pos, 0.6).add(new THREE.Vector3(0.5, 0, 0.5));
+            if (!this.onScreen(at)) this.focus(n.pos);
+            const burst = e.t === 'nestgone' && !e.burned;
+            if (burst) for (let i = 0; i < 5; i++) this.puff(at.clone().add(new THREE.Vector3(Math.cos(i * 1.3) * i, i * 0.4, Math.sin(i * 1.3) * i)), 2.2, 0xb878f0);
+            else this.effects.blast(at, e.t === 'burn' ? 0.9 : 1.9, true);
+          }
+          this.syncProps(c);
+          await this.wait(e.t === 'burn' ? 0.35 : 1);
+          break;
+        }
+        case 'point': {
+          const g = this.units.get(e.to);
+          if (g) {
+            this.float('pointed out', g.position.clone().add(new THREE.Vector3(0, 1.7, 0)), 'cargo');
+            g.userData.hit = 0.6;
+          }
+          await this.wait(0.25);
+          break;
+        }
+        case 'patch': {
+          const g = this.units.get(e.from);
+          if (g) this.float(`+${e.hp}`, g.position.clone().add(new THREE.Vector3(0, 1.6, 0)), 'cargo');
+          await this.wait(0.25);
+          break;
+        }
+        case 'revive': {
+          const fig = this.units.get(e.id)?.getObjectByName('figure');
+          if (fig) await this.tween(0.4, (k) => {
+            fig.rotation.z = ((1 - k) * Math.PI) / 2;
+            fig.position.y = (1 - k) * 0.2;
+          });
+          break;
+        }
+        case 'sunrise':
+          await this.sunrise();
+          break;
+        case 'ship':
+          await this.shipLands(c);
           break;
         case 'log':
           await this.wait(0.04);
@@ -1174,14 +1575,339 @@ export class Scene3D {
     }
     this.sync(c);
   }
+
+  /** A soft cloud of dust or spores that rolls outward. */
+  private puff(at: THREE.Vector3, r: number, color: number) {
+    if (this.instant) return;
+    this.effects.burst(at.clone().setY(at.y + 0.2), 14, { color, geo: PUFF_GEO, size: r * 0.55, speed: r * 1.9, life: 1, gravity: -0.5, grow: 1.4, fade: true, up: 0.4, spread: r * 0.5 });
+  }
+
+  /** Hit: the figure is knocked back and squashed for a moment. */
+  private flinch(g: THREE.Group, dir: THREE.Vector3) {
+    const body = g.getObjectByName('body') ?? g.getObjectByName('figure');
+    if (!body || this.instant || g.userData.species === 'hill') return;
+    const local = dir.clone().setY(0).applyAxisAngle(new THREE.Vector3(0, 1, 0), -g.rotation.y).multiplyScalar(0.24);
+    const size = body.scale.x;
+    void this.tween(0.24, (k) => {
+      const s = Math.sin(k * Math.PI);
+      body.position.x = local.x * s;
+      body.position.z = local.z * s;
+      body.scale.set(size * (1 + s * 0.12), size * (1 - s * 0.16), size * (1 + s * 0.12));
+    });
+  }
+
+  /** How each kind goes down. Only the first part is waited for; the rest happens behind the next move. */
+  private async dying(g: THREE.Group) {
+    const done = () => this.scene.remove(g);
+    if (this.instant) return done();
+    const sp = g.userData.species as Creature['species'] | undefined;
+    const at = g.position.clone();
+    const mid = at.clone().setY(at.y + 0.5);
+    const turn = g.rotation.clone();
+    if (!sp) {
+      // One of yours: they fall and lie still, and are gone from the field a moment later.
+      const fig = g.getObjectByName('figure');
+      await this.tween(0.5, (k) => fig && (fig.rotation.z = Math.max(fig.rotation.z, (k * Math.PI) / 2)));
+      void this.tween(1.2, (k) => (g.position.y = at.y - k * 0.7)).then(done);
+      return;
+    }
+    const [c1, c2] = BLOOD[sp];
+    this.effects.stain(at.clone().setY(at.y + 0.03), sp === 'hill' ? 2.6 : sp === 'thornback' ? 0.95 : 0.6, new THREE.Color(c2).multiplyScalar(0.6).getHex(), 0.6);
+    const gore = (n: number, speed = 3.6) => this.effects.burst(mid, n, { color: c1, color2: c2, size: 0.17, speed, life: 0.9, floor: at.y });
+    if (sp === 'hill') {
+      // The hill lies down: slowly, with everything falling off it, and stays.
+      g.userData.dead = false;
+      g.userData.kneeling = true;
+      this.focus({ x: at.x, y: at.z });
+      for (let i = 0; i < 5; i++) {
+        this.effects.nudge(0.8);
+        this.effects.burst(at.clone().add(new THREE.Vector3(Math.cos(i * 2) * 1.2, 1.4, Math.sin(i * 2) * 1.2)), 12, { color: c1, color2: c2, size: 0.3, speed: 4, life: 1.3, floor: at.y });
+        this.puff(at, 1.4 + i * 0.2, 0x8a7a5c);
+        await this.wait(0.32);
+      }
+      await this.tween(1.4, (k) => {
+        g.position.y = at.y - k * k * 0.75;
+        g.rotation.z = turn.z + k * 0.09;
+      });
+      g.userData.dead = true;
+      this.remains.push(g);
+      return;
+    }
+    if (sp === 'skimmer') {
+      // Out of the air, spinning.
+      gore(8);
+      await this.tween(0.5, (k) => {
+        g.rotation.set(k * 1.2, turn.y + k * 9, k * 2.4);
+        g.position.y = at.y - k * k * 1.25;
+      });
+      this.puff(at, 0.45, 0x8a7a5c);
+    } else if (sp === 'sporecaster') {
+      // It swells, and pops.
+      await this.tween(0.22, (k) => g.scale.set(1 + k * 0.35, 1 + k * 0.2, 1 + k * 0.35));
+      gore(26, 5);
+      this.puff(mid, 1, 0xb878f0);
+      this.effects.nudge(0.35);
+      done();
+      await this.wait(0.12);
+      return;
+    } else {
+      // Thrown off its feet onto its side, one bounce.
+      gore(sp === 'thornback' ? 22 : 14);
+      const side = g.id % 2 ? 1 : -1;
+      const heavy = sp === 'thornback';
+      if (heavy) this.effects.nudge(0.6);
+      await this.tween(heavy ? 0.5 : 0.32, (k) => {
+        g.rotation.z = side * 1.5 * (1 - (1 - k) ** 2);
+        g.position.y = at.y + Math.sin(k * Math.PI) * (heavy ? 0.2 : 0.5);
+      });
+      if (heavy) this.puff(at, 0.8, 0x8a7a5c);
+    }
+    void this.wait(0.7)
+      .then(() => this.tween(0.6, (k) => {
+        g.position.y -= 0.02;
+        g.scale.setScalar(1 - k * 0.6);
+      }))
+      .then(done);
+  }
+
+  /** Mission 3 is held: the night goes, and the light comes up over the ridge. */
+  private async sunrise() {
+    if (this.instant) return this.setSky('morning');
+    const lights = this.skybox;
+    const a = { sky: (this.scene.background as THREE.Color).clone(), fog: (this.scene.fog as THREE.Fog).color.clone(), sun: lights.sun.color.clone(), power: lights.sun.intensity, pos: lights.sun.position.clone(), hemi: lights.hemi.color.clone() };
+    const m = MOODS.morning;
+    const to = { sky: new THREE.Color(m.sky), fog: new THREE.Color(m.fog), sun: new THREE.Color(0xffc07a), hemi: new THREE.Color(m.hemiSky), pos: new THREE.Vector3(24 + 34, 12, 24 - 6) };
+    await this.tween(2.6, (k) => {
+      const e = k * k * (3 - 2 * k);
+      (this.scene.background as THREE.Color).lerpColors(a.sky, to.sky, e);
+      (this.scene.fog as THREE.Fog).color.lerpColors(a.fog, to.fog, e);
+      lights.sun.color.lerpColors(a.sun, to.sun, e);
+      lights.hemi.color.lerpColors(a.hemi, to.hemi, e);
+      lights.sun.intensity = a.power + (3.2 - a.power) * e;
+      lights.sun.position.lerpVectors(a.pos, to.pos, e);
+    });
+    await this.wait(0.6);
+  }
+
+  /** The end of the campaign: the ship comes down beside the habitat on four burning engines. */
+  private async shipLands(c: Campaign) {
+    const free = (x: number, y: number) => {
+      for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
+        const t = inBounds(c.map, x + dx, y + dy) ? tileAt(c.map, x + dx, y + dy) : null;
+        if (!t || t.buildingId || t.elevation || t.base === 'water' || t.base === 'rock') return false;
+      }
+      return true;
+    };
+    let spot = { x: CENTER.x, y: CENTER.y + 6 };
+    search: for (let r = 4; r <= 9; r++) for (let y = CENTER.y + r; y >= CENTER.y - r; y--) for (let x = CENTER.x - r; x <= CENTER.x + r; x++) if (Math.max(Math.abs(x - CENTER.x), Math.abs(y - CENTER.y)) === r && free(x, y)) {
+      spot = { x, y };
+      break search;
+    }
+    const g = shipMesh();
+    this.scene.add(g);
+    this.remains.push(g);
+    this.focus(spot);
+    const ground = this.world(c, spot);
+    g.position.copy(ground);
+    if (this.instant) return;
+    const from = 26;
+    let last = 0;
+    await this.tween(4.2, (k) => {
+      const e = 1 - (1 - k) ** 3;
+      g.position.y = ground.y + from * (1 - e);
+      g.rotation.y = 0.5 - e * 0.5;
+      const fire = g.getObjectByName('fire');
+      if (fire) fire.scale.set(1, k > 0.97 ? 0.01 : 0.7 + Math.random() * 0.5, 1);
+      if (k - last > 0.05 && k > 0.35) {
+        last = k;
+        this.puff(ground.clone().add(new THREE.Vector3((Math.random() - 0.5) * 4, 0, (Math.random() - 0.5) * 4)), 1.5, 0xc0b090);
+        this.effects.nudge(0.25 + k * 0.35);
+      }
+    });
+    await this.wait(1.1);
+  }
+}
+
+const PUFF_GEO = new THREE.IcosahedronGeometry(0.6, 1);
+
+let disc: THREE.Texture | null = null;
+/** A round glow that fades outward. */
+function softDisc(): THREE.Texture {
+  if (disc) return disc;
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = 128;
+  const x = cv.getContext('2d')!;
+  const g = x.createRadialGradient(64, 64, 4, 64, 64, 64);
+  g.addColorStop(0, 'rgba(255,255,255,0.9)');
+  g.addColorStop(0.45, 'rgba(255,255,255,0.32)');
+  g.addColorStop(1, 'rgba(255,255,255,0)');
+  x.fillStyle = g;
+  x.fillRect(0, 0, 128, 128);
+  disc = new THREE.CanvasTexture(cv);
+  return disc;
+}
+
+let face: THREE.Texture | null = null;
+/** One tile of a marked area: almost clear in the middle, stronger toward its rounded edge. */
+function tileFace(): THREE.Texture {
+  if (face) return face;
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = 64;
+  const x = cv.getContext('2d')!;
+  x.fillStyle = 'rgba(255,255,255,0.62)';
+  x.beginPath();
+  x.roundRect(2, 2, 60, 60, 9);
+  x.fill();
+  x.strokeStyle = 'rgba(255,255,255,1)';
+  x.lineWidth = 3;
+  x.beginPath();
+  x.roundRect(3, 3, 58, 58, 9);
+  x.stroke();
+  face = new THREE.CanvasTexture(cv);
+  face.colorSpace = THREE.SRGBColorSpace;
+  return face;
+}
+
+/** The nest: a heap of glowing eggs wrapped in thorn, which gets smaller and blacker as it burns. */
+function nestMesh(hp: number, max: number): THREE.Group {
+  const g = new THREE.Group();
+  const k = hp / max;
+  const flesh = new THREE.MeshStandardMaterial({ color: new THREE.Color(0x9a3a72).lerp(new THREE.Color(0x201418), 1 - k), roughness: 0.5, emissive: 0x60184a, emissiveIntensity: 0.5 * k });
+  const egg = new THREE.MeshStandardMaterial({ color: 0xffd860, emissive: 0xffa820, emissiveIntensity: 0.35 + 0.9 * k, roughness: 0.35 });
+  const add = (geo: THREE.BufferGeometry, m: THREE.Material, x: number, y: number, z: number, s: number, sy = 1) => {
+    const me = new THREE.Mesh(geo, m);
+    me.position.set(x, y, z);
+    me.scale.set(s, s * sy, s);
+    me.castShadow = true;
+    g.add(me);
+  };
+  const ball = new THREE.SphereGeometry(1, 16, 12);
+  add(ball, flesh, 0, 0.1, 0, 1.05, 0.55);
+  add(ball, flesh, -0.35, 0.65, -0.2, 0.55, 1.2);
+  add(ball, flesh, 0.4, 0.55, -0.1, 0.5, 1);
+  add(ball, flesh, 0, 0.5, 0.35, 0.5, 0.9);
+  const eggs = Math.ceil(hp * 1.8);
+  for (let i = 0; i < eggs; i++) {
+    const a = i * 2.4;
+    const h = 0.35 + (i % 4) * 0.27;
+    add(ball, egg, Math.cos(a) * (0.95 - h * 0.35), h, Math.sin(a) * (0.95 - h * 0.35), 0.2 - (i % 3) * 0.03, 1.2);
+  }
+  const thorn = new THREE.Mesh(thornGeometry(2), new THREE.MeshStandardMaterial({ color: PAL.thorn, roughness: 0.6 }));
+  thorn.scale.set(2.3, 1.9, 2.3);
+  thorn.castShadow = true;
+  g.add(thorn);
+  return g;
+}
+
+/** A cloud of spores over nine tiles: its edge marks exactly the tiles it covers. */
+function cloudMesh(turns: number): THREE.Group {
+  const g = new THREE.Group();
+  const wash = new THREE.Mesh(new THREE.PlaneGeometry(2.94, 2.94).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xb45cff, transparent: true, opacity: 0.34, depthWrite: false }));
+  wash.position.y = 0.05;
+  wash.renderOrder = 2;
+  g.add(wash);
+  const edge = new THREE.Mesh(new THREE.RingGeometry(2.0, 2.09, 4, 1).rotateX(-Math.PI / 2).rotateY(Math.PI / 4), new THREE.MeshBasicMaterial({ color: 0xd69aff, depthWrite: false, transparent: true, opacity: 0.9 }));
+  edge.position.y = 0.06;
+  edge.renderOrder = 3;
+  g.add(edge);
+  const mat = new THREE.MeshBasicMaterial({ color: 0xc48af0, transparent: true, opacity: turns > 1 ? 0.3 : 0.17, depthWrite: false });
+  for (let i = 0; i < 9; i++) {
+    const p = new THREE.Mesh(PUFF_GEO, mat);
+    p.userData.puff = i * 0.72;
+    p.userData.r = 0.35 + (i % 3) * 0.42;
+    p.userData.h = 0.35 + (i % 4) * 0.22;
+    p.scale.setScalar(0.65 + (i % 3) * 0.22);
+    p.raycast = () => {};
+    p.renderOrder = 4;
+    g.add(p);
+  }
+  return g;
+}
+
+/** Earth's ship: white and orange, straight lines, four legs, four engines. */
+function shipMesh(): THREE.Group {
+  const g = new THREE.Group();
+  const white = new THREE.MeshStandardMaterial({ color: 0xeee8da, roughness: 0.45, metalness: 0.15 });
+  const trim = new THREE.MeshStandardMaterial({ color: PAL.buildingTrim, roughness: 0.5 });
+  const dark = new THREE.MeshStandardMaterial({ color: PAL.buildingDark, roughness: 0.6 });
+  const lit = new THREE.MeshStandardMaterial({ color: 0xffe0a0, emissive: 0xffc060, emissiveIntensity: 1.4 });
+  const box = (w: number, h: number, d: number, m: THREE.Material, x: number, y: number, z: number, rz = 0, rx = 0) => {
+    const me = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m);
+    me.position.set(x, y, z);
+    me.rotation.set(rx, 0, rz);
+    me.castShadow = true;
+    me.receiveShadow = true;
+    g.add(me);
+  };
+  box(2.6, 1.5, 3.8, white, 0, 1.75, 0);
+  box(2.0, 0.7, 3.0, white, 0, 2.75, -0.2);
+  box(2.64, 0.28, 3.84, trim, 0, 1.75, 0);
+  box(1.6, 0.45, 0.5, dark, 0, 2.75, 1.2, 0, -0.35);
+  box(2.2, 0.5, 1.2, white, 0, 1.55, 2.2, 0, 0.3);
+  for (const s of [-1, 1]) {
+    box(1.5, 0.16, 1.6, white, s * 1.9, 1.85, -0.7, s * -0.12);
+    box(0.2, 0.18, 1.62, trim, s * 2.62, 1.77, -0.7, s * -0.12);
+    for (let i = 0; i < 4; i++) box(0.04, 0.24, 0.34, lit, s * 1.31, 2.05, -1.3 + i * 0.8);
+    for (const z of [-1.3, 1.3]) {
+      box(0.16, 1.3, 0.16, dark, s * 1.25, 0.6, z, s * 0.28);
+      box(0.55, 0.1, 0.55, dark, s * 1.42, 0.05, z);
+    }
+  }
+  // The way in: an open door with light behind it, and a ramp.
+  box(0.9, 0.9, 0.06, lit, 0, 1.55, 2.83, 0, 0);
+  box(1.0, 0.08, 1.7, dark, 0, 0.62, 3.45, 0, 0.62);
+  const fire = new THREE.Group();
+  fire.name = 'fire';
+  fire.position.y = 1.0;
+  for (const x of [-0.8, 0.8]) for (const z of [-1.1, 1.1]) {
+    const f = new THREE.Mesh(new THREE.ConeGeometry(0.32, 2.6, 12), new THREE.MeshBasicMaterial({ color: 0x9fd8ff, transparent: true, opacity: 0.8 }));
+    f.rotation.x = Math.PI;
+    f.position.set(x, -1.3, z);
+    fire.add(f);
+  }
+  g.add(fire);
+  return g;
 }
 
 // ---------------------------------------------------------------- meshes
 
 function pips(hp: number, max: number, side: 'colony' | 'world'): string {
+  if (max > 8) return `<span class="pips long ${side}"><b style="width:${(100 * hp) / max}%"></b></span>`;
   let s = `<span class="pips ${side}">`;
   for (let i = 0; i < max; i++) s += `<i class="${i < hp ? 'on' : ''}"></i>`;
   return s + '</span>';
+}
+
+/** A grassy bank down one side of a raised tile: from its edge, sloping out to +x. */
+function bankGeometry(): THREE.BufferGeometry {
+  const w = BANK;
+  const g = new THREE.BufferGeometry();
+  const p: number[] = [];
+  const quad = (a: number[], b: number[], c: number[], d: number[]) => p.push(...a, ...b, ...c, ...a, ...c, ...d);
+  quad([0, ELEV + 0.004, 0.5], [w, 0.01, 0.5], [w, 0.01, -0.5], [0, ELEV + 0.004, -0.5]);
+  p.push(0, ELEV, 0.5, 0, 0, 0.5, w, 0, 0.5, 0, ELEV, -0.5, w, 0, -0.5, 0, 0, -0.5);
+  g.setAttribute('position', new THREE.Float32BufferAttribute(p, 3));
+  g.computeVertexNormals();
+  return g;
+}
+
+/** The outside corner between two banks. */
+function cornerGeometry(): THREE.BufferGeometry {
+  return new THREE.ConeGeometry(BANK, ELEV, 20, 1, true).translate(0, ELEV / 2, 0);
+}
+
+/** A cargo crate: its body, or the metal frame round its edges. */
+function crateGeometry(frame: boolean): THREE.BufferGeometry {
+  const [w, h, d] = [0.8, 0.6, 0.62];
+  if (!frame) return new THREE.BoxGeometry(w, h, d).translate(0, h / 2, 0);
+  const parts: THREE.BufferGeometry[] = [];
+  const b = 0.08;
+  for (const x of [-1, 1]) for (const z of [-1, 1]) parts.push(new THREE.BoxGeometry(b, h + 0.04, b).translate((x * (w - b + 0.04)) / 2, h / 2, (z * (d - b + 0.04)) / 2));
+  for (const y of [b / 2 - 0.01, h - b / 2 + 0.03]) {
+    for (const z of [-1, 1]) parts.push(new THREE.BoxGeometry(w + 0.03, b, b).translate(0, y, (z * (d - b + 0.04)) / 2));
+    for (const x of [-1, 1]) parts.push(new THREE.BoxGeometry(b, b, d + 0.03).translate((x * (w - b + 0.04)) / 2, y, 0));
+  }
+  return mergeGeometries(parts);
 }
 
 /** Curved thorn growth: a few tubes arcing up out of the ground. */
@@ -1198,7 +1924,7 @@ function thornGeometry(variant: number): THREE.BufferGeometry {
       new THREE.Vector3(Math.cos(a + 0.8) * (r + 0.22), h, Math.sin(a + 0.8) * (r + 0.22)),
       new THREE.Vector3(Math.cos(a + 1.4) * (r + 0.18), h * 0.75, Math.sin(a + 1.4) * (r + 0.18)),
     ]);
-    geos.push(new THREE.TubeGeometry(curve, 10, 0.035, 5, false));
+    geos.push(new THREE.TubeGeometry(curve, 10, 0.055, 6, false));
   }
   return mergeGeometries(geos);
 }
@@ -1266,6 +1992,7 @@ function buildingMesh(c: Campaign, b: Building, assets: Assets | null): THREE.Gr
   const cx = b.pos.x + (b.size - 1) / 2;
   const cz = b.pos.y + (b.size - 1) / 2;
   g.position.set(cx, top, cz);
+  if (b.kind === 'beacon') return beaconMesh(g);
   const shell = assets?.get(b.kind === 'habitat' ? 'habitat' : b.kind === 'workshop' ? 'hangarB' : 'hangarA');
   if (shell) {
     // Kenney hangars: the door faces south. Roof equipment says what the building is.
@@ -1335,6 +2062,32 @@ function buildingMesh(c: Campaign, b: Building, assets: Assets | null): THREE.Gr
       box(1.2, 0.08, 0.5, trim, -0.2, h + 0.15, -0.4);
       break;
   }
+  return g;
+}
+
+/** The beacon: a tall lattice mast with a light on top that Earth's ship can see. */
+function beaconMesh(g: THREE.Group): THREE.Group {
+  const white = new THREE.MeshStandardMaterial({ color: PAL.building, roughness: 0.6 });
+  const trim = new THREE.MeshStandardMaterial({ color: PAL.buildingTrim, roughness: 0.6 });
+  const dark = new THREE.MeshStandardMaterial({ color: PAL.buildingDark, roughness: 0.6 });
+  const add = (geo: THREE.BufferGeometry, m: THREE.Material, x: number, y: number, z: number, rx = 0, rz = 0) => {
+    const me = new THREE.Mesh(geo, m);
+    me.position.set(x, y, z);
+    me.rotation.set(rx, 0, rz);
+    me.castShadow = true;
+    g.add(me);
+    return me;
+  };
+  add(new THREE.BoxGeometry(1.8, 0.5, 1.8), white, 0, 0.25, 0);
+  add(new THREE.BoxGeometry(1.86, 0.14, 1.86), trim, 0, 0.36, 0);
+  for (const x of [-1, 1]) for (const z of [-1, 1]) add(new THREE.BoxGeometry(0.12, 2.9, 0.12), white, x * 0.36, 1.85, z * 0.36, -z * 0.11, x * 0.11);
+  for (const y of [1, 1.7, 2.4]) add(new THREE.BoxGeometry(1.0 - y * 0.2, 0.09, 1.0 - y * 0.2), trim, 0, y, 0);
+  add(new THREE.CylinderGeometry(0.34, 0.26, 0.16, 12), dark, 0, 3.3, 0);
+  add(new THREE.SphereGeometry(0.27, 16, 12), new THREE.MeshStandardMaterial({ color: 0xfff0c0, emissive: 0xffc860, emissiveIntensity: 2 }), 0, 3.56, 0);
+  const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.75, 0.16, 26, 16, 1, true), new THREE.MeshBasicMaterial({ color: 0xffd890, transparent: true, opacity: 0.08, side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending }));
+  beam.position.y = 16.6;
+  beam.raycast = () => {};
+  g.add(beam);
   return g;
 }
 

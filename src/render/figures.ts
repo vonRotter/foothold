@@ -359,14 +359,191 @@ function rootcrawler(body: THREE.Group, rig: Rig) {
   }
 }
 
+/**
+ * Thornback: a wide, low wall of a creature. A steep fan of plates stands up in front of its small
+ * head (that is where bullets glance off); behind and beside it the body is soft, pale, and open.
+ */
+function thornback(body: THREE.Group, rig: Rig) {
+  const hide = toon(0x7d8a4a);
+  const soft = toon(0xe8b98c);
+  const plate = toon(0xd8d4b0);
+  const mark = toon(0x8a3a2c);
+  const edge = toon(0xf0ead0);
+  const eyeM = toon(0xffc23a, 0xffb020, 0.8);
+  const pupil = toon(0x20140a);
+  const torso = (rig.torso = joint(body, 0, 0.56, 0));
+  outline(mesh(ball(0.42, 20, 16), hide, torso, 0, 0.02, -0.06), C * 1.2).scale.set(1.12, 0.86, 1.2);
+  // The soft side the player should aim at: a pale rump and flanks.
+  outline(mesh(ball(0.34, 18, 14), soft, torso, 0, -0.02, -0.34), C).scale.set(1.05, 0.85, 0.75);
+  for (const s of [-1, 1]) mesh(ball(0.25, 14, 10), soft, torso, s * 0.27, -0.06, -0.12).scale.set(0.85, 0.75, 1.2);
+  // Front plates: a fan of five tall slabs, like a shield carried on the shoulders.
+  for (let i = -2; i <= 2; i++) {
+    const a = i * 0.36;
+    const holder = joint(torso, Math.sin(a) * 0.36, 0.06, 0.24 + Math.cos(a) * 0.12);
+    holder.rotation.set(0.32, a, 0);
+    const h = 0.86 - Math.abs(i) * 0.1;
+    outline(mesh(box(0.27, h, 0.1, 0.045), plate, holder, 0, h * 0.28, 0), C * 1.2);
+    mesh(box(0.13, h * 0.6, 0.03, 0.012), mark, holder, 0, h * 0.3, 0.05);
+    mesh(box(0.13, h * 0.6, 0.03, 0.012), mark, holder, 0, h * 0.3, -0.05);
+    outline(mesh(cone(0.075, 0.24), edge, holder, 0, h * 0.8, 0.0), C * 0.7);
+  }
+  // Two rows of thorns down the back.
+  for (let i = 0; i < 3; i++) for (const s of [-1, 1]) outline(mesh(cone(0.07, 0.3 - i * 0.05), edge, torso, s * 0.16, 0.36 - i * 0.05, -0.02 - i * 0.17, -0.5, 0, -s * 0.45), C * 0.7);
+  const head = (rig.head = joint(torso, 0, -0.12, 0.5));
+  outline(mesh(ball(0.17, 16, 12), hide, head, 0, 0, 0), C).scale.set(1.1, 0.85, 1);
+  outline(mesh(cone(0.06, 0.24), edge, head, 0, 0.03, 0.2, 1.2, 0, 0), C * 0.7);
+  eyes(head, 0.095, 0.045, 0.115, 0.05, eyeM, pupil);
+  for (const [name, x, z] of [['legFL', -0.3, 0.2], ['legFR', 0.3, 0.2], ['legBL', -0.27, -0.3], ['legBR', 0.27, -0.3]] as const) {
+    const hip = (rig[name] = joint(torso, x, -0.16, z));
+    outline(mesh(capsule(0.115, 0.18), soft, hip, 0, -0.14, 0), C * 1.1);
+    outline(mesh(ball(0.135, 12, 8), plate, hip, 0, -0.33, 0.02), C).scale.set(1, 0.5, 1.15);
+  }
+}
+
+/** Skimmer: a kite with claws. Two big two-tone wings, a tiny body, and one row of cold eyes. */
+function skimmer(body: THREE.Group, rig: Rig) {
+  const skin = toon(0x3f8fb0);
+  const web = new THREE.MeshToonMaterial({ color: 0x8fe0e8, gradientMap: gradientMap(), side: THREE.DoubleSide, emissive: 0x2a7a90, emissiveIntensity: 0.35 });
+  const dark = toon(0x173a4c);
+  const claw = toon(0xf2e2a8);
+  const eyeM = toon(0xfff07a, 0xffe640, 0.9);
+  const pupil = toon(0x102028);
+  const torso = (rig.torso = joint(body, 0, 1.35, 0));
+  outline(mesh(ball(0.17, 16, 12), skin, torso), C).scale.set(0.9, 0.85, 1.5);
+  const head = (rig.head = joint(torso, 0, 0.05, 0.27));
+  outline(mesh(ball(0.13, 16, 12), skin, head), C);
+  outline(mesh(cone(0.05, 0.22), claw, head, 0, -0.05, 0.17, 1.9, 0, 0), C * 0.6);
+  eyes(head, 0.065, 0.035, 0.095, 0.05, eyeM, pupil);
+  for (const s of [-1, 1]) {
+    const wing = (rig[s < 0 ? 'wingL' : 'wingR'] = joint(torso, s * 0.1, 0.05, 0.02));
+    const tip = (rig[s < 0 ? 'tipL' : 'tipR'] = joint(wing, s * 0.46, 0, 0));
+    const sheet = (parent: THREE.Object3D, pts: number[], key: string) => {
+      const g = geo(`${key}${s}`, () => {
+        const b = new THREE.BufferGeometry();
+        b.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+        b.computeVertexNormals();
+        return b;
+      });
+      const m = mesh(g, web, parent);
+      const back = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color: INK, side: THREE.DoubleSide }));
+      back.scale.set(1.05, 1, 1.1);
+      back.position.y = -0.012;
+      back.raycast = () => {};
+      parent.add(back);
+      return m;
+    };
+    sheet(wing, [0, 0, 0.2, s * 0.48, 0.04, 0.28, 0, 0, -0.24, 0, 0, -0.24, s * 0.48, 0.04, 0.28, s * 0.46, 0.02, -0.2], 'wing');
+    sheet(tip, [0, 0.03, 0.28, s * 0.62, 0, -0.12, 0, 0.02, -0.2, 0, 0.02, -0.2, s * 0.62, 0, -0.12, s * 0.2, 0, -0.34], 'tip');
+    tube(wing, [new THREE.Vector3(0, 0, 0.2), new THREE.Vector3(s * 0.25, 0.05, 0.27), new THREE.Vector3(s * 0.48, 0.04, 0.28)], 0.04, dark);
+    tube(tip, [new THREE.Vector3(0, 0.03, 0.28), new THREE.Vector3(s * 0.35, 0.02, 0.13), new THREE.Vector3(s * 0.62, 0, -0.12)], 0.035, dark);
+    // Hanging claws: what it carries people with.
+    const leg = (rig[s < 0 ? 'clawL' : 'clawR'] = joint(torso, s * 0.09, -0.1, 0));
+    limb(leg, 0.03, 0.18, dark, C * 0.8);
+    for (const a of [-0.7, 0, 0.7]) mesh(cone(0.024, 0.14), claw, leg, a * 0.07, -0.29, 0.03, Math.PI, 0, a * 0.5);
+  }
+  const tail = (rig.tail = joint(torso, 0, 0, -0.24));
+  tube(tail, [new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 0.02, -0.25), new THREE.Vector3(0, 0.12, -0.5)], 0.05, skin);
+  // Its shadow on the ground says which tile it is over.
+  const spot = new THREE.Mesh(geo('flyspot', () => new THREE.CircleGeometry(0.36, 20)), new THREE.MeshBasicMaterial({ color: 0x0c1418, transparent: true, opacity: 0.4, depthWrite: false }));
+  spot.rotation.x = -Math.PI / 2;
+  spot.position.y = 0.04;
+  spot.raycast = () => {};
+  body.add(spot);
+}
+
+/** Sporecaster: a swollen, glowing bulb on three stilts, with a chimney that throws. */
+function sporecaster(body: THREE.Group, rig: Rig) {
+  const skin = toon(0x2f6a66);
+  const bulb = toon(0xb468ee, 0x7a28c0, 0.45);
+  const spot = toon(0xfff0a0, 0xffd860, 0.9);
+  const dark = toon(0x173634);
+  const eyeM = toon(0xb0ff8a, 0x90ff60, 0.7);
+  const pupil = toon(0x10200a);
+  const torso = (rig.torso = joint(body, 0, 0.82, 0));
+  const sac = (rig.sac = joint(torso, 0, 0.2, -0.05));
+  outline(mesh(ball(0.31, 20, 16), bulb, sac, 0, 0.1, 0), C * 1.1).scale.set(1, 1.12, 1);
+  for (let i = 0; i < 7; i++) {
+    const a = i * 2.4;
+    const h = -0.1 + (i % 4) * 0.13;
+    const rr = 0.3 * Math.sqrt(Math.max(0.1, 1 - (h / 0.34) ** 2));
+    mesh(ball(0.055 - (i % 3) * 0.01, 10, 8), spot, sac, Math.cos(a) * rr, 0.1 + h, Math.sin(a) * rr);
+  }
+  outline(mesh(geo('chimney', () => new THREE.CylinderGeometry(0.13, 0.09, 0.2, 12)), skin, sac, 0, 0.47, 0), C);
+  mesh(geo('chimneyIn', () => new THREE.CylinderGeometry(0.095, 0.095, 0.02, 12)), dark, sac, 0, 0.575, 0);
+  const head = (rig.head = joint(torso, 0, -0.02, 0.2));
+  outline(mesh(ball(0.17, 16, 12), skin, head), C).scale.set(1.05, 0.9, 0.95);
+  eyes(head, 0.08, 0.03, 0.125, 0.06, eyeM, pupil);
+  for (let i = 0; i < 3; i++) {
+    const a = Math.PI / 6 + (i / 3) * Math.PI * 2;
+    const hip = (rig[`leg${i}`] = joint(torso, Math.cos(a) * 0.15, -0.05, Math.sin(a) * 0.15));
+    hip.rotation.y = -a;
+    const up = joint(hip, 0, 0, 0);
+    up.rotation.z = 1.9;
+    limb(up, 0.04, 0.2, skin, C);
+    const knee = joint(up, 0, -0.27, 0);
+    knee.rotation.z = -2.05;
+    limb(knee, 0.03, 0.62, dark, C);
+  }
+}
+
+/** The Walking Hill: three tiles across. A back of turf and stone on four pillars, and one closed flower. */
+function hill(body: THREE.Group, rig: Rig) {
+  const turf = toon(0x6f8a4a);
+  const turf2 = toon(0x8aa45a);
+  const stone = toon(0x6a625a);
+  const bark = toon(0x4e3c34);
+  const bloom = toon(0xd0549a, 0xa02a6a, 0.3);
+  const heart = new THREE.MeshToonMaterial({ color: 0xffd24a, gradientMap: gradientMap(), emissive: 0xff9a20, emissiveIntensity: 1.1 });
+  const eyeM = toon(0xff8a5a, 0xff5a2a, 0.9);
+  const pupil = toon(0x200a08);
+  const O = 0.05;
+  const torso = (rig.torso = joint(body, 0, 1.55, 0));
+  outline(mesh(ball(1.25, 26, 18), bark, torso, 0, -0.1, 0), O).scale.set(1.1, 0.62, 1.12);
+  outline(mesh(ball(1.25, 26, 18), turf, torso, 0, 0.18, -0.05), O).scale.set(1.16, 0.7, 1.16);
+  for (const [x, y, z, s] of [[-0.6, 0.72, -0.45, 0.5], [0.55, 0.8, -0.2, 0.55], [0, 0.85, -0.75, 0.6], [-0.2, 0.92, 0.25, 0.42]] as const) outline(mesh(ball(1, 14, 10), turf2, torso, x, y, z), O * 0.8).scale.setScalar(s);
+  for (const [x, y, z, s] of [[0.95, 0.65, -0.55, 0.32], [-1.0, 0.55, 0.05, 0.3], [-0.45, 1.05, -0.95, 0.26], [0.75, 0.75, 0.5, 0.24]] as const) outline(mesh(geo('hillrock', () => new THREE.DodecahedronGeometry(1, 0)), stone, torso, x, y, z, x, y, z), O * 0.7).scale.setScalar(s);
+  // Trees and thorns still growing on it.
+  for (const [x, z, h] of [[-0.5, -0.7, 0.95], [0.45, -0.75, 1.15], [0.1, -0.2, 0.8]] as const) {
+    outline(mesh(geo('hilltrunk', () => new THREE.CylinderGeometry(0.05, 0.08, 0.6, 7)), bark, torso, x, 1.25, z), 0.03);
+    outline(mesh(ball(0.3, 12, 10), bloom, torso, x, 1.35 + h * 0.4, z), 0.04).scale.set(1, h, 1);
+  }
+  // The face, low in front: a heavy brow and four burning eyes.
+  const head = (rig.head = joint(torso, 0, -0.12, 1.15));
+  outline(mesh(ball(0.55, 18, 14), bark, head, 0, 0, 0), O).scale.set(1.25, 0.75, 0.7);
+  outline(mesh(box(1.25, 0.2, 0.4, 0.09), stone, head, 0, 0.34, 0.14, 0.25, 0, 0), O * 0.8);
+  eyes(head, 0.2, 0.1, 0.34, 0.14, eyeM, pupil);
+  eyes(head, 0.48, 0.05, 0.22, 0.09, eyeM, pupil);
+  // The heart: closed petals until it kneels.
+  const flower = (rig.flower = joint(torso, 0, 0.55, 0.88));
+  flower.rotation.x = 0.75;
+  const core = (rig.heart = joint(flower, 0, 0.08, 0));
+  mesh(ball(0.3, 16, 12), heart, core);
+  for (let i = 0; i < 6; i++) {
+    const p = (rig[`petal${i}`] = joint(flower, 0, 0, 0));
+    p.rotation.y = (i / 6) * Math.PI * 2;
+    const q = joint(p, 0, 0, 0.2);
+    q.name = 'hinge';
+    outline(mesh(ball(0.3, 12, 8), bloom, q, 0, 0.3, 0), 0.035).scale.set(0.75, 1.15, 0.28);
+  }
+  for (const [name, x, z] of [['legFL', -0.9, 0.75], ['legFR', 0.9, 0.75], ['legBL', -0.9, -0.8], ['legBR', 0.9, -0.8]] as const) {
+    const hip = (rig[name] = joint(torso, x, -0.25, z));
+    outline(mesh(capsule(0.33, 0.6), bark, hip, 0, -0.5, 0), O);
+    outline(mesh(ball(0.42, 14, 10), stone, hip, 0, -1.12, 0.05), O).scale.set(1, 0.5, 1.1);
+    for (const s of [-1, 0, 1]) mesh(cone(0.09, 0.26), turf2, hip, s * 0.22, -1.12, 0.42, 1.5, 0, 0);
+  }
+}
+
+/** How big each species is drawn: the small ones a little over life size, so they read from afar. */
+const DRAWN: Record<Creature['species'], number> = { grazer: 1.22, rootcrawler: 1.3, thornback: 1.12, skimmer: 1.2, sporecaster: 1.1, hill: 1.12 };
+
 export function creatureMesh(k: Creature): THREE.Group {
   const g = new THREE.Group();
   const body = new THREE.Group();
   body.name = 'body';
   g.add(body);
   const rig: Rig = {};
-  if (k.species === 'grazer') grazer(body, rig);
-  else rootcrawler(body, rig);
+  ({ grazer, rootcrawler, thornback, skimmer, sporecaster, hill })[k.species](body, rig);
+  body.scale.setScalar(DRAWN[k.species]);
   g.userData.rig = rig;
   g.userData.species = k.species;
   g.userData.seed = (k.id.length * 13 + k.id.charCodeAt(k.id.length - 1)) % 97;
@@ -389,7 +566,7 @@ export function creatureMesh(k: Creature): THREE.Group {
 
 /** Height above the ground for a creature's health label. */
 export function creatureLabelHeight(species: Creature['species']): number {
-  return species === 'grazer' ? 1.2 : 0.82;
+  return { grazer: 1.45, rootcrawler: 1.05, thornback: 1.6, skimmer: 2.1, sporecaster: 1.8, hill: 3.6 }[species];
 }
 
 export function setBurrowed(g: THREE.Group, burrowed: boolean) {
@@ -455,6 +632,44 @@ export function animateFigure(g: THREE.Group, dt: number, time: number) {
     rig.head.rotation.y = Math.sin(t * 0.9) * 0.35 * (1 - mv);
     rig.tail.rotation.y = Math.sin(t * 3 + w) * 0.4;
     rig.torso.scale.y = 1 + Math.sin(t * 3) * 0.03;
+  } else if (g.userData.species === 'thornback') {
+    for (const [n, ph] of [['legFL', 0], ['legBR', 0], ['legFR', Math.PI], ['legBL', Math.PI]] as const) rig[n].rotation.x = Math.sin(w * 0.7 + ph) * 0.45 * mv;
+    rig.torso.position.y = 0.56 + Math.sin(t * 1.2) * 0.012 + Math.abs(Math.sin(w * 0.7)) * 0.05 * mv;
+    rig.torso.rotation.z = Math.sin(w * 0.7) * 0.06 * mv;
+    rig.torso.rotation.x = atk * 0.35 - hit * 0.12;
+    rig.head.rotation.y = Math.sin(t * 0.7) * 0.2;
+  } else if (g.userData.species === 'skimmer') {
+    const flap = Math.sin(t * 7) * (0.35 + 0.3 * mv);
+    rig.wingL.rotation.z = -flap - 0.1;
+    rig.wingR.rotation.z = flap + 0.1;
+    rig.tipL.rotation.z = -Math.sin(t * 7 - 0.9) * 0.45;
+    rig.tipR.rotation.z = Math.sin(t * 7 - 0.9) * 0.45;
+    rig.torso.position.y = 1.35 + Math.sin(t * 2) * 0.07 - atk * 0.5 - (g.userData.slowed ? 0.35 : 0);
+    rig.torso.rotation.x = 0.25 * mv + atk * 0.4 - hit * 0.6;
+    rig.clawL.rotation.x = rig.clawR.rotation.x = Math.sin(t * 2.4) * 0.15 - atk * 0.8;
+    rig.tail.rotation.y = Math.sin(t * 2.2) * 0.3;
+  } else if (g.userData.species === 'sporecaster') {
+    for (let i = 0; i < 3; i++) rig[`leg${i}`].rotation.z = Math.sin(w * 0.8 + i * 2.1) * 0.25 * mv;
+    const puff = 1 + Math.sin(t * 1.6) * 0.05 + (atk > 0.5 ? (atk - 0.5) * 0.7 : 0) - (atk > 0 && atk <= 0.5 ? atk * 0.5 : 0);
+    rig.sac.scale.set(puff, 2 - puff > 0.7 ? 1 + (1 - puff) * 0.6 : 0.8, puff);
+    rig.torso.position.y = 0.82 + Math.sin(t * 1.6) * 0.03;
+    rig.torso.rotation.z = Math.sin(w * 0.8) * 0.08 * mv + hit * 0.3;
+    rig.head.rotation.y = Math.sin(t * 0.8) * 0.3 * (1 - mv);
+  } else if (g.userData.species === 'hill') {
+    // `kneel` glides to 1 while it is on its knees: the body sinks and the flower opens.
+    const kn = (g.userData.kneel = (g.userData.kneel ?? 0) + ((g.userData.kneeling ? 1 : 0) - (g.userData.kneel ?? 0)) * Math.min(1, dt * 5)) as number;
+    const step = g.userData.stomp ?? 0;
+    for (const [n, ph] of [['legFL', 0], ['legBR', 0], ['legFR', Math.PI], ['legBL', Math.PI]] as const) {
+      rig[n].rotation.x = Math.sin(w * 0.28 + ph) * 0.3 * mv - kn * 0.5;
+      rig[n].position.y = -0.25 + (n.startsWith('legF') ? step * 0.5 : 0) + kn * 0.62;
+    }
+    rig.torso.position.y = 1.55 + Math.sin(t * 0.7) * 0.03 - kn * 0.72 + step * 0.15;
+    rig.torso.rotation.x = kn * 0.1 - step * 0.12;
+    rig.torso.rotation.z = Math.sin(w * 0.28) * 0.04 * mv + hit * 0.03;
+    const beat = 1 + Math.max(0, Math.sin(t * 3.4)) * 0.16;
+    rig.heart.scale.setScalar((0.45 + kn * 0.85) * beat);
+    for (let i = 0; i < 6; i++) rig[`petal${i}`].children[0].rotation.x = -0.55 + kn * 1.7;
+    rig.head.rotation.y = Math.sin(t * 0.4) * 0.12;
   } else {
     for (let i = 0; rig[`seg${i}`]; i++) {
       rig[`seg${i}`].rotation.y = Math.sin(t * 1.4 - i * 0.7 + w * 0.5) * (0.06 + 0.1 * mv);

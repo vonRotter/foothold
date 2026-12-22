@@ -17,13 +17,35 @@ float fhFbm(vec2 p) { float v = 0.0; float a = 0.5; for (int k = 0; k < 4; k++) 
 `;
 
 /**
- * The tile material. World-space noise breaks up the flat squares so the ground reads as
- * soil and moss rather than a board, while a faint line at every tile edge keeps the grid
- * readable for planning moves. Tile sides get rock strata.
+ * The ground as one surface: the colours of all tiles as a small picture, one pixel per tile,
+ * which the shader reads between the pixels. Neighbouring kinds of ground melt into each other.
  */
-export function groundMaterial(): THREE.MeshStandardMaterial {
-  const mat = new THREE.MeshStandardMaterial({ roughness: 0.95, metalness: 0 });
+export function groundPicture(w: number, h: number, colour: (x: number, y: number) => THREE.Color): THREE.DataTexture {
+  const data = new Uint8Array(w * h * 4);
+  const c = new THREE.Color();
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++) {
+      const hex = c.copy(colour(x, y)).getHex(THREE.SRGBColorSpace);
+      data.set([(hex >> 16) & 255, (hex >> 8) & 255, hex & 255, 255], (y * w + x) * 4);
+    }
+  const t = new THREE.DataTexture(data, w, h);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.magFilter = THREE.LinearFilter;
+  t.minFilter = THREE.LinearFilter;
+  t.needsUpdate = true;
+  return t;
+}
+
+/**
+ * The tile material: soil, moss, and grit in world space, with no trace of the tiles it is made
+ * of. The grid is drawn only where it is needed, by the overlay (where someone can walk, build,
+ * or throw). The landing pad keeps its plates: people made it. Tile sides get rock strata.
+ */
+export function groundMaterial(picture: THREE.DataTexture, w: number, h: number, wet = false): THREE.MeshStandardMaterial {
+  const mat = new THREE.MeshStandardMaterial({ roughness: wet ? 0.62 : 0.95, metalness: 0 });
   mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uGround = { value: picture };
+    shader.uniforms.uSize = { value: new THREE.Vector2(w, h) };
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
@@ -52,6 +74,8 @@ export function groundMaterial(): THREE.MeshStandardMaterial {
         varying vec3 vGroundPos;
         varying vec3 vGroundNormal;
         varying float vSurface;
+        uniform sampler2D uGround;
+        uniform vec2 uSize;
         ${NOISE}`,
       )
       .replace(
@@ -59,7 +83,7 @@ export function groundMaterial(): THREE.MeshStandardMaterial {
         `#include <color_fragment>
         {
           vec2 p = vGroundPos.xz;
-          float top = step(0.6, vGroundNormal.y);
+          float top = step(0.5, vGroundNormal.y);
           vec2 e = abs(fract(p + 0.5) - 0.5);
           float edge = 1.0 - smoothstep(0.0, 0.03, 0.5 - max(e.x, e.y));
           if (vSurface > 0.5 && vSurface < 1.5) {
@@ -67,31 +91,38 @@ export function groundMaterial(): THREE.MeshStandardMaterial {
             float plate = fhHash(floor(p + 0.5));
             float scuff = fhFbm(p * 3.1);
             diffuseColor.rgb *= 0.93 + plate * 0.08 - smoothstep(0.62, 0.8, scuff) * 0.12;
-            diffuseColor.rgb *= 1.0 - edge * 0.25 * top;
+            diffuseColor.rgb *= 1.0 - edge * 0.16 * top;
           } else {
             float big = fhFbm(p * 0.18);
             float mid = fhFbm(p * 0.9 + 3.0);
             float fine = fhNoise(p * 7.0);
+            // Read the picture a little off, by a slow noise, so that borders wander like real ones.
+            vec2 warp = vec2(fhFbm(p * 1.3 + 11.0), fhFbm(p * 1.3 + 31.0)) - 0.47;
+            vec3 soil = texture2D(uGround, (p + 0.5 + warp * 1.1) / uSize).rgb;
             if (top > 0.5) {
+              float lum = dot(soil, vec3(0.333));
               // Moss pools in the low folds; bare, paler soil on the rises.
-              vec3 moss = vec3(0.33, 0.40, 0.25) * (diffuseColor.r + diffuseColor.g + diffuseColor.b) * 0.62;
-              float mossAmt = smoothstep(0.45, 0.72, mid * 0.6 + big * 0.6) * 0.55 * (1.0 - step(1.5, vSurface));
-              diffuseColor.rgb = mix(diffuseColor.rgb, moss, mossAmt);
-              diffuseColor.rgb *= 0.78 + big * 0.3 + fine * 0.08;
-              // Pebbles: small pale specks.
-              float speck = step(0.93, fhHash(floor(p * 9.0)));
-              diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 1.25, speck * 0.5);
-              diffuseColor.rgb *= 1.0 - edge * 0.09;
+              vec3 moss = vec3(0.56, 0.95, 0.34) * lum * 1.18;
+              float mossAmt = smoothstep(0.40, 0.66, mid * 0.55 + big * 0.6) * 0.62 * (1.0 - step(1.5, vSurface));
+              vec3 g = mix(soil, moss, mossAmt);
+              // A wash of the planet's own violet, very low, in broad patches.
+              g = mix(g, vec3(1.12, 0.82, 1.02) * lum, smoothstep(0.55, 0.8, fhFbm(p * 0.13 + 40.0)) * 0.5);
+              g *= 0.80 + big * 0.30 + mid * 0.12 + fine * 0.07;
+              // Grit: small pale specks, and darker crumbs.
+              float grit = fhNoise(p * 13.0 + warp * 6.0);
+              g *= 1.0 + smoothstep(0.86, 0.94, grit) * 0.2 - smoothstep(0.14, 0.06, grit) * 0.16;
+              diffuseColor.rgb = g;
             } else {
               // Exposed sides: rock strata.
               float strata = fhNoise(vec2((p.x + p.y) * 0.6, vGroundPos.y * 5.0));
-              diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.30, 0.28, 0.26), 0.55) * (0.78 + strata * 0.3);
+              vec3 stone = mix(soil, vec3(0.20, 0.15, 0.12), 0.5);
+              diffuseColor.rgb = stone * (0.62 + strata * 0.5) * (0.75 + 0.35 * fract(vGroundPos.y / 0.55 + 0.02));
             }
           }
         }`,
       );
   };
-  mat.customProgramCacheKey = () => 'fhGround1';
+  mat.customProgramCacheKey = () => 'fhGround2';
   return mat;
 }
 

@@ -7,10 +7,12 @@ export interface Settings {
   models: boolean;
   /** Sound effects volume, 0 (off) to 1. */
   volume: number;
+  /** Help in battle, chosen by the player: easier shots, more time to save the downed. */
+  help: boolean;
 }
 
 const KEY = 'foothold.settings';
-export const DEFAULTS: Settings = { quality: 'high', speed: 'normal', models: true, volume: 0.7 };
+export const DEFAULTS: Settings = { quality: 'high', speed: 'normal', models: true, volume: 0.7, help: false };
 
 export function loadSettings(): Settings {
   try {
@@ -19,6 +21,7 @@ export function loadSettings(): Settings {
       quality: raw.quality === 'low' ? 'low' : 'high',
       speed: raw.speed === 'fast' || raw.speed === 'instant' ? raw.speed : 'normal',
       models: raw.models !== false,
+      help: raw.help === true,
       volume: typeof raw.volume === 'number' && raw.volume >= 0 && raw.volume <= 1 ? raw.volume : DEFAULTS.volume,
     };
   } catch {

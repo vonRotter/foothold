@@ -24,6 +24,9 @@ import {
   takeBackMessage,
   undoAt,
   undoLast,
+  beaconDue,
+  learn,
+  notReady,
   workshopStaffed,
 } from '../sim/campaign';
 import {
@@ -53,15 +56,33 @@ import {
   targetProblem,
   throwArea,
   unitStats,
+  NEST_ID,
+  bodyTiles,
+  burnNest,
+  burnProblem,
+  hasPerk,
+  hillDanger,
+  inCloud,
+  isAlone,
+  kneelAt,
+  missionGoal,
+  nestTiles,
+  patchBuilding,
+  patchProblem,
+  plated,
+  pointOut,
+  pointProblem,
+  standsTall,
+  weaponRange,
   waveRevealed,
   waveSchedule,
   type BattleEvent,
 } from '../sim/combat';
-import { ADAPTATIONS, BUILDINGS, COSTS, DROPPABLE, PARTS, PART_ORDER, REPAIR_HP, ROLES, SCARS, SPECIES, WEAPONS } from '../sim/data';
+import { ADAPTATIONS, BUILDINGS, COSTS, DROPPABLE, LAST_DROP, PARTS, PART_ORDER, PATCH_USES, PERKS, REPAIR_HP, ROLES, SCARS, SPECIES, WEAPONS, missionDef, partEffect } from '../sim/data';
 import { CENTER, COLONY_RADIUS, adjacent, coverAgainst, inColony, samePos, sightBlocker, tileAt } from '../sim/map';
-import { chooseIntent, dissectionReport } from '../sim/mind';
+import { chooseIntent, dissectionReport, nestSite } from '../sim/mind';
 import { canStand, pathTo, reach } from '../sim/path';
-import type { AdaptationId, AttackSummary, BodyPart, BuildingKind, Campaign, Job, RoleId, Vec, WeaponId } from '../sim/types';
+import type { AdaptationId, AttackSummary, BodyPart, BuildingKind, Campaign, Creature, Goal, Job, PerkId, RoleId, SpeciesId, Vec, WeaponId } from '../sim/types';
 import { describeSave, deserialize, serialize, type SaveFile } from '../sim/save';
 import { Scene3D, type OverlaySpec } from '../render/scene';
 import { icon } from './icons';
@@ -73,7 +94,7 @@ import { setVolume, sfx, unlockAudio } from './sound';
 import { Pad, type PadButton } from './pad';
 
 type Mode = 'title' | 'build' | 'deploy' | 'battle' | 'aftermath' | 'ending';
-type Aim = { kind: 'move' } | { kind: 'aim'; weapon: WeaponId } | { kind: 'throw'; weapon: WeaponId };
+type Aim = { kind: 'move' } | { kind: 'point' } | { kind: 'aim'; weapon: WeaponId } | { kind: 'throw'; weapon: WeaponId };
 type Tool = 'lowwall' | 'wall' | 'clear' | 'repair' | `drop:${BuildingKind}`;
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -84,6 +105,17 @@ function capitalize(s: string): string {
 
 function lowerFirst(s: string): string {
   return s.charAt(0).toLowerCase() + s.slice(1);
+}
+
+/** "2 grazers", "1 Walking Hill". */
+function counted(species: SpeciesId, n: number): string {
+  const name = species === 'hill' ? SPECIES.hill.name : SPECIES[species].name.toLowerCase();
+  return `${n} ${name}${n > 1 ? 's' : ''}`;
+}
+
+/** "a, b, and c". */
+function andList(xs: string[]): string {
+  return xs.length < 3 ? xs.join(' and ') : `${xs.slice(0, -1).join(', ')}, and ${xs[xs.length - 1]}`;
 }
 
 function esc(s: string): string {
@@ -225,12 +257,15 @@ export class App {
       <div class="settings">
         <label for="set-speed">Animation</label>
         <select id="set-speed">${opt('normal', 'Normal', s.speed)}${opt('fast', 'Fast enemy turns (2.5×)', s.speed)}${opt('instant', 'Instant: no animation', s.speed)}</select>
+        <label for="set-help">Help in battle</label>
+        <select id="set-help">${opt('off', 'Off: the game as it is meant', s.help ? 'on' : 'off')}${opt('on', 'On: easier shots, more time to save the downed', s.help ? 'on' : 'off')}</select>
         <label for="set-quality">Graphics</label>
         <select id="set-quality">${opt('high', 'High: shadows and smoothing', s.quality)}${opt('low', 'Low: for slow computers', s.quality)}</select>
         <label for="set-models">Models</label>
         <select id="set-models">${opt('on', 'Kenney models', s.models ? 'on' : 'off')}${opt('off', 'Simple shapes only', s.models ? 'on' : 'off')}</select>
         <label for="set-volume">Sound</label>
         <select id="set-volume">${[['0', 'Off'], ['0.35', 'Quiet'], ['0.7', 'Normal'], ['1', 'Loud']].map(([v, l]) => `<option value="${v}" ${Math.abs(Number(v) - s.volume) < 0.01 ? 'selected' : ''}>${l}</option>`).join('')}</select>
+        <div class="note">Help gives every colonist +15 to hit, and a downed colonist two more turns. The creatures stay the same. Switch it whenever you like.</div>
         <div class="note">Graphics and models apply after a reload. The campaign is saved first, so nothing is lost.</div>
       </div>
       <div class="actions"><button class="btn" data-act="title">Back to title</button><button class="btn" data-act="cancel">Cancel</button><button class="btn primary" data-act="apply">Apply</button></div>
@@ -246,15 +281,17 @@ export class App {
           speed: ($('set-speed') as HTMLSelectElement).value as Settings['speed'],
           quality: ($('set-quality') as HTMLSelectElement).value as Settings['quality'],
           models: ($('set-models') as HTMLSelectElement).value === 'on',
+          help: ($('set-help') as HTMLSelectElement).value === 'on',
           volume: Number(($('set-volume') as HTMLSelectElement).value),
         };
         const reload = next.quality !== s.quality || next.models !== s.models;
         this.settings = next;
+        if (this.c) this.c.help = next.help;
         saveSettings(next);
         this.applySpeed();
         setVolume(next.volume);
         this.closeModal();
-        this.renderCorner();
+        this.renderAll();
         if (reload) {
           this.autosave();
           location.reload();
@@ -265,10 +302,12 @@ export class App {
 
   start(seed: number) {
     this.c = newCampaign(seed);
+    this.c.help = this.settings.help;
     this.known.clear();
     this.mode = 'title';
     this.tool = null;
     this.scene.clearUnits();
+    this.scene.setSky('morning');
     this.scene.buildTerrain(this.c);
     this.scene.focus({ x: 24, y: 26 });
     $('log-lines').innerHTML = '';
@@ -285,9 +324,9 @@ export class App {
     const crew = this.c.colonists.map((col) => `<div class="crew-member"><canvas data-portrait="${col.id}"></canvas><b>${esc(col.name.split(' ')[0])}</b><span>${ROLES[col.role].name}</span></div>`).join('');
     this.modal(`
       <h1>FOOTHOLD</h1>
-      <p class="lede">Four colonists have landed on a world that wants them gone. Build walls around the landing site, then hold it through three attacks.</p>
+      <p class="lede">Four colonists have landed on a world that wants them gone. A ship is coming for them, but not soon. Last six missions, and light the beacon that brings it down.</p>
       <div class="crew">${crew}</div>
-      <p>The creatures fight in turns, like you. And the world remembers how you beat it: what works in one attack may not work in the next.</p>
+      <p>The creatures fight in turns, like you. Each mission brings a new kind, and each kind has a weakness. And the world remembers how you beat it: what works now may not work next time.</p>
       ${saved ? `<p class="muted">Saved campaign: ${esc(describeSave(saved))}</p>` : ''}
       <div class="actions">${saved ? '<button class="btn" data-act="begin">New landing</button><button class="btn primary big" data-act="continue">Continue</button>' : '<button class="btn primary big" data-act="begin">Land</button>'}</div>
       <p class="credits"><b>?</b> top right: how to play · Models by Kenney (www.kenney.nl), CC0 · three.js (MIT) · Full credits in CREDITS.md · Seed ${this.c.seed}</p>
@@ -327,11 +366,13 @@ export class App {
   restore(f: SaveFile) {
     this.closeModal();
     this.c = f.campaign;
+    this.c.help = this.settings.help;
     this.known = new Set(f.known);
     this.tool = null;
     this.target = null;
     this.aim = { kind: 'move' };
     this.scene.clearUnits();
+    this.scene.setSky(this.c.battle ? missionDef(this.c.battle.attack).sky : 'morning');
     this.scene.buildTerrain(this.c);
     $('log-lines').innerHTML = '';
     const b = this.c.battle;
@@ -348,6 +389,7 @@ export class App {
     this.logRule('Continued');
     this.feed(`Continuing: ${describeSave(f)}.`);
     this.renderAll();
+    if (this.mode === 'build' && this.c.offer) this.showLearn(() => this.renderAll());
   }
 
   enterBuild() {
@@ -357,6 +399,7 @@ export class App {
     this.target = null;
     this.tool = null;
     this.scene.clearUnits();
+    this.scene.setSky('morning');
     this.scene.buildTerrain(this.c);
     const n = this.c.attack;
     this.logRule(n === 1 ? 'Landing · build phase' : `Build phase · before mission ${n}`);
@@ -365,23 +408,71 @@ export class App {
     this.autosave();
   }
 
+  /** A colonist (or everyone) learns one of two things: the player's choice after each mission survived. */
+  private showLearn(then: () => void) {
+    const o = this.c.offer;
+    if (!o) return then();
+    const col = this.c.colonists.find((x) => x.id === o.colonistId);
+    const first = col?.name.split(' ')[0];
+    const pick = (id: PerkId) => () => {
+      if (!learn(this.c, id)) return;
+      sfx('cargo');
+      this.feed(`${first ?? 'Everyone'}: ${PERKS[id].name}. ${PERKS[id].effect}`, 'colony');
+      this.autosave();
+      this.closeModal();
+      then();
+    };
+    this.modal(`
+      <div class="kicker">What the last mission taught</div>
+      <h2>${first ? `${esc(first)} can learn one of these` : 'Everyone can learn one of these'}</h2>
+      <div class="choices">${o.options
+        .map((id) => `<button class="choice" data-act="${id}">${icon(id, 34)}<b>${esc(PERKS[id].name)}</b><span>${esc(PERKS[id].effect)}</span></button>`)
+        .join('')}</div>
+      <p class="muted">${col ? `${esc(col.name)}, ${ROLES[col.role].name.toLowerCase()}. ` : ''}It stays for the rest of the campaign. Neither is wrong.</p>
+    `, { [o.options[0]]: pick(o.options[0]), [o.options[1]]: pick(o.options[1]) });
+  }
+
+  /** What a species does and what to do about it: shown the first time it comes. */
+  private meetCard(sp: SpeciesId): string {
+    const d = SPECIES[sp];
+    return `<div class="meet"><div class="mug">${icon(sp, 54)}</div><div><div class="kicker">New: ${esc(d.name)}</div><p>${esc(d.blurb)}</p><p class="beat"><b>What works:</b> ${esc(d.beat)}</p></div></div>`;
+  }
+
+  /** The order of a mission with this campaign's names and dates filled in. */
+  private missionText(attack: number, text: string): string {
+    const c = this.c;
+    const intent = c.battle?.attack === attack ? c.battle.intent : chooseIntent(c);
+    const target = intent.kind === 'building' ? buildingName(c, intent.buildingId) : 'the colonists';
+    const goal: Goal = c.battle?.attack === attack ? c.battle.goal : missionGoal(c, attack);
+    return text.replace(/\{target\}/g, target).replace(/\{until\}/g, 'until' in goal ? String(goal.until) : '').replace(/\{where\}/g, nestSite(c).where);
+  }
+
   briefing() {
     const c = this.c;
+    const stop = notReady(c);
+    if (stop) {
+      this.toast(stop);
+      return;
+    }
     const intent = chooseIntent(c);
-    const what = intent.kind === 'building' ? buildingName(c, intent.buildingId) : 'the colonists';
+    const def = missionDef(c.attack);
     const sched = waveSchedule(c)
-      .map((w) => `<div>Turn <b>${w.turn}</b> · ${w.creatures.map((g) => `${g.count} ${SPECIES[g.species].name.toLowerCase()}${g.count > 1 ? 's' : ''}`).join(', ')}</div>`)
+      .map((w) => `<div>Turn <b>${w.turn}</b> · ${w.creatures.map((g) => counted(g.species, g.count)).join(', ')}</div>`)
       .join('');
     const unspent = buildPointsLeft(c);
+    const taken = c.colonists.filter((x) => x.status === 'taken').map((x) => x.name.split(' ')[0]);
     this.modal(`
-      <div class="kicker">Mission ${c.attack} of ${c.totalAttacks}</div>
-      <h2>They will come for ${esc(what)}.</h2>
+      <div class="kicker">Mission ${c.attack} of ${c.totalAttacks} · ${esc(def.name)}</div>
+      <h2>${esc(this.missionText(c.attack, def.order))}</h2>
+      <p>${esc(this.missionText(c.attack, def.brief))}</p>
       <p class="muted">${esc(intent.reason)}</p>
-      <p>Arrival schedule. Waves come on these turns whatever you kill; you will see where they come from when they arrive.</p>
+      ${def.goal.kind === 'nest' && taken.length ? `<p class="rule-note"><b>${esc(andList(taken))} may still be alive in there.</b> Burn the nest, and they come home.</p>` : ''}
+      ${this.meetCard(def.meet)}
+      <p class="muted">When they come (always on these turns, whatever you kill):</p>
       <div class="schedule">${sched}</div>
       ${c.attack === 1
         ? '<p class="rule-note">First mission: <b>no one dies for good</b>. A colonist who bleeds out is carried back badly hurt, and a wrecked habitat is rebuilt. From mission 2 on, losses are permanent.</p>'
-        : '<p class="rule-note warn">From now on, <b>losses are permanent</b>: a colonist who bleeds out dies, and what they destroy stays destroyed.</p>'}
+        : c.attack === 2 ? '<p class="rule-note warn">From now on, <b>losses are permanent</b>: a colonist who bleeds out dies, and what they destroy stays destroyed.</p>' : ''}
       ${unspent > 0 ? `<p class="muted">${unspent} build points are unspent. They do not carry over.</p>` : ''}
       <div class="actions"><button class="btn" data-act="back">Keep building</button><button class="btn primary" data-act="go">Deploy</button></div>
     `, { back: () => this.closeModal(), go: () => this.enterDeploy() });
@@ -395,15 +486,20 @@ export class App {
     this.tool = null;
     this.selected = this.c.battle!.units[0]?.colonistId ?? null;
     this.aim = { kind: 'move' };
+    this.scene.setSky(missionDef(this.c.battle!.attack).sky);
+    this.scene.buildTerrain(this.c);
     this.scene.sync(this.c);
     const b = this.c.battle!;
     this.logRule(`Mission ${b.attack} of ${this.c.totalAttacks}`);
     this.feed('Everyone is on the map. Choose where each of them stands.');
     this.renderAll();
+    // Look toward what matters: the way they come in, or the nest.
+    const at = b.waves[0]?.at;
+    if (at) this.scene.focus({ x: Math.round(24 + (at.x - 24) * 0.38), y: Math.round(25 + (at.y - 24) * 0.38) });
     const first = b.waves[0];
     if (first) {
       const ap = this.c.map.approaches.find((a) => a.id === first.approach)!;
-      this.feed(`The first wave will come from ${ap.name}.`, 'world');
+      this.feed(b.nest ? `The nest is growing ${b.nest.where}.` : `The first wave will come from ${ap.name}.`, 'world');
     }
     this.autosave();
   }
@@ -471,18 +567,25 @@ export class App {
     const rebuilt = (s.rebuilt ?? []).map((id) => buildingName(this.c, id));
     // The headline says what was lost for good, not only who won the fight.
     let headline = {
-      held: 'The colony held.',
+      held: { defend: 'The colony held.', sunrise: 'The sun is up, and you are still here.', people: 'They leave without you.', nest: 'The nest is gone.', ship: 'The ship has landed.' }[missionDef(s.attack).goal.kind],
       withdrew: 'They pulled back.',
       intent_reached: `They reached ${intentText}.`,
       fallen: s.died.length ? 'The colony fell.' : 'Everyone went down.',
     }[s.outcome];
+    if (s.outcome === 'intent_reached' && missionDef(s.attack).goal.kind === 'nest') headline = 'The nest burst.';
+    if (s.outcome === 'intent_reached' && missionDef(s.attack).goal.kind === 'people') headline = 'They took what they came for.';
+    const taken = (s.taken ?? []).map(first);
     if (s.outcome === 'intent_reached' && lost.length) headline = `They destroyed ${list(lost)}. It is gone for good.`;
     if (s.outcome === 'intent_reached' && rebuilt.length) headline = `They wrecked ${list(rebuilt)}. This time it can be rebuilt.`;
     if (died.length && s.outcome !== 'fallen') headline = `${headline.replace(/\.$/, '')}, but ${list(died)} ${died.length > 1 ? 'are' : 'is'} dead.`;
+    else if (taken.length && s.outcome !== 'fallen') headline = `${headline.replace(/\.$/, '')}, but ${andList(taken)} ${taken.length > 1 ? 'are' : 'is'} gone.`;
     const rows: string[] = [];
     rows.push(`<tr><td>Came for</td><td>${esc(intentText)}</td></tr>`);
     rows.push(`<tr><td>Killed</td><td>${s.kills} of ${s.creatures}</td></tr>`);
     for (const id of s.died) rows.push(`<tr><td>${esc(name(id))}</td><td class="loss">Dead. Gone for good.</td></tr>`);
+    for (const id of s.taken ?? []) rows.push(`<tr><td>${esc(name(id))}</td><td class="loss">Taken alive. ${s.attack < 5 ? 'Something out there keeps them: you will get a chance to bring them back.' : 'No one has seen them since.'}</td></tr>`);
+    for (const id of s.freed ?? []) rows.push(`<tr><td>${esc(name(id))}</td><td class="good">Found alive in the nest. Home again.</td></tr>`);
+    if (s.attack === 5 && s.outcome !== 'held') rows.push('<tr><td>The ship</td><td class="loss">Its spores hide the valley from above. The ship needs 2 more turns to find you.</td></tr>');
     for (const sc of s.newScars) {
       const col = this.c.colonists.find((x) => x.id === sc.colonistId)!;
       const extra = col.retired ? ' The same wound twice. They will not fight again.' : '';
@@ -510,7 +613,7 @@ export class App {
       <h2>${headline}</h2>
       <table>${rows.join('')}</table>
       <div class="actions"><button class="btn primary" data-act="next">${over ? 'Continue' : 'Back to the colony'}</button></div>
-    `, { next: () => (over ? this.showEnding() : this.enterBuild()) });
+    `, { next: () => (over ? this.showEnding() : this.showLearn(() => this.enterBuild())) });
     this.renderAll();
   }
 
@@ -518,27 +621,46 @@ export class App {
     this.mode = 'ending';
     this.scene.clearUnits();
     const result = campaignOver(this.c);
-    const rows = this.c.colonists.map((col) => {
-      const died = this.c.history.find((h) => h.died.includes(col.id));
-      const fate = col.status === 'dead' ? `Died in mission ${died?.attack ?? '?'}.` : col.retired ? 'Lived. Will not fight again.' : 'Lived.';
-      const scars = col.scars.map((s) => SCARS[s].name).join(', ');
-      return `<tr><td>${esc(col.name)}</td><td>${ROLES[col.role].name}. ${fate}${scars ? ` Scars: ${scars}.` : ''}</td></tr>`;
+    const c = this.c;
+    const won = result === 'won';
+    const rows = c.colonists.map((col) => {
+      const died = c.history.find((h) => h.died.includes(col.id));
+      const gone = c.history.find((h) => h.taken?.includes(col.id));
+      const fate = col.status === 'dead' ? `Died in mission ${died?.attack ?? '?'}.`
+        : col.status === 'taken' ? `Taken in mission ${gone?.attack ?? '?'}, and never found.`
+        : won ? (col.retired ? 'Carried aboard. Will not fight again, and does not have to.' : 'Walked aboard.') : 'Still there.';
+      const learned = (col.perks ?? []).filter((x) => PERKS[x].role).map((x) => PERKS[x].name).join(', ');
+      const scars = col.scars.map((x) => SCARS[x].name).join(', ');
+      return `<tr><td>${esc(col.name)}</td><td>${ROLES[col.role].name}. ${fate}${learned ? ` Learned: ${learned}.` : ''}${scars ? ` Scars: ${scars}.` : ''}</td></tr>`;
     });
-    const standing = this.c.buildings.filter((b) => !b.destroyed).map((b) => BUILDINGS[b.kind].name);
-    const lost = this.c.buildings.filter((b) => b.destroyed).map((b) => BUILDINGS[b.kind].name);
-    const changes = this.c.adaptations.map((a) => ADAPTATIONS.find((d) => d.id === a.id)!.name);
-    const quiet = result === 'won' ? "Earth's ship is still on its way. The world is still here." : 'No one is left. The growth closes over the landing site.';
+    const standing = c.buildings.filter((b) => !b.destroyed).map((b) => BUILDINGS[b.kind].name);
+    const lost = c.buildings.filter((b) => b.destroyed).map((b) => BUILDINGS[b.kind].name);
+    const changes = c.adaptations.map((a) => ADAPTATIONS.find((d) => d.id === a.id)!.name);
+    const aboard = c.colonists.filter((x) => x.status === 'active').length;
+    const hill = c.kills.some((k) => k.species === 'hill');
+    const held = c.history.filter((h) => h.outcome === 'held' || h.outcome === 'withdrew').length;
+    const all = aboard === c.colonists.length;
+    const title = won ? (all ? 'All four of you go home.' : `${aboard === 1 ? 'One' : aboard === 2 ? 'Two' : 'Three'} of you ${aboard === 1 ? 'goes' : 'go'} home.`)
+      : result === 'stranded' ? 'The ship flies on.' : 'The colony fell.';
+    const quiet = won
+      ? (hill
+        ? 'From the window the hill is only a hill, with the river going round it. No one will build here again. You are not sure who won, but you are leaving, and it is letting you.'
+        : 'From the window you can see it standing by the river, looking up, until the clouds close. It never wanted you dead. It wanted you gone.')
+      : result === 'stranded'
+        ? 'The beacon is dark, and no one up there knows you are alive. But you are. There are seeds in the crates, and the river has fish that are nearly fish. You begin again.'
+        : 'No one is left. The growth closes over the landing site.';
     this.modal(`
-      <div class="kicker">The end of the prototype</div>
-      <h2>${result !== 'won' ? 'The colony fell.' : lost.length ? 'Your colonists lived through all three attacks.' : 'The colony held through all three attacks.'}</h2>
+      <div class="kicker">${won ? 'The end · the campaign is won' : 'The end'}</div>
+      <h2>${title}</h2>
+      <p class="quiet">${quiet}</p>
       <table>${rows.join('')}
+        <tr><td>Missions held</td><td>${held} of ${c.totalAttacks}</td></tr>
         <tr><td>Standing</td><td>${standing.join(', ') || 'Nothing.'}</td></tr>
         <tr><td>Lost</td><td>${lost.join(', ') || 'Nothing.'}</td></tr>
-        <tr><td>What it became</td><td>${changes.join(', ') || 'Unchanged.'}</td></tr>
+        <tr><td>What the world became</td><td>${changes.join(', ') || 'Unchanged.'}</td></tr>
       </table>
-      <p class="quiet">${quiet}</p>
-      <div class="actions"><button class="btn" data-act="again">Land again</button></div>
-    `, { again: () => this.start((this.c.seed * 7 + 13) % 100000) });
+      <div class="actions"><button class="btn primary" data-act="again">Land again</button></div>
+    `, { again: () => this.start((this.c.seed * 7 + 13) % 100000) }, won ? 'ending won' : 'ending');
     this.renderAll();
   }
 
@@ -591,10 +713,17 @@ export class App {
         return;
       }
       const abs = this.abilities();
-      if (n <= abs.length && !abs[n - 1].disabled) abs[n - 1].run();
+      if (n <= abs.length) this.useAbility(abs[n - 1]);
     } else if (k === 'o' && this.selected) {
-      void this.run(overwatch(this.c, this.selected));
+      const ow = this.abilities().find((x) => x.icon === 'overwatch');
+      if (ow) this.useAbility(ow);
     }
+  }
+
+  /** Use an ability, or say why it cannot be used now. */
+  private useAbility(a: { why: string; run: () => void }) {
+    if (a.why) this.toast(a.why);
+    else a.run();
   }
 
   /**
@@ -692,8 +821,7 @@ export class App {
     this.target = null;
     const t = this.scene.pickTile(e.clientX, e.clientY);
     if (!t) return this.renderAll();
-    const b = this.c.battle!;
-    const creature = liveCreatures(b).find((k) => samePos(k.pos, t) && !k.burrowed);
+    const creature = this.creatureAt(t);
     if (creature) return this.openTarget(creature.id);
     this.tryMove(t);
   }
@@ -729,7 +857,7 @@ export class App {
       this.modal(`
         <h2>Drop the ${esc(name.toLowerCase())} here?</h2>
         <p>Dropping is irreversible. It stays where it lands for the rest of the campaign, and the world will notice something new.</p>
-        <p class="muted">Costs ${BUILDINGS[kind].cost} stores.</p>
+        <p class="muted">${kind === 'beacon' ? 'It costs nothing. In the next mission everything comes for it: choose a place you can defend, far from the red sign.' : `Costs ${BUILDINGS[kind].cost} stores.`}</p>
         <div class="actions"><button class="btn" data-act="no">Not yet</button><button class="btn primary" data-act="yes">Drop it</button></div>
       `, {
         yes: () => {
@@ -762,15 +890,22 @@ export class App {
   private clickBattle(t: Vec) {
     const b = this.c.battle!;
     if (b.phase !== 'player') return;
-    const unit = b.units.find((u) => samePos(u.pos, t));
-    const creature = liveCreatures(b).find((k) => samePos(k.pos, t) && !k.burrowed);
+    const unit = b.units.find((u) => samePos(u.pos, t) && !u.carriedBy);
+    const creature = this.creatureAt(t);
+    if (this.aim.kind === 'point' && this.selected) {
+      const why = creature ? pointProblem(this.c, this.selected, creature.id) : 'Click a creature to point it out. Esc or right-click to stop.';
+      if (why) return this.toast(why);
+      this.aim = { kind: 'move' };
+      return void this.run(pointOut(this.c, this.selected, creature!.id));
+    }
     if (this.aim.kind === 'throw' && this.selected) {
       if (canThrow(this.c, this.selected, this.aim.weapon, t)) void this.run(throwArea(this.c, this.selected, this.aim.weapon, t));
       else {
         const w = WEAPONS[this.aim.weapon];
         const u = b.units.find((x) => x.colonistId === this.selected)!;
         const d = Math.hypot(t.x - u.pos.x, t.y - u.pos.y);
-        this.toast(d > w.range ? `Too far: the ${w.name.toLowerCase()} reaches ${w.range} tiles. Esc or right-click to stop aiming.` : `No line of sight to that tile. Esc or right-click to stop aiming.`);
+        const range = weaponRange(this.c.colonists.find((x) => x.id === this.selected)!, w.id);
+        this.toast(d > range ? `Too far: the ${w.name.toLowerCase()} reaches ${range} tiles. Esc or right-click to stop aiming.` : `No line of sight to that tile. Esc or right-click to stop aiming.`);
       }
       return;
     }
@@ -783,9 +918,19 @@ export class App {
       this.select(unit.colonistId);
       return;
     }
+    if (b.nest && nestTiles(b.nest).some((p) => samePos(p, t))) {
+      const why = this.selected ? burnProblem(this.c, this.selected) : 'Select a colonist first.';
+      if (why) return this.toast(why);
+      return void this.run(burnNest(this.c, this.selected!));
+    }
     // Clicking open ground always means "go there", even while a weapon is chosen.
     this.aim = { kind: 'move' };
     this.tryMove(t);
+  }
+
+  /** The creature standing on this tile (the Walking Hill stands on nine). */
+  private creatureAt(t: Vec, under = false): Creature | undefined {
+    return this.c.battle ? liveCreatures(this.c.battle).find((k) => (under || !k.burrowed) && bodyTiles(k).some((p) => samePos(p, t))) : undefined;
   }
 
   private openTarget(creatureId: string) {
@@ -797,6 +942,8 @@ export class App {
     // Shooter and target both in view, above the target panel.
     this.scene.frameTwo(sel.pos, k.pos);
     const u = sel;
+    if (u.carriedBy) return this.toast('They are in its claws and cannot shoot. Someone else has to get them out.');
+    if (u.shot) return this.toast('One shot a turn. They can still move.');
     if (u.actions < 1) return this.toast('No actions left.');
     const weapons = this.weaponsFor(creatureId);
     if (!weapons.length) {
@@ -844,7 +991,8 @@ export class App {
         <div><h4>Shooting</h4><p>Click a <b>red-framed</b> enemy, then a body part (<span class="k">1</span>–<span class="k">4</span>). The number is the real chance. Hover an enemy to see why you can't hit it.</p></div>
         <div><h4>Keeping watch</h4><p><b>Overwatch</b>: the colonist waits and shoots the first creature that moves into sight during the world's turn.</p></div>
         <div><h4>Waves and the river</h4><p>A red sign shows where the next wave comes in. Deep water can't be crossed (it doesn't block shots): wade at the <b>fords</b>, marked by stepping stones.</p></div>
-        <div><h4>Losses</h4><p>A downed colonist bleeds out unless someone next to them <b>stabilises</b> them. In mission 1 no one dies for good; after that, losses stay.</p></div>
+        <div><h4>Creatures</h4><p>Every kind does the same thing every time, and has a weakness. <b>Hover over one</b> to read both. The briefing before each mission shows the new kind.</p></div>
+        <div><h4>Losses</h4><p>A downed colonist bleeds out unless someone next to them <b>stabilises</b> them. In mission 1 no one dies for good; after that, losses stay. Too hard? Turn on help in the settings, top right.</p></div>
         <div class="wide"><h4>Keys</h4><p><span class="k">Tab</span> next colonist · <span class="k">Esc</span> cancel · <span class="k">Z</span> undo · <span class="k">WASD</span> pan · <span class="k">Q</span><span class="k">E</span> rotate · wheel zoom · <span class="k">L</span> log · <span class="k">F</span> enemy speed · <span class="k">H</span> this help${this.pad.active ? '' : ' · a gamepad works too'}</p></div>
         ${pad}
       </div>
@@ -861,14 +1009,19 @@ export class App {
       html = this.buildHint();
     } else if (this.mode === 'deploy') {
       html = 'Click a colonist, then a tile inside the dashed line. The red <b>WAVE</b> sign shows where the first creatures come from: put your colonists right behind walls on that side (they lean out to shoot and keep the cover). Then <b>Start mission</b>.';
+      if (b?.goal.kind === 'people') html = 'Put your colonists <b>in pairs</b>, right next to each other: a Skimmer cannot lift someone who has company. Then <b>Start mission</b>.';
+      if (b?.nest) html = `The nest is ${esc(b.nest.where)}, at the red sign. Put your colonists on that side, but <b>not next to each other</b>: spores hang over groups. Then <b>Start mission</b>.`;
+      if (b?.goal.kind === 'ship') html = 'The Walking Hill comes from the red sign, straight for the beacon. Stand to its <b>sides</b>, not in front of it, and shoot its <b>legs</b>. Then <b>Start mission</b>.';
     } else if (this.mode === 'battle' && b) {
       const u = b.units.find((x) => x.colonistId === this.selected);
       const col = this.c.colonists.find((x) => x.id === this.selected);
       const who = col?.name.split(' ')[0] ?? '';
       if (this.busy || b.phase !== 'player') html = 'The world is moving…';
       else if (this.target) html = ''; // The target panel says what to do and covers this spot.
-      else if (this.aim.kind === 'throw') html = `Click a tile within ${WEAPONS[this.aim.weapon].range} tiles to throw. <b>Esc</b> or right-click to cancel.`;
+      else if (this.aim.kind === 'point') html = `Click a creature: until the turn ends everyone has +20 to hit it, and its plates do not help it. <b>Esc</b> or right-click to cancel.`;
+      else if (this.aim.kind === 'throw') html = `Click a tile within ${col ? weaponRange(col, this.aim.weapon) : WEAPONS[this.aim.weapon].range} tiles to throw. <b>Esc</b> or right-click to cancel.`;
       else if (!u || !col) html = 'Select a colonist: click them or press <b>Tab</b>.';
+      else if (u.carriedBy) html = `<span class="warn">A skimmer has ${who}.</span> Shoot it down with someone else, or hit its legs, and it lets go. <b>Tab</b> for the next colonist.`;
       else if (u.downed) html = u.stabilized ? `${who} is down but stable. They will get up after the mission.` : `${who} is down. Move someone next to ${who} and press <b>Stabilise</b>.`;
       else if (u.actions === 0) {
         const waiting = b.units.filter((x) => !x.downed && x.actions > 0).length;
@@ -877,16 +1030,17 @@ export class App {
           : 'Everyone has acted. Press <b>Space</b> to end the turn: then the creatures move.';
       }
       else {
-        const shootable = liveCreatures(b).some((k) => !k.burrowed && this.weaponsFor(k.id).length);
+        const shootable = !u.shot && liveCreatures(b).some((k) => !k.burrowed && this.weaponsFor(k.id).length);
         const acts = u.actions === 2 ? '<b>2 actions</b>: click a blue tile to move, yellow to dash' : '<b>1 action</b> left: move to a blue tile';
-        const why = shootable ? null : this.noShotReason(u.colonistId);
+        const why = shootable || u.shot ? null : this.noShotReason(u.colonistId);
         const ow = this.abilities().findIndex((x) => x.name === 'Overwatch') + 1;
         const shoot = shootable
           ? ', or click a <b>red-framed</b> enemy to shoot (ends the turn).'
           : why
             ? `. <span class="warn">${esc(why.short)}</span> ${why.blocked ? 'Move' : 'Move closer'}, or press <b>${ow}</b> for Overwatch: ${who} shoots the first creature that comes into sight.`
             : '.';
-        html = `${who}: ${acts}${shoot}`;
+        html = `${who}: ${acts}${u.shot ? '. They have taken their shot.' : shoot}`;
+        if (b.nest && !burnProblem(this.c, u.colonistId)) html = `${who} is next to the nest: press <b>${this.abilities().findIndex((x) => x.icon === 'burn') + 1}</b> to set it alight (1 action), or click it.`;
         // A cargo pod within reach is worth a mention, when there is nothing to shoot.
         if (!shootable) {
           const r = moveRange(this.c, u.colonistId);
@@ -917,7 +1071,7 @@ export class App {
     const w = guns[0];
     const d = Math.round(Math.hypot(near.pos.x - u.pos.x, near.pos.y - u.pos.y));
     const full = targetProblem(this.c, colonistId, w, near.id) ?? '';
-    const block = Math.hypot(near.pos.x - u.pos.x, near.pos.y - u.pos.y) <= Math.min(WEAPONS[w].range, st.sight) ? sightBlocker(this.c.map, u.pos, near.pos) : null;
+    const block = Math.hypot(near.pos.x - u.pos.x, near.pos.y - u.pos.y) <= Math.min(WEAPONS[w].range, st.sight) && !standsTall(near) ? sightBlocker(this.c.map, u.pos, near.pos) : null;
     if (block) return { short: `No clear shot: ${lowerFirst(blockerName(this.c, block))} is in the way of the nearest creature (${d} tiles).`, full, blocked: true };
     return { short: `Nothing in range yet: the nearest creature is ${d} tiles away, and the ${WEAPONS[w].name.toLowerCase()} reaches ${WEAPONS[w].range}.`, full, blocked: false };
   }
@@ -926,6 +1080,13 @@ export class App {
   private battleWarning(): string {
     const c = this.c;
     const b = c.battle!;
+    const held = b.units.find((x) => x.carriedBy);
+    if (held) {
+      const who = esc(c.colonists.find((x) => x.id === held.colonistId)!.name.split(' ')[0]);
+      const d = Math.min(held.pos.x, held.pos.y, c.map.w - 1 - held.pos.x, c.map.h - 1 - held.pos.y);
+      const t = Math.max(1, Math.ceil(d / 6));
+      return `A skimmer has ${who}, and leaves the map in ${t} turn${t === 1 ? '' : 's'}. <b>Shoot it</b>: a kill, or a hit to the legs, and it lets go.`;
+    }
     const bleeding = b.units.filter((x) => x.downed && !x.stabilized).sort((p, q) => p.bleed - q.bleed);
     if (bleeding.length) {
       const u = bleeding[0];
@@ -939,10 +1100,23 @@ export class App {
       const bld = c.buildings.find((x) => x.id === id);
       if (bld && !bld.destroyed && (this.gnawed.has(id) || bld.hp * 2 < bld.maxHp)) {
         const name = capitalize(buildingName(c, id));
-        const then = b.attack === 1 ? 'If it falls, the mission is lost.' : 'If it falls, it is gone for good.';
-        return `${name} ${this.gnawed.has(id) ? 'is under attack' : 'is badly damaged'}: ${bld.hp}/${bld.maxHp}. ${then}`;
+        const then = b.attack === 1 || bld.kind === 'beacon' ? 'If it falls, the mission is lost.' : 'If it falls, it is gone for good.';
+        if (b.goal.kind === 'defend' || this.gnawed.has(id)) return `${name} ${this.gnawed.has(id) ? 'is under attack' : 'is badly damaged'}: ${bld.hp}/${bld.maxHp}. ${then}`;
       }
     }
+    const first = (id: string) => esc(c.colonists.find((x) => x.id === id)!.name.split(' ')[0]);
+    const standing = b.units.filter((x) => !x.downed && !x.carriedBy);
+    const under = standing.filter((x) => hillDanger(c).some((p) => samePos(p, x.pos))).map((x) => first(x.colonistId));
+    if (under.length) return `${andList(under)} ${under.length > 1 ? 'stand' : 'stands'} in the <b>red</b>, where the hill comes down next. Move out before you end your turn.`;
+    const inSpores = standing.filter((x) => inCloud(b, x.pos)).map((x) => first(x.colonistId));
+    if (inSpores.length) return `${andList(inSpores)} ${inSpores.length > 1 ? 'are' : 'is'} in a cloud of <b>spores</b>: 2 damage at the end of your turn, and 20 less to hit. Step out of the purple.`;
+    const hill = b.creatures.find((k) => k.species === 'hill' && k.alive);
+    if (hill?.kneeling) return 'The hill is on its knees, and its <b>heart is open</b>. Aim at the head: three times the damage, this turn only.';
+    if (liveCreatures(b).some((k) => k.species === 'skimmer') && standing.length > 1) {
+      const alone = standing.filter((x) => isAlone(b, x)).map((x) => first(x.colonistId));
+      if (alone.length) return `${andList(alone)} ${alone.length > 1 ? 'stand' : 'stands'} alone: a skimmer can take ${alone.length > 1 ? 'either' : 'them'}. Put colonists <b>right next to each other</b>.`;
+    }
+    if ('until' in b.goal && b.turn === b.goal.until) return b.goal.kind === 'nest' ? 'Last turn: at the end of it the nest bursts.' : b.goal.kind === 'ship' ? 'Last turn: hold on, the ship is coming down.' : 'Last turn: hold on, the sun is coming up.';
     return '';
   }
 
@@ -966,6 +1140,7 @@ export class App {
     if (this.tool === 'clear') return `${tool}click the pink thorn to cut it back: it eats the cover walls give. Free, ${pts} left. <b>Esc</b> to put the tool down.`;
     if (this.tool === 'repair') return `${tool}click a damaged building to repair it. <b>Esc</b> to put the tool down.`;
     if (this.tool?.startsWith('drop:')) return `${tool}click clear, level ground inside the dashed line to drop it there. <b>Esc</b> to put it down.`;
+    if (notReady(c)) return `The last mission needs a <b>beacon</b>, to show the ship where to land. Press <b>${this.buildTools().length}</b>, then click clear, level ground inside the dashed line. It is free.`;
     const walls = build.placed.filter((p) => p.kind === 'wall').length;
     const stores = material(c);
     const from = this.c.map.approaches.find((a) => a.id === predictFirstWave(c).approach)!.name;
@@ -1000,10 +1175,10 @@ export class App {
       // The first wave's approach, as things stand now, so building is not blind.
       const p = predictFirstWave(this.c);
       const ap = this.c.map.approaches.find((a) => a.id === p.approach)!;
-      const what = p.wave.creatures.map((g) => `${g.count} ${SPECIES[g.species].name.toLowerCase()}${g.count > 1 ? 's' : ''}`).join(', ');
+      const what = p.wave.creatures.map((g) => counted(g.species, g.count)).join(', ');
       if (this.predicted && this.predicted !== p.approach) this.feed(`What you built changed their way in: the first wave will now come from ${ap.name}.`, 'world');
       this.predicted = p.approach;
-      this.scene.setWaveMarkers(this.c, [{ at: ap.entry[Math.floor(ap.entry.length / 2)], label: `WAVE 1 · turn ${p.wave.turn} · ${what}`, imminent: false }]);
+      this.scene.setWaveMarkers(this.c, [{ at: p.at, label: `${missionDef(this.c.attack).goal.kind === 'nest' ? 'THE NEST' : 'WAVE 1'} · turn ${p.wave.turn} · ${what}`, imminent: false }]);
       return;
     }
     this.predicted = null;
@@ -1015,8 +1190,7 @@ export class App {
       .map((w, i) => ({ w, i }))
       .filter(({ w }) => waveRevealed(b, w))
       .map(({ w, i }) => {
-        const ap = this.c.map.approaches.find((a) => a.id === w.approach)!;
-        const at = ap.entry[Math.floor(ap.entry.length / 2)];
+        const at = w.at;
         const due = w.turn - b.turn;
         const when = this.mode === 'deploy' ? `turn ${w.turn}` : due <= 0 ? 'now' : due === 1 ? 'next turn' : `turn ${w.turn}`;
         const counts = new Map<string, number>();
@@ -1024,7 +1198,7 @@ export class App {
           const sp = b.creatures.find((k) => k.id === id)!.species;
           counts.set(sp, (counts.get(sp) ?? 0) + 1);
         }
-        const what = [...counts].map(([sp, n]) => `${n} ${SPECIES[sp as keyof typeof SPECIES].name.toLowerCase()}${n > 1 ? 's' : ''}`).join(', ');
+        const what = [...counts].map(([sp, n]) => counted(sp as SpeciesId, n)).join(', ');
         return { at, label: `WAVE ${i + 1} · ${when} · ${what}`, imminent: due <= 1 };
       });
     this.scene.setWaveMarkers(this.c, list);
@@ -1090,7 +1264,44 @@ export class App {
         this.play('cargo', 0.1);
         break;
       case 'destroyed':
+      case 'smash':
+      case 'slam':
         this.play('blast');
+        break;
+      case 'kneel':
+        this.play('gnaw');
+        this.play('surface', 0.2);
+        break;
+      case 'rise':
+        this.play('arrive');
+        break;
+      case 'snatch':
+        this.play('bite');
+        if (e.hit) this.play('downed', 0.2);
+        break;
+      case 'taken':
+        this.play('lose');
+        break;
+      case 'dropped':
+      case 'revive':
+      case 'point':
+        this.play('select');
+        break;
+      case 'patch':
+        this.play('place');
+        break;
+      case 'cast':
+        this.play('throw');
+        this.play('surface', 0.4);
+        break;
+      case 'burn':
+        this.play('blast');
+        break;
+      case 'nestgone':
+        this.play('blast', 0.1);
+        break;
+      case 'ship':
+        this.play('drop');
         break;
       case 'phase':
         this.play(e.phase === 'enemy' ? 'world' : 'turn');
@@ -1245,7 +1456,7 @@ export class App {
       case 'up':
         if (battle) {
           const a = this.abilities()[this.padAbility];
-          if (a && !a.disabled) a.run();
+          if (a) this.useAbility(a);
         }
         return;
     }
@@ -1305,7 +1516,7 @@ export class App {
     if (btn === 'up' || btn === 'left') return this.padFocusStep(-1);
     if (btn === 'down' || btn === 'right') return this.padFocusStep(1);
     if (btn === 'a') {
-      const target = focused && focused.tagName === 'BUTTON' ? focused : m.querySelector<HTMLElement>('.btn.primary') ?? items[items.length - 1];
+      const target = focused && focused.tagName === 'BUTTON' ? focused : m.querySelector<HTMLElement>('.btn.primary') ?? m.querySelector<HTMLElement>('.choice') ?? items[items.length - 1];
       target?.click();
       return;
     }
@@ -1430,7 +1641,7 @@ export class App {
     m.innerHTML = `<div class="mbox${cls ? ` ${cls}` : ''}">${html}</div>`;
     m.hidden = false;
     m.querySelectorAll<HTMLButtonElement>('[data-act]').forEach((b) => (b.onclick = () => actions[b.dataset.act!]?.()));
-    if (this.pad?.active) m.querySelector('.btn.primary')?.classList.add('padfocus');
+    if (this.pad?.active) (m.querySelector('.btn.primary') ?? m.querySelector('.choice'))?.classList.add('padfocus');
   }
 
   private closeModal() {
@@ -1481,7 +1692,7 @@ export class App {
     if (this.mode === 'deploy') {
       el.innerHTML = `
         <div class="kicker">Mission ${b.attack} of ${c.totalAttacks} · deployment</div>
-        <div class="main">They are coming for <b>${esc(what)}</b></div>${meter}
+        <div class="main">${esc(this.missionText(b.attack, missionDef(b.attack).order))}</div>${meter}
         <div class="row"><span>Waves on turns</span><b>${b.waves.map((w) => w.turn).join(', ')}</b></div>
         <div class="row"><span>Place everyone inside the dashed line</span></div>`;
       return;
@@ -1490,10 +1701,39 @@ export class App {
     const left = b.creatures.filter((k) => k.alive).length;
     el.innerHTML = `
       <div class="kicker">Mission ${b.attack} of ${c.totalAttacks} · turn ${b.turn}</div>
-      <div class="main">Defend <b>${esc(what)}</b></div>${meter}
+      <div class="main">${esc(this.missionText(b.attack, missionDef(b.attack).order))}</div>${meter}${this.goalRows()}
       <div class="row"><span>${b.phase === 'enemy' ? 'The world moves' : 'Your move'}</span><b>${left} hostile${left === 1 ? '' : 's'} left</b></div>
       <div class="row wave"><span>${nw ? `Next wave: turn ${nw.turn}` : 'No more waves'}</span><b>${nw ? `${nw.creatureIds.length} incoming` : ''}</b></div>
       ${nw ? `<div class="row"><span>${waveRevealed(b, nw) ? `From ${esc(this.c.map.approaches.find((a) => a.id === nw.approach)!.name)}` : 'Approach shown one turn before it arrives'}</span></div>` : ''}`;
+  }
+
+  /** The mission's own counters: turns to go, the nest, who is left, the hill's knees. */
+  private goalRows(): string {
+    const b = this.c.battle!;
+    const row = (k: string, v: string, bad = false) => `<div class="row"><span>${k}</span><b class="${bad ? 'empty' : ''}">${v}</b></div>`;
+    let out = '';
+    if (b.nest) {
+      out += `<div class="meter low"><div style="width:${(100 * b.nest.hp) / b.nest.maxHp}%"></div></div>`;
+      out += row('The nest', `${b.nest.hp} fire${b.nest.hp === 1 ? '' : 's'} to go`);
+    }
+    if ('until' in b.goal) {
+      const n = b.goal.until - b.turn;
+      const what = { sunrise: 'Sunrise', nest: 'The nest bursts', ship: 'The ship lands' }[b.goal.kind];
+      out += row(what, n <= 0 ? 'at the end of this turn' : `in ${n + 1} turns`, b.goal.kind === 'nest' && n < 3);
+    }
+    if (b.goal.kind === 'people') {
+      const safe = b.units.filter((u) => !u.downed).length;
+      const lose = Math.ceil(b.startCount / 2);
+      out += row('Still with you', `${safe} of ${b.startCount}`, safe <= b.startCount - lose + 1);
+      out += row('Lost if', `${lose} are taken or down`);
+    }
+    const hill = b.creatures.find((k) => k.species === 'hill' && k.alive && k.arrived);
+    if (hill) {
+      out += `<div class="meter low"><div style="width:${(100 * hill.hp) / hill.maxHp}%"></div></div>`;
+      out += row('The Walking Hill', `${hill.hp}/${hill.maxHp}`);
+      out += hill.kneeling ? row('Kneeling', 'its heart is open') : row('Damage to its legs', `${hill.legHurt ?? 0} of ${kneelAt(this.c)}, then it kneels`);
+    }
+    return out;
   }
 
   private renderHostiles() {
@@ -1506,7 +1746,7 @@ export class App {
       const targetable = !k.burrowed && this.weaponsFor(k.id).length > 0;
       d.className = `hostile${targetable ? ' targetable' : ''}${k.burrowed ? ' under' : ''}${this.target === k.id ? ' sel' : ''}`;
       d.dataset.id = k.id;
-      const hp = k.burrowed ? '' : `<span class="hp">${Array.from({ length: k.maxHp }, (_, i) => `<i class="${i < k.hp ? 'on' : ''}"></i>`).join('')}</span>`;
+      const hp = k.burrowed ? '' : k.maxHp > 8 ? `<span class="hp long"><i style="width:${(100 * k.hp) / k.maxHp}%"></i></span>` : `<span class="hp">${Array.from({ length: k.maxHp }, (_, i) => `<i class="${i < k.hp ? 'on' : ''}"></i>`).join('')}</span>`;
       d.innerHTML = icon(k.burrowed ? 'burrowed' : k.species, 22) + hp;
       const name = k.burrowed ? 'Something underground' : `${SPECIES[k.species].name} · ${k.hp}/${k.maxHp}`;
       d.setAttribute('aria-label', name);
@@ -1531,14 +1771,14 @@ export class App {
       const u = b?.units.find((x) => x.colonistId === col.id);
       const m = document.createElement('div');
       const done = u && !u.downed && u.actions === 0 && this.mode === 'battle';
-      m.className = `mini${this.selected === col.id ? ' sel' : ''}${col.status === 'dead' ? ' dead' : ''}${u?.downed ? ' down' : ''}${done ? ' done' : ''}`;
+      m.className = `mini${this.selected === col.id ? ' sel' : ''}${col.status !== 'active' ? ' dead' : ''}${u?.downed ? ' down' : ''}${done ? ' done' : ''}`;
       const cv = document.createElement('canvas');
       drawPortrait(cv, col);
       m.appendChild(cv);
       m.insertAdjacentHTML('beforeend', `<div class="hpbar"><div style="width:${(100 * col.hp) / col.maxHp}%"></div></div>`);
       if (u && this.mode === 'battle' && !u.downed) m.insertAdjacentHTML('beforeend', `<div class="ap">${[0, 1].map((i) => `<i class="${i < u.actions ? 'on' : ''}"></i>`).join('')}</div>`);
-      m.title = col.name;
-      if (u && col.status !== 'dead') m.onclick = () => this.select(col.id);
+      m.title = col.status === 'taken' ? `${col.name}: taken` : col.name;
+      if (u && col.status === 'active') m.onclick = () => this.select(col.id);
       strip.appendChild(m);
     }
     root.appendChild(strip);
@@ -1550,22 +1790,28 @@ export class App {
     const cv = document.createElement('canvas');
     drawPortrait(cv, col);
     const info = document.createElement('div');
-    const status = u.downed ? (u.stabilized ? 'Down · stable' : `Down · bleeding out in ${u.bleed}`) : col.retired ? `${ROLES[col.role].name} · cannot fight` : ROLES[col.role].name;
+    const status = u.carriedBy ? 'In a skimmer\'s claws' : u.downed ? (u.stabilized ? 'Down · stable' : `Down · bleeding out in ${u.bleed}`) : col.retired ? `${ROLES[col.role].name} · cannot fight` : ROLES[col.role].name;
     const scars = col.scars.map((s) => `<span class="chip scar" title="${esc(SCARS[s].effect)}">${SCARS[s].name}</span>`).join('');
     info.innerHTML = `<div class="name">${esc(col.name)}</div><div class="role">${esc(status)}</div>
       <div class="hp">${Array.from({ length: col.maxHp }, (_, i) => `<i class="${i < col.hp ? 'on' : ''}"></i>`).join('')}</div>
-      <div class="chips">${u.overwatch ? '<span class="chip tac">overwatch</span>' : ''}${scars}</div>`;
+      <div class="chips">${u.overwatch ? '<span class="chip tac">overwatch</span>' : ''}${(col.perks ?? []).map((x) => `<span class="chip perk" title="${esc(PERKS[x].effect)}">${PERKS[x].name}</span>`).join('')}${scars}</div>`;
     card.append(cv, info);
     root.appendChild(card);
   }
 
-  private abilities(): { name: string; icon: string; sub: string; disabled: boolean; active: boolean; count?: number; run: () => void }[] {
+  private abilities(): { name: string; icon: string; sub: string; disabled: boolean; why: string; active: boolean; count?: number; run: () => void }[] {
     const b = this.c.battle;
     if (!b || !this.selected) return [];
     const u = b.units.find((x) => x.colonistId === this.selected);
-    if (!u || u.downed) return [];
+    if (!u || u.downed || u.carriedBy) return [];
+    const col = this.c.colonists.find((x) => x.id === u.colonistId)!;
+    const who = col.name.split(' ')[0];
     const idle = this.busy || b.phase !== 'player';
-    const st = unitStats(this.c.colonists.find((x) => x.id === u.colonistId)!);
+    // Why nothing at all, or no shooting, can be done now; '' when it can.
+    const wait = idle ? 'Wait: the world is moving.' : u.actions < 1 ? `${who} has no actions left this turn.` : '';
+    const noShot = wait || (u.shot ? `${who} has taken their shot this turn. They can still move.` : '');
+    const st = unitStats(col);
+    const off = (why: string) => ({ disabled: !!why, why });
     const out: ReturnType<App['abilities']> = [];
     for (const w of st.weapons) {
       const def = WEAPONS[w];
@@ -1575,7 +1821,7 @@ export class App {
         name: def.name,
         icon: w,
         sub: def.area ? `${def.category}, lands on a tile, no roll, ${charges ?? 0} left` : def.melee ? `${def.category}, adjacent only` : `${def.category}, range ${def.range}`,
-        disabled: idle || u.actions < 1 || (def.area && (charges ?? 0) <= 0),
+        ...off(noShot || (def.area && (charges ?? 0) <= 0 ? `No ${def.name.toLowerCase()} left for this mission.` : '')),
         active,
         count: def.area ? charges ?? 0 : undefined,
         run: () => {
@@ -1601,8 +1847,8 @@ export class App {
     out.push({
       name: 'Overwatch',
       icon: 'overwatch',
-      sub: 'Keep watch: during the world\'s turn, shoot the first creature that moves into sight (a little less accurate, −15).',
-      disabled: idle || u.actions < 1 || st.weapons.every((w) => WEAPONS[w].area || WEAPONS[w].melee),
+      sub: 'Keep watch: during the world\'s turn, shoot the first creature that moves into sight (a little less accurate, −15, except at flyers).',
+      ...off(noShot || (st.weapons.every((w) => WEAPONS[w].area || WEAPONS[w].melee) ? `${who} has no gun they can use.` : '')),
       active: u.overwatch,
       run: () => void this.run(overwatch(this.c, u.colonistId)),
     });
@@ -1611,10 +1857,47 @@ export class App {
       out.push({
         name: 'Stabilise',
         icon: 'stabilise',
-        sub: `Stop ${this.c.colonists.find((x) => x.id === hurt.colonistId)!.name.split(' ')[0]} bleeding out. 1 action.`,
-        disabled: idle,
+        sub: hasPerk(col, 'medic') && !hurt.revived ? `Get ${this.c.colonists.find((x) => x.id === hurt.colonistId)!.name.split(' ')[0]} back on their feet with 3 health. 1 action.` : `Stop ${this.c.colonists.find((x) => x.id === hurt.colonistId)!.name.split(' ')[0]} bleeding out. 1 action.`,
+        ...off(wait),
         active: false,
         run: () => void this.run(stabilize(this.c, u.colonistId, hurt.colonistId)),
+      });
+    }
+    if (hasPerk(col, 'point_out')) {
+      out.push({
+        name: 'Point out',
+        icon: 'point_out',
+        sub: PERKS.point_out.effect + ' 1 action.',
+        ...off(wait),
+        active: this.aim.kind === 'point',
+        run: () => {
+          this.target = null;
+          this.aim = this.aim.kind === 'point' ? { kind: 'move' } : { kind: 'point' };
+          this.renderAll();
+        },
+      });
+    }
+    if (hasPerk(col, 'patch')) {
+      const p = patchProblem(this.c, u.colonistId);
+      out.push({
+        name: 'Repair',
+        icon: 'repair',
+        sub: 'Mend 4 health of a building next to you. 1 action.',
+        ...off(wait || (typeof p === 'string' ? p : '')),
+        active: false,
+        count: u.patches ?? PATCH_USES,
+        run: () => void this.run(patchBuilding(this.c, u.colonistId)),
+      });
+    }
+    if (b.nest) {
+      out.push({
+        name: 'Burn nest',
+        icon: 'burn',
+        sub: `Set the nest alight, standing next to it. ${b.nest.hp} more to go. 1 action, once a turn each.`,
+        ...off(burnProblem(this.c, u.colonistId) ?? ''),
+        active: false,
+        count: b.nest.hp,
+        run: () => void this.run(burnNest(this.c, u.colonistId)),
       });
     }
     return out;
@@ -1639,7 +1922,7 @@ export class App {
       { tool: 'clear', name: 'Clear thorn', icon: 'clear', cost: 'free', sub: `Cut back the world's growth. Costs ${pts(COSTS.clear.bp)}, no stores.`, disabled: !!noPts(COSTS.clear.bp), why: noPts(COSTS.clear.bp) },
       { tool: 'repair', name: 'Repair', icon: 'repair', cost: st(COSTS.repair.stores), sub: `Click a building: +${REPAIR_HP} HP for ${pts(COSTS.repair.bp)} and ${st(COSTS.repair.stores)}.`, disabled: have < COSTS.repair.stores || left < COSTS.repair.bp, why: have < COSTS.repair.stores ? short(COSTS.repair.stores) : noPts(COSTS.repair.bp) },
     ];
-    for (const kind of DROPPABLE) {
+    for (const kind of beaconDue(c) ? [...DROPPABLE, LAST_DROP] : DROPPABLE) {
       const def = BUILDINGS[kind];
       const exists = c.buildings.some((b) => b.kind === kind);
       const why = exists ? 'Already dropped.' : c.stores < def.cost ? `Needs ${st(def.cost)}; you have ${c.stores}.${c.build?.placed.some((p) => p.kind !== 'clear') ? ' Undo walls or repairs (Z) to get stores back.' : ''}` : '';
@@ -1647,8 +1930,8 @@ export class App {
         tool: `drop:${kind}`,
         name: capitalize(def.name.replace('Xeno ', '')),
         icon: kind,
-        cost: exists ? 'dropped' : st(def.cost),
-        sub: `${def.gives}${def.needs ? ` Needs a ${ROLES[def.needs].name.toLowerCase()}.` : ''} Costs ${st(def.cost)}, no build points. Irreversible.`,
+        cost: exists ? 'dropped' : def.cost ? st(def.cost) : 'free',
+        sub: `${def.gives}${def.needs ? ` Needs a ${ROLES[def.needs].name.toLowerCase()}.` : ''} ${def.cost ? `Costs ${st(def.cost)}, no build points.` : 'Free.'} Irreversible.`,
         disabled: !!why,
         why,
       });
@@ -1700,7 +1983,8 @@ export class App {
     if (this.mode !== 'battle') return;
     const abs = this.abilities();
     this.padAbility = Math.min(this.padAbility, Math.max(0, abs.length - 1));
-    abs.forEach((a, i) => add({ ...a, key: String(i + 1), onClick: a.run }));
+    // Never a dead button: one that cannot be used now is greyed, and says why.
+    abs.forEach((a, i) => add({ ...a, disabled: false, off: a.disabled, sub: a.why ? `${a.sub}\n${a.why}` : a.sub, key: String(i + 1), onClick: () => this.useAbility(a) }));
     if (this.pad.active) bar.querySelectorAll('.ab')[this.padAbility]?.classList.add('padfocus');
   }
 
@@ -1749,7 +2033,7 @@ export class App {
     if (!weapons.includes(this.targetWeapon)) this.targetWeapon = weapons[0];
     const w = this.targetWeapon;
     const sp = SPECIES[k.species];
-    const flags = [k.slowed ? 'slowed' : '', k.blinded > 0 ? 'blind' : '', k.burning ? 'burning' : ''].filter(Boolean).join(', ');
+    const flags = [k.slowed ? 'slowed' : '', k.blinded > 0 ? 'blind' : '', k.burning ? 'burning' : '', k.marked ? 'pointed out' : '', k.kneeling ? 'heart open' : '', k.carrying ? 'carrying someone' : ''].filter(Boolean).join(', ');
     const parts = PART_ORDER.map((part, i) => {
       const bd = shotBreakdown(this.c, this.selected!, w, k.id, part);
       // Say when a hit is enough to kill, not only for the head: a torso hit often is.
@@ -1759,7 +2043,7 @@ export class App {
     }).join('');
     const brk = (part: BodyPart) => {
       const bd = shotBreakdown(this.c, this.selected!, w, k.id, part);
-      return `${PARTS[part].name}: ${bd.parts.map((x) => `<span class="${x.value < 0 ? 'neg' : x.value > 0 && x.label !== 'Aim' ? 'pos' : ''}">${esc(x.label)} ${x.value > 0 && x.label !== 'Aim' ? '+' : ''}${x.value}</span>`).join('')} = <b>${bd.chance}%</b>`;
+      return `<span class="effect">${esc(partEffect(k.species, part))}</span>${PARTS[part].name}: ${bd.parts.map((x) => `<span class="${x.value < 0 ? 'neg' : x.value > 0 && x.label !== 'Aim' ? 'pos' : ''}">${esc(x.label)} ${x.value > 0 && x.label !== 'Aim' ? '+' : ''}${x.value}</span>`).join('')} = <b>${bd.chance}%</b>`;
     };
     p.innerHTML = `
       <h3>${sp.name} · ${k.hp}/${k.maxHp}${flags ? ` · ${flags}` : ''}<span>the roll is honest</span></h3>
@@ -1920,12 +2204,14 @@ export class App {
       for (let y = ZONE.y0; y <= ZONE.y1; y++) for (let x = ZONE.x0; x <= ZONE.x1; x++) if (canStand(c.map, { x, y })) zone.push({ x, y });
       o.zone = zone;
       o.selected = c.battle.units.find((x) => x.colonistId === this.selected)?.pos ?? null;
+      o.danger = hillDanger(c);
       if (this.hover && canDeployAt(c, this.hover, this.selected ?? undefined)) o.cover = this.hover;
     }
     if (this.mode === 'battle' && c.battle && !this.busy && c.battle.phase === 'player') {
       const b = c.battle;
+      o.danger = hillDanger(c);
       const u = b.units.find((x) => x.colonistId === this.selected);
-      if (u && !u.downed) {
+      if (u && !u.downed && !u.carriedBy) {
         o.selected = u.pos;
         if (this.aim.kind === 'move' && u.actions > 0) {
           const r = moveRange(c, u.colonistId);
@@ -1948,6 +2234,8 @@ export class App {
         } else if (this.aim.kind === 'aim') {
           const w = this.aim.weapon;
           o.targets = liveCreatures(b).filter((k) => canTarget(c, u.colonistId, w, k.id)).map((k) => k.pos);
+        } else if (this.aim.kind === 'point') {
+          o.targets = liveCreatures(b).filter((k) => !pointProblem(c, u.colonistId, k.id)).map((k) => k.pos);
         } else if (this.aim.kind === 'throw' && this.hover) {
           o.area = areaTiles(c, this.hover, WEAPONS[this.aim.weapon].radius);
           o.areaValid = canThrow(c, u.colonistId, this.aim.weapon, this.hover);
@@ -1975,7 +2263,7 @@ export class App {
         best = Math.max(best, shotBreakdown(this.c, colonistId, w, k.id, 'torso', false, at).chance);
       }
       if (best < 0) continue;
-      const flanked = !adjacent(at, k.pos) && coverAgainst(this.c.map, k.pos, at) === 0;
+      const flanked = !adjacent(at, k.pos) && !standsTall(k) && coverAgainst(this.c.map, k.pos, at) === 0 && !plated(k, at);
       out.push({ at: k.pos, text: `${best}%`, good: flanked });
     }
     return out;
@@ -1999,6 +2287,20 @@ export class App {
       return null;
     }
     return null;
+  }
+
+  /** What is special about this creature right now, as it affects the selected colonist. */
+  private creatureNow(k: Creature): string {
+    const b = this.c.battle!;
+    const out: string[] = [];
+    const u = b.units.find((x) => x.colonistId === this.selected && !x.downed && !x.carriedBy);
+    if (k.carrying) out.push(`<div class="bad">It has ${esc(this.c.colonists.find((x) => x.id === k.carrying)!.name.split(' ')[0])}.</div>`);
+    if (k.species === 'thornback' && u) out.push(plated(k, u.pos) ? '<div class="bad">Its plates face this colonist: only the legs are soft from here.</div>' : '<div class="good">Its plates do not cover it from here: full damage.</div>');
+    if (k.species === 'hill') out.push(k.kneeling ? '<div class="good">Kneeling. Its heart is open: aim at the head.</div>' : `<div>Damage to its legs: ${k.legHurt ?? 0} of ${kneelAt(this.c)}. Then it kneels.</div>`);
+    if (k.marked) out.push('<div class="good">Pointed out: +20 to hit it this turn.</div>');
+    if (k.slowed) out.push('<div class="good">Slowed.</div>');
+    if (k.blinded > 0) out.push('<div class="good">Blinded.</div>');
+    return out.join('');
   }
 
   /** For the hover tooltip: the selected colonist's chance on this creature, or why there is none. */
@@ -2078,24 +2380,29 @@ export class App {
         }
       }
     }
-    const k = b && this.mode === 'battle' ? liveCreatures(b).find((q) => samePos(q.pos, h)) : null;
+    if (b && (this.mode === 'battle' || this.mode === 'deploy') && hillDanger(c).some((p) => samePos(p, h))) bits.push(`<div class="bad">The hill comes down here next: whoever is on red when you end your turn takes ${SPECIES.hill.attackDamage} damage.</div>`);
+    if (b && inCloud(b, h)) bits.push('<div class="bad">Spores: 2 damage to whoever is here when you end your turn, and 20 less to hit.</div>');
+    const k = b && this.mode === 'battle' ? this.creatureAt(h, true) ?? null : null;
     if (k) {
       const sp = SPECIES[k.species];
       const known = [...this.known].map((id) => ADAPTATIONS.find((a) => a.id === id)!);
       bits.push(k.burrowed
         ? '<b class="world">Something underground</b><span class="muted">It cannot be shot until it surfaces.</span>'
-        : `<b class="world">${sp.name} · ${k.hp}/${k.maxHp}</b><div class="muted">${esc(sp.blurb)}</div>` +
+        : `<b class="world">${sp.name} · ${k.hp}/${k.maxHp}</b><div class="muted">${esc(sp.blurb)}</div><div class="beat"><b>What works:</b> ${esc(sp.beat)}</div>` +
+          this.creatureNow(k) +
           this.shotSummary(k.id) +
           (known.length ? `<div>What you know it has become:</div>${known.map((a) => `<div class="world">${a.name}: ${esc(a.effect)}</div>`).join('')}` : ''));
     } else {
       const t = tileAt(c.map, h.x, h.y);
-      const u = b?.units.find((q) => samePos(q.pos, h));
+      const u = b?.units.find((q) => samePos(q.pos, h) && !q.carriedBy);
       if (u && (this.mode === 'battle' || this.mode === 'deploy')) {
         const col = c.colonists.find((q) => q.id === u.colonistId)!;
         bits.push(`<b>${esc(col.name)}</b><div class="muted">${ROLES[col.role].name} · ${col.hp}/${col.maxHp}</div>`);
         if (u.downed && this.selected && b?.units.some((q) => q.colonistId === this.selected && adjacent(q.pos, h))) bits.push('<div>Click to stabilise.</div>');
       }
-      if (t.buildingId) {
+      if (t.buildingId === NEST_ID && b?.nest) {
+        bits.push(`<b class="world">The nest · ${b.nest.hp} fires to go</b><div class="muted">Bullets do nothing to it. Stand next to it and burn it: one action, once a turn for each colonist.</div>`);
+      } else if (t.buildingId) {
         const bld = c.buildings.find((q) => q.id === t.buildingId)!;
         bits.push(`<b>${BUILDINGS[bld.kind].name} · ${bld.hp}/${bld.maxHp}</b><div class="muted">${esc(BUILDINGS[bld.kind].gives)}</div>`);
       }

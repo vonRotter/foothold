@@ -262,3 +262,28 @@ kbd { font: 12px var(--mono); color: var(--muted); }
 .padfocus { outline: 3px solid var(--tac) !important; outline-offset: 2px; }
 .padlegend { display: grid; grid-template-columns: auto auto; gap: 2px 10px; padding: 6px 10px; background: var(--panel); border: 1px solid var(--line); font-size: 13px; color: var(--muted); }
 .padlegend .pk { color: var(--tac); font: 600 12px var(--mono); text-align: right; }
+
+/* ---------------------------------------------------------------- the longer campaign */
+.meet { display: flex; gap: 14px; align-items: center; border: 1px solid var(--world-deep); background: rgba(208, 84, 154, 0.09); padding: 10px 14px; margin: 10px 0; }
+.meet .mug { color: var(--world); flex: none; }
+.meet .mug .icon { width: 58px; height: 58px; }
+.meet .kicker { color: var(--world); }
+.meet p { margin: 3px 0 0; }
+.beat b { color: var(--good); }
+.choices { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 12px 0; }
+.choice { display: flex; flex-direction: column; align-items: center; gap: 6px; text-align: center; padding: 18px 14px; min-height: 150px; border: 1px solid var(--line-strong); background: rgba(224, 122, 46, 0.08); color: var(--text); font: inherit; cursor: pointer; }
+.choice .icon { color: var(--colony); width: 40px; height: 40px; }
+.choice b { font-size: 18px; }
+.choice span { color: var(--muted); }
+.choice:hover, .choice:focus-visible, .choice.padfocus { border-color: var(--colony); background: rgba(224, 122, 46, 0.2); outline: none; box-shadow: 0 0 0 2px var(--colony); }
+.mbox td.good { color: var(--good); }
+.chip.perk { border-color: var(--colony); color: #ffc79a; }
+.hostile .hp.long { width: 100%; height: 6px; background: rgba(255, 255, 255, 0.15); }
+.hostile .hp.long i { display: block; height: 100%; background: var(--world); margin: 0; }
+.breakdown .effect { display: block; color: var(--muted); margin: 0; }
+.mbox.ending.won { border-top-color: var(--colony); }
+.mbox.ending .quiet { font-size: 17px; line-height: 1.45; color: var(--text); margin: 6px 0 12px; }
+@media (max-width: 560px) { .choices { grid-template-columns: 1fr; } .choice { min-height: 0; } }
+
+.pips.long { display: inline-block; width: 120px; height: 9px; background: rgba(0, 0, 0, 0.55); border: 1px solid rgba(255, 255, 255, 0.35); }
+.pips.long b { display: block; height: 100%; background: var(--world); }
