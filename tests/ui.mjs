@@ -398,8 +398,14 @@ check(/wall/i.test(blockMsg) && /lean/i.test(blockMsg) && !/Out of range/.test(b
 const toastBox = await rect('#toast');
 const hintBox = await rect('#hint');
 check(!!toastBox && (!hintBox || toastBox.y1 <= hintBox.y0), 'the toast sits above the hint line', `${JSON.stringify(toastBox)} vs ${JSON.stringify(hintBox)}`);
-await wait(3500);
-check(await app(() => !document.getElementById('toast').hidden), 'the toast is still there after 3.5 seconds');
+// (timed in the page from when it came up: on a slow machine the questions above can take longer than its six seconds)
+await page.keyboard.press('1');
+const toastStays = await app(() => new Promise((done) => {
+  const a = window.foothold;
+  const look = () => { const age = performance.now() - a.toastAt; if (age >= 3500) done({ age: Math.round(age), hidden: document.getElementById('toast').hidden }); else setTimeout(look, 50); };
+  look();
+}));
+check(!toastStays.hidden && toastStays.age < 6000, 'the toast is still there after 3.5 seconds', JSON.stringify(toastStays));
 await wait(3000);
 check(await app(() => document.getElementById('toast').hidden), 'and gone after about six');
 await page.keyboard.press('1');
