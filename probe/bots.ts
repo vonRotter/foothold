@@ -45,7 +45,7 @@ import {
   throwArea,
   unitStats,
 } from '../src/sim/combat';
-import { SPECIES, WEAPONS } from '../src/sim/data';
+import { HEARING, SPECIES, WEAPONS } from '../src/sim/data';
 import { CENTER, adjacent, chebyshev, coverAgainst, dist, samePos } from '../src/sim/map';
 import { goalTiles, rankApproaches } from '../src/sim/mind';
 import { reach } from '../src/sim/path';
@@ -153,6 +153,8 @@ export function guard(c: Campaign) {
 export interface Sense {
   /** While something digs, stays near what it wants, and ends the turn on Overwatch: it can only be shot once it comes up. */
   watch: boolean;
+  /** Against Rootcrawlers: one colonist makes a little noise among friends who wait in silence ('one'), nobody does (undefined), or everyone moves about all the time ('all'). */
+  noise?: 'one' | 'all';
   /** Legs, sides, and explosives against Thornbacks; otherwise always the body. */
   flank: boolean;
   /** Stands next to someone while there are Skimmers about. */
@@ -164,7 +166,7 @@ export interface Sense {
   /** Moves at all, for a better shot or a safer place. */
   moves: boolean;
 }
-export const FULL: Sense = { watch: true, flank: true, pairs: true, spread: true, kneel: true, moves: true };
+export const FULL: Sense = { watch: true, noise: 'one', flank: true, pairs: true, spread: true, kneel: true, moves: true };
 
 /**
  * An average player: knows the goal, moves, takes cover, and picks good shots, but remembers what
@@ -384,6 +386,17 @@ function play(c: Campaign, id: string, S: Sense) {
   if (!isUp()) return;
   const shot = bestShot(c, id, S);
   const thr = bestThrow(c, id, S);
+  // Something digs, or stands there in its closed shell: whoever knows better keeps quiet, and waits for it.
+  if (S.watch && (shot?.v ?? 0) < 0.35 && (thr?.v ?? 0) < 0.35 && liveCreatures(b).some((k) => k.species === 'rootcrawler')) {
+    const bait = b.units.find((x) => !x.downed && !x.carriedBy && c.colonists.find((q) => q.id === x.colonistId)!.hp > 3);
+    if (S.noise && u.actions === 2 && !u.noise && (S.noise === 'all' || bait === u) && liveCreatures(b).some((k) => k.burrowed && dist(k.pos, u.pos) <= HEARING + 4)) {
+      // a short walk to where most friends can cover the spot, and not on top of what they want
+      const worth = (p: Vec) => placeValue(c, u, p, S, walkTo) + 0.5 * b.units.filter((o) => o !== u && !o.downed && dist(o.pos, p) <= 7).length + 0.15 * Math.min(6, dist(p, targetCentre(c)));
+      const d = moveRange(c, id).walk.sort((p, q) => worth(q) - worth(p))[0];
+      if (d) do_moveUnit(c, id, d);
+    }
+    return void do_overwatch(c, id);
+  }
   if (thr && thr.v > (shot?.v ?? 0) + 0.2) do_throwArea(c, id, thr.w, thr.at);
   else if (shot && (shot.v > 0.12 || !walkTo)) do_fire(c, id, shot.w, shot.k, shot.part);
   if (!isUp()) return;

@@ -189,6 +189,10 @@ export interface Creature {
   kneeling?: boolean;
   /** A Rootcrawler in the moment it breaks the surface: shots from Overwatch find its underside. */
   soft?: boolean;
+  /** A Rootcrawler: enemy turns it can still stay underground before it has to come up for air. */
+  air?: number;
+  /** A Rootcrawler that has come up: the colonist whose noise it followed. */
+  hunts?: string | null;
   /** The Walking Hill: where its middle will stand after its next step. Shown to the player. */
   next?: Vec | null;
 }
@@ -210,6 +214,8 @@ export interface UnitState {
   stabilized: boolean;
   charges: Partial<Record<WeaponId, number>>;
   everDowned: boolean;
+  /** How loud they have been this turn (NOISE in data.ts). Rootcrawlers follow it. */
+  noise?: number;
   /** In a Skimmer's claws: this creature's id. */
   carriedBy?: string | null;
   /** Moved, or shot, this turn (for what they have learned). */

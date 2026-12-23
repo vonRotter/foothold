@@ -190,13 +190,13 @@ export const SPECIES: Record<SpeciesId, SpeciesDef> = {
     name: 'Rootcrawler',
     hp: 7,
     mobility: 4,
-    attackDamage: 3,
+    attackDamage: 2,
     attackAim: 75,
     gnaw: 3,
     ranged: null,
     burrows: true,
-    blurb: 'Moves underground, so walls do not stop it. Cannot be shot until it comes up.',
-    beat: 'Wait for it: put colonists on Overwatch near what it wants. As it breaks the surface its soft underside shows, and their shots do double damage. A moment later its shell is closed again.',
+    blurb: 'Digs under walls, blind, and follows the loudest colonist it hears: shots first, then running, then walking. If it hears no one, it digs for what they came for. After each turn above ground it digs in again.',
+    beat: 'Set a trap: let one colonist make noise, and keep the others on Overwatch around them, which is silent. As it comes up its soft underside shows, and their shots do double damage. Then its shell closes, and bullets do 1.',
   },
   thornback: {
     id: 'thornback',
@@ -256,6 +256,14 @@ export const SPECIES: Record<SpeciesId, SpeciesDef> = {
   },
 };
 
+/** How loud a colonist is in their own turn: the loudest thing they did counts. Waiting, and Overwatch, are silent. */
+export const NOISE = { step: 1, run: 2, shot: 3 } as const;
+/** How far away a Rootcrawler underground hears, in tiles. */
+export const HEARING = 14;
+/** Turns a Rootcrawler can stay underground before it has to come up for air. */
+export const AIR = 6;
+/** How far a Rootcrawler that is up goes after whoever it followed. */
+export const HUNT_RANGE = 8;
 /** What a shot from Overwatch does to a Rootcrawler as it breaks the surface, times the usual. */
 export const SOFT_FACTOR = 2;
 /** How near a colonist a Sporecaster lets anyone come before it backs away, and how far it throws. */
@@ -511,12 +519,12 @@ export const MISSION_DEFS: Record<number, MissionDef> = {
     sky: 'rain',
     goal: { kind: 'defend' },
     order: 'Defend {target}.',
-    brief: 'Something is digging. Walls will not stop it. Stop every one of them, and the mission is yours.',
+    brief: 'Something is digging, and it listens. Walls will not stop it, but noise will lead it. Stop every one of them, and the mission is yours.',
     meet: 'rootcrawler',
     waves: [
-      { turn: 1, from: 'first', creatures: [{ species: 'grazer', count: 3 }] },
-      { turn: 2, from: 'second', creatures: [{ species: 'rootcrawler', count: 3 }] },
-      { turn: 4, from: 'first', creatures: [{ species: 'grazer', count: 2 }, { species: 'rootcrawler', count: 3 }] },
+      { turn: 1, from: 'first', out: 2, creatures: [{ species: 'rootcrawler', count: 3 }] },
+      { turn: 2, from: 'second', creatures: [{ species: 'grazer', count: 3 }] },
+      { turn: 4, from: 'second', out: 2, creatures: [{ species: 'rootcrawler', count: 3 }] },
     ],
   },
   3: {
@@ -609,7 +617,7 @@ export const PERKS: Record<PerkId, PerkDef> = {
   fuel: { id: 'fuel', role: 'engineer', name: 'Big tank', effect: 'The flamer works five times instead of two, and reaches 2 tiles further.' },
   patch: { id: 'patch', role: 'engineer', name: 'Quick repair', effect: 'New action in battle, twice a mission: stand next to a building and mend 4 of its health.' },
   medic: { id: 'medic', role: 'xenobiologist', name: 'Field medic', effect: 'Stabilise puts a downed colonist back on their feet with 3 health, once each per mission.' },
-  point_out: { id: 'point_out', role: 'xenobiologist', name: 'Point out', effect: 'New action: point at a creature. Until the turn ends, everyone has +20 to hit it, and its plates do not help it.' },
+  point_out: { id: 'point_out', role: 'xenobiologist', name: 'Point out', effect: 'New action: point at a creature. Until the turn ends, everyone has +20 to hit it, and its plates or shell do not help it.' },
   tough: { id: 'tough', role: null, name: 'Thick skin', effect: 'Everyone gets 2 more health.' },
   swift: { id: 'swift', role: null, name: 'Know the ground', effect: 'Everyone walks 1 tile further with each move.' },
 };

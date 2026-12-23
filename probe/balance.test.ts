@@ -139,7 +139,9 @@ describe('probe', () => {
     console.log(`\nWhat each habit costs, in the mission that meets it (${SEEDS} seeds; a colony without losses, nothing learned)`);
     console.log('Mission 2, Rootcrawlers:');
     if (ONLY(2)) mission(2, 'plays with sense, but never uses Overwatch', sensible({ watch: false }));
-    if (ONLY(2)) mission(2, 'near what they want, on Overwatch', sensible());
+    if (ONLY(2)) mission(2, 'waits on Overwatch, but everyone keeps moving', sensible({ noise: 'all' }));
+    if (ONLY(2)) mission(2, 'waits on Overwatch, all quiet', sensible({ noise: undefined }));
+    if (ONLY(2)) mission(2, 'waits on Overwatch, and one makes noise', sensible());
     console.log('Mission 3, Thornbacks:');
     if (ONLY(3)) mission(3, 'stands still, shoots the body', stationary);
     if (ONLY(3)) mission(3, 'plays with sense, but always shoots their body', sensible({ flank: false }));

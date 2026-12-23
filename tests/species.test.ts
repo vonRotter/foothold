@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { campaignOver, canDrop, concludeAttack, dropBuilding, finishBuildPhase, learn, newCampaign, nextOffer, notReady } from '../src/sim/campaign';
 import * as C from '../src/sim/combat';
-import { FALL_DAMAGE, HILL_KNEEL, MISSION_DEFS, SOFT_FACTOR, SPECIES, SPORE_DAMAGE, TOTAL_ATTACKS } from '../src/sim/data';
+import { AIR, FALL_DAMAGE, HILL_KNEEL, MISSION_DEFS, NOISE, SOFT_FACTOR, SPECIES, SPORE_DAMAGE, TOTAL_ATTACKS } from '../src/sim/data';
 import { chebyshev, dist, tileAt } from '../src/sim/map';
 import { chooseIntent } from '../src/sim/mind';
 import type { AttackSummary, Campaign, Creature, SpeciesId, Vec } from '../src/sim/types';
@@ -99,10 +99,91 @@ describe('Rootcrawlers', () => {
       if (!hit || k.burrowed) continue;
       seen += 1;
       const later = C.shotBreakdown(c, us[0].colonistId, 'rifle', k.id, 'torso', true);
-      expect(hit.damage).toBe(later.damage * SOFT_FACTOR);
+      expect(later.damage).toBe(1); // the shell is closed again
+      k.soft = true;
+      expect(hit.damage).toBe(C.shotBreakdown(c, us[0].colonistId, 'rifle', k.id, 'torso', true).damage);
+      k.soft = false;
+      expect(hit.damage).toBeGreaterThanOrEqual(2 * SOFT_FACTOR);
       expect(k.soft).toBe(false);
     }
     expect(seen).toBeGreaterThan(3);
+  });
+
+  const digger = (c: Campaign, more = {}) => alone(c, 'rootcrawler', { x: 24, y: 12 }, { burrowed: true, air: AIR, ...more });
+
+  it('follow the loudest colonist they hear, and the nearest of two just as loud', () => {
+    const c = at(2, 1);
+    const k = digger(c);
+    const us = put(c, [{ x: 20, y: 18 }, { x: 27, y: 19 }, { x: 24, y: 20 }, { x: 24, y: 40 }]);
+    expect(C.hears(c, k)).toBeNull();
+    us[2].noise = NOISE.step;
+    expect(C.hears(c, k)).toBe(us[2]);
+    us[1].noise = NOISE.shot;
+    us[0].noise = NOISE.run;
+    expect(C.hears(c, k)).toBe(us[1]);
+    us[0].noise = NOISE.shot;
+    us[1].pos = { x: 24, y: 16 };
+    expect(C.hears(c, k)).toBe(us[1]);
+    us[3].noise = NOISE.shot; // too far away to be heard
+    us[0].noise = us[1].noise = us[2].noise = 0;
+    expect(C.hears(c, k)).toBeNull();
+    // asking what a move would do changes nothing
+    expect(C.hears(c, k, { id: us[3].colonistId, pos: { x: 24, y: 18 }, noise: NOISE.run })).toBe(us[3]);
+    expect(us[3].pos).toEqual({ x: 24, y: 40 });
+    // up on the ground it has eyes
+    k.burrowed = false;
+    us[1].noise = NOISE.shot;
+    expect(C.hears(c, k)).toBeNull();
+  });
+
+  it('hear a walk, a run, and a shot, but not Overwatch, and forget it by the next turn', () => {
+    const c = at(2, 1);
+    digger(c, { pos: { x: 2, y: 2 } });
+    const us = put(c, [{ x: 20, y: 18 }, { x: 27, y: 19 }, { x: 24, y: 20 }, { x: 30, y: 30 }]);
+    C.overwatch(c, us[0].colonistId);
+    expect(us[0].noise ?? 0).toBe(0);
+    const r = C.moveRange(c, us[1].colonistId);
+    C.moveUnit(c, us[1].colonistId, r.walk[0]);
+    expect(us[1].noise).toBe(NOISE.step);
+    C.moveUnit(c, us[2].colonistId, C.moveRange(c, us[2].colonistId).dash[0]);
+    expect(us[2].noise).toBe(NOISE.run);
+    C.endTurn(c);
+    expect(us.map((u) => u.noise ?? 0)).toEqual([0, 0, 0, 0]);
+  });
+
+  it('can be led away from what they came for', () => {
+    const end = (noise: number) => {
+      const c = at(2, 3);
+      const k = digger(c, { pos: { x: 24, y: 10 } });
+      const us = put(c, [{ x: 14, y: 14 }, ...FAR.slice(1)]);
+      us[0].noise = noise;
+      C.endTurn(c);
+      return k.pos.x;
+    };
+    expect(end(NOISE.run)).toBeLessThan(end(0));
+  });
+
+  it('close their shell to bullets, not to blasts, and dig in again after a turn above ground', () => {
+    const c = at(2, 1);
+    const k = alone(c, 'rootcrawler', { x: 24, y: 14 }, { hp: 40, maxHp: 40 });
+    const us = put(c, [{ x: 24, y: 17 }, ...FAR.slice(1)]);
+    expect(C.shelled(k)).toBe(true);
+    for (const part of ['torso', 'head', 'legs'] as const) expect(C.shotBreakdown(c, us[0].colonistId, 'rifle', k.id, part).damage).toBe(1);
+    k.marked = true;
+    expect(C.shelled(k)).toBe(false);
+    k.marked = false;
+    C.endTurn(c);
+    expect(k.burrowed).toBe(true);
+    expect(k.air).toBe(AIR);
+  });
+
+  it('come up for air sooner or later, however long they are led about', () => {
+    const c = at(2, 1);
+    const k = digger(c, { air: 1 });
+    const us = put(c, [{ x: 24, y: 23 }, ...FAR.slice(1)]);
+    us[0].noise = NOISE.run;
+    C.endTurn(c);
+    expect(k.burrowed).toBe(false);
   });
 });
 

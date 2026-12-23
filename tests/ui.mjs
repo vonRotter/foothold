@@ -584,9 +584,12 @@ for (let n = 1; n <= 6; n++) {
       const a = window.foothold;
       const b = a.c.battle;
       const u = b.units[0];
-      const k = m.liveCreatures(b).find((q) => !q.burrowed);
-      k.pos = { x: u.pos.x, y: u.pos.y - 9 };
+      // This mission opens with diggers only: for the numbers, look at one as if it were up.
+      const k = { ...m.liveCreatures(b)[0], burrowed: false, pos: { x: u.pos.x, y: u.pos.y - 9 } };
+      const real = b.creatures;
+      b.creatures = [k];
       const bd = m.shotBreakdown(a.c, u.colonistId, 'rifle', k.id, 'head');
+      b.creatures = real;
       return { chance: bd.chance, parts: bd.parts.map((q) => q.label) };
     });
     const without = await odds();
@@ -600,6 +603,23 @@ for (let n = 1; n <= 6; n++) {
     await page.selectOption('#set-help', 'off');
     await page.click('#modal [data-act="apply"]');
     await wait(200);
+    // Diggers: whom they hear is on their label, on a line across the ground, and in the hint.
+    const ears = () => app(() => { const a = window.foothold; return { labels: [...document.querySelectorAll('.unit-label')].map((x) => x.textContent).join(' | '), hint: document.getElementById('hint').textContent }; });
+    await app(() => { const b = window.foothold.c.battle; b.creatures.filter((k) => k.arrived && k.alive && k.burrowed).forEach((k, i) => (k.pos = { x: 22 + 3 * i, y: 12 })); window.foothold.scene.sync(window.foothold.c); window.foothold.renderAll(); });
+    const quiet = await ears();
+    check(/hears no one/.test(quiet.labels) && /hears no one/.test(quiet.hint) && !/♪/.test(quiet.labels), 'while everyone is silent, the diggers hear no one', quiet.labels);
+    const walker = await app(() => { const a = window.foothold; const u = a.c.battle.units.find((x) => !x.downed); a.select(u.colonistId); return { id: u.colonistId, name: a.c.colonists.find((x) => x.id === u.colonistId).name.split(' ')[0] }; });
+    const to = await app(async (id) => { const m = await import('/src/sim/combat.ts'); const a = window.foothold; const t = m.moveRange(a.c, id).walk.sort((p, q) => p.y - q.y)[0]; a.scene.focus(t, true); return t; }, walker.id);
+    await frames(4);
+    const spot = await app((t) => window.foothold.scene.screenOf(window.foothold.c, t), to);
+    await page.mouse.move(spot.x, spot.y);
+    await wait(200);
+    check(/Walking is heard/.test(await text('#tooltip')) && /would follow/.test(await text('#tooltip')), 'before a move, the card says whether the diggers would follow', (await text('#tooltip')).slice(0, 160));
+    await app(async ({ id, to }) => { const m = await import('/src/sim/combat.ts'); await window.foothold.run(m.moveUnit(window.foothold.c, id, to)); }, { id: walker.id, to });
+    await wait(300);
+    const loud = await ears();
+    check(loud.labels.includes(`hears ${walker.name}`) && /♪ heard/.test(loud.labels) && loud.hint.includes(walker.name), 'after a walk, they hear the one who walked', `${loud.labels} · ${loud.hint.slice(0, 80)}`);
+    await page.screenshot({ path: `${SHOTS}diggers.png` });
   }
   if (n === 4) {
     // Someone is carried off: the hint leads with it, and hitting the legs brings them down.

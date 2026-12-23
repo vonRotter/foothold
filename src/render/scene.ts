@@ -4,7 +4,7 @@ import { ROLES, WEAPONS } from '../sim/data';
 import { CENTER, COLONY_RADIUS, MAP_SIZE, chebyshev, inBounds, tileAt } from '../sim/map';
 import type { Building, Campaign, Creature, Vec } from '../sim/types';
 import type { Sky } from '../sim/data';
-import { nestTiles } from '../sim/combat';
+import { hears, nestTiles } from '../sim/combat';
 import { PAL, lookOf } from './palette';
 import { WORLD_TIME, instanced, modelObject, type Assets, type FileKey, type Model, type Treatment } from './assets';
 import { SURFACE, groundMaterial, groundPicture, grassTufts, spores } from './look';
@@ -36,6 +36,8 @@ export interface OverlaySpec {
   selected?: Vec | null;
   targets?: Vec[];
   cover?: Vec | null; // show cover shields around this tile
+  /** What each creature underground is heading for: a colonist it hears, or (heard: false) what they came for. */
+  digs?: { from: Vec; to: Vec; heard: boolean }[];
   /** Where ending the turn will hurt: under the Walking Hill's next step. */
   danger?: Vec[];
 }
@@ -59,6 +61,9 @@ function hash(n: number): number {
   x = Math.imul(x ^ (x >>> 13), 0xc2b2ae35) >>> 0;
   return ((x ^ (x >>> 16)) >>> 0) / 4294967296;
 }
+
+/** A colonist's label while something underground is listening: silent, a walk, a run, a shot. */
+const NOISE_NAME = ['', '♪ heard', '♪♪ loud', '♪♪♪ very loud'];
 
 const COLONY_ORANGE = 0xe07a2e;
 /** What comes out of each species when it is hit. */
@@ -924,14 +929,22 @@ export class Scene3D {
     this.labels.delete(id);
   }
 
-  refreshLabels(c: Campaign) {
+  /** `moving`: the world's turn is being shown, and what is heard next turn is not known yet. */
+  refreshLabels(c: Campaign, moving = false) {
     const b = c.battle;
     if (!b) return;
+    const listening = !moving && b.creatures.some((k) => k.alive && k.arrived && k.burrowed);
     for (const [id, l] of this.labels) {
       const k = b.creatures.find((x) => x.id === id);
       if (k) {
         if (k.burrowed) {
-          l.el.innerHTML = '<span class="tag">underground</span>';
+          if (moving) {
+            l.el.innerHTML = '<span class="tag">underground</span>';
+            continue;
+          }
+          const u = hears(c, k);
+          const who = u ? c.colonists.find((x) => x.id === u.colonistId)!.name.split(' ')[0] : '';
+          l.el.innerHTML = `<span class="tag">${who ? `hears ${who}` : 'hears no one'}${k.slowed ? ' · slowed' : ''}</span>`;
           continue;
         }
         const flags = [k.slowed ? 'slowed' : '', k.blinded > 0 ? 'blind' : '', k.burning ? 'burning' : '', k.marked ? 'pointed out' : '', k.kneeling ? 'heart open' : ''].filter(Boolean);
@@ -942,7 +955,8 @@ export class Scene3D {
       const col = c.colonists.find((x) => x.id === id);
       if (u && col) {
         const status = u.downed ? `<span class="tag danger">${u.stabilized ? 'stable' : `bleeding ${u.bleed}`}</span>` : u.carriedBy ? '<span class="tag danger">taken!</span>' : u.overwatch ? '<span class="tag">overwatch</span>' : '';
-        l.el.innerHTML = pips(col.hp, col.maxHp, 'colony') + status;
+        const noise = listening && !u.downed && !u.carriedBy ? NOISE_NAME[u.noise ?? 0] : '';
+        l.el.innerHTML = pips(col.hp, col.maxHp, 'colony') + status + (noise ? `<span class="tag loud">${noise}</span>` : '');
       }
     }
   }
@@ -1176,6 +1190,32 @@ export class Scene3D {
     addTiles(o.marks, PAL.buildingTrim, 0.35, 0.05);
     if (o.preview) addTiles(o.preview.tiles, o.preview.valid ? PAL.zone : PAL.danger, 0.55, 0.06);
     addTiles(o.incoming, PAL.danger, 0.3, 0.04);
+    for (const d of o.digs ?? []) {
+      // It digs in a straight line under everything, so the line is drawn over everything.
+      const color = d.heard ? 0xffd166 : 0xff8a7a;
+      const a = this.world(c, d.from, 0.25);
+      const z = this.world(c, d.to, 0.25);
+      const far = a.distanceTo(z);
+      const n = Math.max(1, Math.floor(far / 0.8));
+      const dashes = new THREE.InstancedMesh(new THREE.PlaneGeometry(0.1, 0.45).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color, depthTest: false, transparent: true, opacity: 0.9 }), n);
+      const at = new THREE.Object3D();
+      for (let i = 0; i < n; i++) {
+        at.position.lerpVectors(a, z, (i + 0.5) / n);
+        at.lookAt(z);
+        at.updateMatrix();
+        dashes.setMatrixAt(i, at.matrix);
+      }
+      dashes.renderOrder = 6;
+      this.overlay.add(dashes);
+      if (!d.heard) continue;
+      // Rings like sound spreading, round whoever it hears.
+      for (const r of [0.55, 0.8, 1.05]) {
+        const ring = new THREE.Mesh(new THREE.RingGeometry(r, r + 0.05, 32).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 1.15 - r * 0.7, depthTest: false }));
+        ring.position.copy(this.world(c, d.to, 0.08));
+        ring.renderOrder = 5;
+        this.overlay.add(ring);
+      }
+    }
     if (o.outline) {
       const { x0, y0, x1, y1 } = o.outline;
       const pts = [
@@ -1327,6 +1367,16 @@ export class Scene3D {
           this.puff(g.position, 0.5, 0x6a5238);
           this.effects.nudge(0.35);
           await this.tween(0.35, (k) => (g.position.y = this.height(c, e.at) - 0.6 * (1 - k)));
+          break;
+        }
+        case 'dig': {
+          const g = this.units.get(e.id);
+          if (!g) break;
+          this.puff(g.position, 0.5, 0x6a5238);
+          const y = g.position.y;
+          await this.tween(0.3, (k) => (g.position.y = y - 0.6 * k));
+          g.position.y = y;
+          setBurrowed(g, true);
           break;
         }
         case 'shot':

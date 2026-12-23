@@ -61,6 +61,8 @@ import {
   burnNest,
   burnProblem,
   hasPerk,
+  digsFor,
+  hears,
   hillDanger,
   inCloud,
   isAlone,
@@ -71,6 +73,7 @@ import {
   patchBuilding,
   patchProblem,
   plated,
+  shelled,
   pointOut,
   pointProblem,
   standsTall,
@@ -79,7 +82,7 @@ import {
   waveSchedule,
   type BattleEvent,
 } from '../sim/combat';
-import { ADAPTATIONS, BUILDINGS, COSTS, DROPPABLE, LAST_DROP, PARTS, PART_ORDER, PATCH_USES, PERKS, REPAIR_HP, ROLES, SCARS, SPECIES, WEAPONS, missionDef, partEffect } from '../sim/data';
+import { ADAPTATIONS, BUILDINGS, COSTS, DROPPABLE, HEARING, LAST_DROP, NOISE, PARTS, PART_ORDER, PATCH_USES, PERKS, REPAIR_HP, ROLES, SCARS, SPECIES, WEAPONS, missionDef, partEffect } from '../sim/data';
 import { CENTER, COLONY_RADIUS, adjacent, coverAgainst, inColony, samePos, sightBlocker, tileAt } from '../sim/map';
 import { chooseIntent, dissectionReport, nestSite } from '../sim/mind';
 import { canStand, pathTo, reach } from '../sim/path';
@@ -528,7 +531,7 @@ export class App {
         this.updateWaveMarkers();
         this.renderHint();
       }
-      this.scene.refreshLabels(this.c);
+      this.scene.refreshLabels(this.c, true);
       this.renderObjective();
       this.renderHostiles();
       this.renderSquad();
@@ -1041,7 +1044,7 @@ export class App {
       const who = col?.name.split(' ')[0] ?? '';
       if (this.busy || b.phase !== 'player') html = 'The world is moving…';
       else if (this.target) html = ''; // The target panel says what to do and covers this spot.
-      else if (this.aim.kind === 'point') html = `Click a creature: until the turn ends everyone has +20 to hit it, and its plates do not help it. <b>Esc</b> or right-click to cancel.`;
+      else if (this.aim.kind === 'point') html = `Click a creature: until the turn ends everyone has +20 to hit it, and its plates or shell do not help it. <b>Esc</b> or right-click to cancel.`;
       else if (this.aim.kind === 'throw') html = `Click a tile within ${col ? weaponRange(col, this.aim.weapon) : WEAPONS[this.aim.weapon].range} tiles to throw. <b>Esc</b> or right-click to cancel.`;
       else if (!u || !col) html = 'Select a colonist: click them or press <b>Tab</b>.';
       else if (u.carriedBy) html = `<span class="warn">A skimmer has ${who}.</span> With someone else, hit its legs: it sets them down. Kill it, and they fall: 2 damage. <b>Tab</b> for the next colonist.`;
@@ -1141,6 +1144,13 @@ export class App {
     if (liveCreatures(b).some((k) => k.species === 'skimmer') && standing.length > 1) {
       const alone = standing.filter((x) => isAlone(b, x)).map((x) => first(x.colonistId));
       if (alone.length) return `${andList(alone)} ${alone.length > 1 ? 'stand' : 'stands'} alone: a skimmer can take ${alone.length > 2 ? 'any of them' : alone.length > 1 ? 'either of them' : 'them'}. Put colonists <b>right next to each other</b>.`;
+    }
+    const digging = liveCreatures(b).filter((k) => k.burrowed);
+    if (digging.length) {
+      const bait = [...new Set(digging.map((k) => hears(c, k)?.colonistId).filter((x): x is string => !!x))].map(first);
+      return bait.length
+        ? `Something is digging towards <b>${andList(bait)}</b>, the loudest it can hear. Let the others wait in silence, on <b>Overwatch</b>: as it comes up, their shots do double damage.`
+        : 'Something is digging, and hears no one: it goes for what they came for. Waiting and <b>Overwatch</b> are silent. Walk, run, or shoot, and it follows you instead.';
     }
     if ('until' in b.goal && b.turn === b.goal.until) return b.goal.kind === 'nest' ? 'Last turn: at the end of it the nest bursts.' : b.goal.kind === 'ship' ? 'Last turn: hold on, the ship is coming down.' : 'Last turn: hold on, the sun is coming up.';
     return '';
@@ -1281,6 +1291,7 @@ export class App {
         this.play('arrive');
         break;
       case 'surface':
+      case 'dig':
         this.play('surface');
         break;
       case 'stabilize':
@@ -1681,6 +1692,8 @@ export class App {
   // ---------------------------------------------------------------- rendering
 
   renderAll() {
+    // Whom the diggers hear changes with every step the squad takes.
+    if (this.c?.battle && this.mode === 'battle' && !this.busy) this.scene.refreshLabels(this.c);
     this.renderHint();
     this.updateWaveMarkers();
     this.renderObjective();
@@ -1781,7 +1794,7 @@ export class App {
       const name = k.burrowed ? 'Something underground' : `${SPECIES[k.species].name} · ${k.hp}/${k.maxHp}`;
       d.setAttribute('aria-label', name);
       d.onmouseenter = (e) => {
-        this.showTip(`<b class="world">${esc(name)}</b>${k.burrowed ? '<span class="muted">It cannot be shot until it surfaces.</span>' : this.shotSummary(k.id) || ''}`, e.clientX - 200, e.clientY + 10);
+        this.showTip(`<b class="world">${esc(name)}</b>${k.burrowed ? this.diggerNow(k) : this.shotSummary(k.id) || ''}`, e.clientX - 200, e.clientY + 10);
       };
       d.onmouseleave = () => ($('tooltip').hidden = true);
       if (!k.burrowed) d.onclick = () => this.openTarget(k.id);
@@ -2240,6 +2253,7 @@ export class App {
     if (this.mode === 'battle' && c.battle && !this.busy && c.battle.phase === 'player') {
       const b = c.battle;
       o.danger = hillDanger(c);
+      o.digs = liveCreatures(b).filter((k) => k.burrowed).map((k) => ({ from: k.pos, to: digsFor(c, k), heard: !!hears(c, k) }));
       const u = b.units.find((x) => x.colonistId === this.selected);
       if (u && !u.downed && !u.carriedBy) {
         o.selected = u.pos;
@@ -2319,6 +2333,13 @@ export class App {
     return null;
   }
 
+  /** What a creature underground is doing, for its hover card. */
+  private diggerNow(k: Creature): string {
+    const u = hears(this.c, k);
+    const who = u ? esc(this.c.colonists.find((x) => x.id === u.colonistId)!.name.split(' ')[0]) : '';
+    return `<div class="muted">It cannot be shot until it surfaces. It is blind, and follows the loudest colonist within ${HEARING} tiles.</div><div>${who ? `Now it hears <b>${who}</b>.` : 'Now it hears no one, and goes for what they came for.'}</div>`;
+  }
+
   /** What is special about this creature right now, as it affects the selected colonist. */
   private creatureNow(k: Creature): string {
     const b = this.c.battle!;
@@ -2326,6 +2347,7 @@ export class App {
     const u = b.units.find((x) => x.colonistId === this.selected && !x.downed && !x.carriedBy);
     if (k.carrying) out.push(`<div class="bad">It has ${esc(this.c.colonists.find((x) => x.id === k.carrying)!.name.split(' ')[0])}.</div>`);
     if (k.species === 'thornback' && u) out.push(plated(k, u.pos) ? '<div class="bad">Its plates face this colonist: only the legs are soft from here.</div>' : '<div class="good">Its plates do not cover it from here: full damage.</div>');
+    if (k.species === 'rootcrawler') out.push(shelled(k) ? '<div class="bad">Its shell is closed. Grenades and fire get under it.</div>' : '<div class="good">Its shell does not help it now: full damage.</div>');
     if (k.species === 'hill') out.push(k.kneeling ? '<div class="good">Kneeling. Its heart is open: aim at the head.</div>' : `<div>Damage to its legs: ${k.legHurt ?? 0} of ${kneelAt(this.c)}. Then it kneels.</div>`);
     if (k.marked) out.push('<div class="good">Pointed out: +20 to hit it this turn.</div>');
     if (k.slowed) out.push('<div class="good">Slowed.</div>');
@@ -2407,6 +2429,12 @@ export class App {
           if (left <= 0) bits.push(`<div class="bad">No action left to shoot after this move${pv.length ? ` (${pv.length} enem${pv.length > 1 ? 'ies' : 'y'} would be in reach)` : ''}.</div>`);
           else if (pv.length) bits.push(`<div class="good">From here: ${pv.length} enem${pv.length > 1 ? 'ies' : 'y'} in reach. Numbers show the body-shot chance${flanked ? '; yellow means flanked (no cover)' : ''}.</div>`);
           else bits.push('<div class="muted">No enemy in reach from here.</div>');
+          const ears = liveCreatures(b).filter((k) => k.burrowed);
+          if (ears.length) {
+            const n = ears.filter((k) => hears(c, k, { id: u.colonistId, pos: h, noise: dash ? NOISE.run : NOISE.step })?.colonistId === u.colonistId).length;
+            const who = esc(c.colonists.find((q) => q.id === u.colonistId)!.name.split(' ')[0]);
+            bits.push(`<div>${dash ? 'Running is loud' : 'Walking is heard'}: ${n === 0 ? `nothing underground would follow ${who} here` : ears.length === 1 ? `what digs would follow ${who} here` : `${n} of the ${ears.length} underground would follow ${who} here`}.</div>`);
+          }
         }
       }
     }
@@ -2421,7 +2449,7 @@ export class App {
       const sp = SPECIES[k.species];
       const known = [...this.known].map((id) => ADAPTATIONS.find((a) => a.id === id)!);
       bits.push(k.burrowed
-        ? '<b class="world">Something underground</b><span class="muted">It cannot be shot until it surfaces.</span>'
+        ? `<b class="world">Something underground</b>${this.diggerNow(k)}`
         : `<b class="world">${sp.name} · ${k.hp}/${k.maxHp}</b><div class="muted">${esc(sp.blurb)}</div><div class="beat"><b>What works:</b> ${esc(sp.beat)}</div>` +
           this.creatureNow(k) +
           this.shotSummary(k.id) +

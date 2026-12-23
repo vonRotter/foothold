@@ -1,7 +1,7 @@
 :root {
   --bg: #1d2126;
   --panel: rgba(16, 20, 24, 0.84);
-  --panel-solid: #12161a;
+  --panel-solid: rgba(18, 22, 26, 0.985); /* not quite opaque: behind a fully opaque box, Chromium can leave out more of the 3D picture than the box covers */
   --line: rgba(120, 170, 190, 0.28);
   --line-strong: rgba(120, 190, 215, 0.6);
   --text: #e6e2d8;
@@ -41,6 +41,7 @@ kbd { font: 12px var(--mono); color: var(--muted); }
 .pips.world i.on { background: var(--world); }
 .tag { font: 12px var(--mono); padding: 0 4px; background: rgba(0,0,0,0.6); color: var(--text); }
 .tag.danger { color: #ffb4ae; }
+.tag.loud { color: #ffd166; }
 .floater { position: absolute; left: 0; top: 0; font: bold 17px var(--mono); text-shadow: 0 1px 2px #000; }
 .floater.hit-world { color: #ffd3a8; }
 .floater.hit-colony { color: #ff8fc8; }

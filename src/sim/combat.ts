@@ -19,6 +19,10 @@ import {
   SNATCH_CHANCE,
   FALL_DAMAGE,
   SOFT_FACTOR,
+  AIR,
+  HEARING,
+  HUNT_RANGE,
+  NOISE,
   SPORE_AIM,
   SPORE_DAMAGE,
   SPORE_RANGE,
@@ -92,6 +96,7 @@ export type BattleEvent =
   | { t: 'carried'; id: string }
   | { t: 'downed'; id: string }
   | { t: 'surface'; id: string; at: Vec }
+  | { t: 'dig'; id: string }
   | { t: 'arrive'; id: string; at: Vec }
   | { t: 'stabilize'; from: string; to: string }
   | { t: 'pod'; id: string; by: string; stores: number }
@@ -243,6 +248,14 @@ export function plated(k: Creature, from: Vec): boolean {
   const dy = from.y - k.pos.y;
   const len = Math.hypot(dx, dy) * Math.hypot(k.facing.x, k.facing.y);
   return len > 0 && (dx * k.facing.x + dy * k.facing.y) / len >= 0.5;
+}
+
+/**
+ * Is this Rootcrawler's shell closed? Always, but for the moment it breaks the surface (soft), or while someone
+ * points out the gap. A closed shell leaves bullets and blades 1 damage; blasts and fire get under it.
+ */
+export function shelled(k: Creature): boolean {
+  return k.species === 'rootcrawler' && !k.burrowed && !k.soft && !k.marked;
 }
 
 function face(k: Creature, to: Vec) {
@@ -410,6 +423,7 @@ export function startBattle(c: Campaign): Battle {
           hp: def.hp,
           maxHp: def.hp,
           burrowed: def.burrows,
+          ...(def.burrows ? { air: AIR } : {}),
           slowed: false,
           blinded: 0,
           burning: null,
@@ -656,6 +670,7 @@ export function moveUnit(c: Campaign, id: string, to: Vec): BattleEvent[] | null
   u.pos = { ...to };
   u.actions -= isDash ? 2 : 1;
   u.moved = true;
+  makeNoise(u, isDash ? NOISE.run : NOISE.step);
   out.push({ t: 'move', id, path });
   // Walking over a cargo pod brings it in.
   for (const pod of c.pods) {
@@ -818,6 +833,10 @@ function previewDamage(c: Campaign, weapon: WeaponId, part: BodyPart, k: Creatur
   }
   // A Thornback's plates: from the front, only its legs are soft.
   if (part !== 'legs' && plated(k, from)) return { damage: 1, effect: part === 'sense' && !has(c, 'hooded_senses') ? 'plates, blinds' : 'glances off' };
+  if (shelled(k) && !WEAPONS[weapon].area) {
+    const more = part === 'legs' && !has(c, 'leg_plates') ? ', slows' : part === 'sense' && !has(c, 'hooded_senses') ? ', blinds' : '';
+    return { damage: 1, effect: `shell${more}` };
+  }
   switch (part) {
     case 'torso':
       dmg += has(c, 'torso_plates') ? 0 : 1;
@@ -876,6 +895,7 @@ function resolveShot(c: Campaign, out: Out, id: string, weapon: WeaponId, target
   if (legs && k.species !== 'hill') k.slowed = true;
   if (part === 'sense' && !has(c, 'hooded_senses')) k.blinded = 2;
   if (part !== 'legs' && plated(k, u.pos)) out.log(`It glances off the ${what}'s front plates. Aim at its legs, or get to its side.`, 'neutral');
+  if (shelled(k) && !w.area) out.log(`It glances off the ${what}'s closed shell. Wait for it on Overwatch as it comes up, or use a grenade or fire.`, 'neutral');
   damageCreature(c, out, k, bd.damage, source);
   if (k.alive && legs && k.carrying) letGo(c, out, k);
   if (part === 'legs') hurtHillLegs(c, out, k, bd.damage);
@@ -888,6 +908,7 @@ function resolveShot(c: Campaign, out: Out, id: string, weapon: WeaponId, target
 /** Shooting ends a colonist's turn, unless they have learned to shoot and move. */
 function spendShot(c: Campaign, u: UnitState) {
   u.shot = true;
+  makeNoise(u, NOISE.shot);
   u.actions = hasPerk(colonistOf(c, u.colonistId), 'fire_move') ? u.actions - 1 : 0;
 }
 
@@ -1321,6 +1342,7 @@ export function endTurn(c: Campaign): BattleEvent[] {
     u.overwatch = false;
     u.actions = u.downed || u.carriedBy ? 0 : 2;
     u.moved = false;
+    u.noise = 0;
     u.shot = false;
     u.watched = [];
     u.lit = false;
@@ -1344,6 +1366,21 @@ function creatureMobility(c: Campaign, k: Creature): number {
 
 /** Fixed tactical rules: the same species always behaves the same way. */
 function act(c: Campaign, out: Out, k: Creature) {
+  const wasUp = !k.burrowed;
+  move(c, out, k);
+  // A Rootcrawler that has had its turn above ground digs itself in again.
+  if (SPECIES[k.species].burrows && wasUp && k.alive) {
+    k.burrowed = true;
+    k.air = AIR;
+    k.hunts = null;
+    if (k.burning) out.log('The earth puts the fire out.', 'world');
+    k.burning = null;
+    out.push({ t: 'dig', id: k.id });
+    out.log('A rootcrawler digs itself in again.', 'world');
+  }
+}
+
+function move(c: Campaign, out: Out, k: Creature) {
   const b = battleOf(c);
   const sp = SPECIES[k.species];
 
@@ -1427,6 +1464,30 @@ function act(c: Campaign, out: Out, k: Creature) {
   }
 }
 
+/** The loudest thing they did this turn is what gives them away. */
+function makeNoise(u: UnitState, n: number) {
+  u.noise = Math.max(u.noise ?? 0, n);
+}
+
+/**
+ * Whom a Rootcrawler follows: underground it is blind, and goes for the loudest colonist it can hear (the nearest
+ * of two just as loud). Null: it hears no one, and heads for what they all came for. Shown to the player.
+ * `after`: whom it would follow once this colonist had gone there, that loudly.
+ */
+export function hears(c: Campaign, k: Creature, after?: { id: string; pos: Vec; noise: number }): UnitState | null {
+  if (!k.burrowed) return null;
+  const loud = (u: UnitState) => Math.max(u.noise ?? 0, after?.id === u.colonistId ? after.noise : 0);
+  const far = (u: UnitState) => dist(after?.id === u.colonistId ? after.pos : u.pos, k.pos);
+  const heard = standingUnits(battleOf(c)).filter((u) => loud(u) > 0 && far(u) <= HEARING);
+  heard.sort((p, q) => loud(q) - loud(p) || far(p) - far(q));
+  return heard[0] ?? null;
+}
+
+/** Where a Rootcrawler underground is heading as things stand. Shown to the player. */
+export function digsFor(c: Campaign, k: Creature): Vec {
+  return targetFor(c, k).center;
+}
+
 interface Target {
   goals: Vec[];
   center: Vec;
@@ -1445,7 +1506,9 @@ function targetFor(c: Campaign, k: Creature): Target {
   const perched = has(c, 'climbers')
     ? standing.filter((u) => tileAt(c.map, u.pos.x, u.pos.y).elevation > 0 && dist(u.pos, k.pos) <= 10).sort((p, q) => dist(p.pos, k.pos) - dist(q.pos, k.pos))[0]
     : undefined;
-  const hunted = cougher ?? perched ?? (b.intent.kind === 'colonists' ? standing.sort((p, q) => dist(p.pos, k.pos) - dist(q.pos, k.pos))[0] : undefined);
+  // Whoever a Rootcrawler followed underground, it goes for once it is up.
+  const followed = k.burrowed ? hears(c, k) : k.hunts ? standing.find((u) => u.colonistId === k.hunts && dist(u.pos, k.pos) <= HUNT_RANGE) : undefined;
+  const hunted = cougher ?? followed ?? (k.burrowed ? undefined : perched) ?? (b.intent.kind === 'colonists' ? standing.sort((p, q) => dist(p.pos, k.pos) - dist(q.pos, k.pos))[0] : undefined);
   if (hunted) {
     const goals: Vec[] = [];
     for (let dy = -1; dy <= 1; dy++)
@@ -1656,7 +1719,12 @@ function burrowedMove(c: Campaign, out: Out, k: Creature) {
     k.pos = pos;
     out.push({ t: 'move', id: k.id, path });
   }
-  if (near() || tooCloseToUnit || stuck) surface(c, out, k);
+  k.air = (k.air ?? AIR) - 1;
+  if (near() || tooCloseToUnit || stuck || k.air <= 0) {
+    k.hunts = target.unit?.colonistId ?? null;
+    if (k.air <= 0 && !near()) out.log('A rootcrawler has to come up for air.', 'world');
+    surface(c, out, k);
+  }
 }
 
 function surface(c: Campaign, out: Out, k: Creature) {
