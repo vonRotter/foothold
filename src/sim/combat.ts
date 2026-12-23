@@ -10,8 +10,11 @@ import {
   HELP_BLEED,
   HIGH_VS_FLYER,
   HILL_KNEEL,
+  DRAG,
+  RUN_DAMAGE,
+  RUN_TILES,
   HILL_KNEEL_PLATED,
-  NEST_HP,
+  NEST_FIRES,
   PATCH_HP,
   PATCH_USES,
   POINT_OUT_AIM,
@@ -86,7 +89,14 @@ import type {
 // ---------------------------------------------------------------- events
 
 export type BattleEvent =
-  | { t: 'move'; id: string; path: Vec[] }
+  | { t: 'move'; id: string; path: Vec[]; fast?: boolean }
+  /** A Thornback lines up a run, has it broken, or lies stunned after hitting a wall. */
+  | { t: 'paw'; id: string }
+  | { t: 'broken'; id: string }
+  | { t: 'stunned'; id: string }
+  | { t: 'ram'; id: string; at: Vec }
+  /** A Skimmer drags a colonist to `at`, and ends up at `by` itself. */
+  | { t: 'drag'; from: string; to: string; at: Vec; by: Vec }
   | { t: 'shot'; from: string; to: string; weapon: WeaponId; part: BodyPart; chance: number; roll: number; hit: boolean; damage: number; reaction: boolean }
   | { t: 'area'; from: string; weapon: WeaponId; at: Vec; radius: number }
   | { t: 'strike'; from: string; to: string; kind: 'bite' | 'quills' | 'slam'; chance: number; roll: number; hit: boolean; damage: number }
@@ -243,7 +253,7 @@ export function isAlone(b: Battle, u: UnitState, at: Vec = u.pos): boolean {
  * faces. From its side or its back, or once it has been pointed out, they do not.
  */
 export function plated(k: Creature, from: Vec): boolean {
-  if (k.species !== 'thornback' || k.marked || !k.facing) return false;
+  if (k.species !== 'thornback' || k.marked || k.stunned || !k.facing) return false;
   const dx = from.x - k.pos.x;
   const dy = from.y - k.pos.y;
   const len = Math.hypot(dx, dy) * Math.hypot(k.facing.x, k.facing.y);
@@ -362,6 +372,11 @@ export function missionGoal(c: Campaign, attack = c.attack): Goal {
   return g;
 }
 
+/** How many times the nest has to be set alight: it depends on how many of you there are. */
+export function nestFires(c: Campaign): number {
+  return NEST_FIRES * Math.max(1, c.colonists.filter((x) => x.status === 'active').length);
+}
+
 export function startBattle(c: Campaign): Battle {
   const intent = chooseIntent(c);
   c.nextIntent = intent;
@@ -370,7 +385,7 @@ export function startBattle(c: Campaign): Battle {
   let nest: Battle['nest'] = null;
   if (goal.kind === 'nest') {
     const site = nestSite(c);
-    nest = { pos: { ...site.pos }, size: 2, hp: NEST_HP, maxHp: NEST_HP, where: site.where };
+    nest = { pos: { ...site.pos }, size: 2, hp: nestFires(c), maxHp: nestFires(c), where: site.where };
     for (const p of nestTiles(nest)) {
       const t = tileAt(c.map, p.x, p.y);
       t.buildingId = NEST_ID;
@@ -844,7 +859,7 @@ function previewDamage(c: Campaign, weapon: WeaponId, part: BodyPart, k: Creatur
       break;
     case 'legs':
       dmg -= 1;
-      effect = has(c, 'leg_plates') ? '' : k.carrying ? 'lets go' : 'slows';
+      effect = k.run ? 'breaks its run' : has(c, 'leg_plates') ? '' : k.carrying ? 'lets go' : 'slows';
       break;
     case 'sense':
       dmg -= 1;
@@ -899,6 +914,12 @@ function resolveShot(c: Campaign, out: Out, id: string, weapon: WeaponId, target
   damageCreature(c, out, k, bd.damage, source);
   if (k.alive && legs && k.carrying) letGo(c, out, k);
   if (part === 'legs') hurtHillLegs(c, out, k, bd.damage);
+  if (k.alive && k.run && (part === 'legs' || k.blinded > 0)) {
+    k.run = null;
+    k.lame = true;
+    out.push({ t: 'broken', id: k.id });
+    out.log(`The ${what} stumbles: its run is broken, and it will not try again.`, 'colony');
+  }
   if (w.melee && has(c, 'barbed_hide')) {
     notice(c, out, 'barbed_hide');
     damageUnit(c, out, u, 1);
@@ -1171,6 +1192,7 @@ function damageCreature(c: Campaign, out: Out, k: Creature, amount: number, sour
   k.alive = false;
   k.burning = null;
   k.next = null;
+  k.run = null;
   // What can be used from the body goes into the stores.
   c.stores += 1;
   b.kills.push({
@@ -1342,6 +1364,7 @@ export function endTurn(c: Campaign): BattleEvent[] {
     u.overwatch = false;
     u.actions = u.downed || u.carriedBy ? 0 : 2;
     u.moved = false;
+    u.dragged = false;
     u.noise = 0;
     u.shot = false;
     u.watched = [];
@@ -1412,9 +1435,17 @@ function move(c: Campaign, out: Out, k: Creature) {
   }
   if (k.species === 'sporecaster') return actSporecaster(c, out, k);
 
+  if (k.stunned) {
+    k.stunned = false;
+    out.push({ t: 'rise', id: k.id });
+    return out.log(`The ${sp.name.toLowerCase()} shakes its head and gets up.`, 'world');
+  }
+  if (k.run) return charge(c, out, k);
+
   const target = targetFor(c, k);
   // A Thornback does not stop for people on its way: it only gores who is next to it once it has walked.
   if (strikeIfAble(c, out, k, target, !!sp.breaks)) return;
+  if (sp.breaks && windUp(c, out, k, target)) return;
 
   // Move toward the goal.
   const goals = target.goals;
@@ -1455,6 +1486,7 @@ function move(c: Campaign, out: Out, k: Creature) {
   }
   if (!k.alive) return;
   if (strikeIfAble(c, out, k, target)) return;
+  if (sp.breaks && windUp(c, out, k, target)) return;
   // Grazers flick quills at anyone close.
   if (sp.ranged) {
     const inRange = standingUnits(b)
@@ -1548,12 +1580,12 @@ function strikeIfAble(c: Campaign, out: Out, k: Creature, target: Target, buildi
   return false;
 }
 
-function gnaw(c: Campaign, out: Out, k: Creature, bld: Building) {
-  const dmg = Math.min(SPECIES[k.species].gnaw, bld.hp);
+function gnaw(c: Campaign, out: Out, k: Creature, bld: Building, bite = SPECIES[k.species].gnaw, how = 'tears at') {
+  const dmg = Math.min(bite, bld.hp);
   face(k, { x: bld.pos.x + (bld.size - 1) / 2, y: bld.pos.y + (bld.size - 1) / 2 });
   bld.hp -= dmg;
   out.push({ t: 'gnaw', from: k.id, building: bld.id, damage: dmg });
-  out.log(`A ${SPECIES[k.species].name.toLowerCase()} tears at ${buildingName(c, bld.id)} (${bld.hp}/${bld.maxHp}).`, 'world');
+  out.log(`A ${SPECIES[k.species].name.toLowerCase()} ${how} ${buildingName(c, bld.id)} (${bld.hp}/${bld.maxHp}).`, 'world');
   if (bld.hp <= 0) {
     destroyBuilding(c.map, bld);
     out.push({ t: 'destroyed', building: bld.id });
@@ -1648,6 +1680,105 @@ function walk(c: Campaign, out: Out, k: Creature, path: Vec[], budget: number, o
   }
   if (seg.length > 1) out.push({ t: 'move', id: k.id, path: seg });
   if (wall && adjacent(k.pos, wall)) smash(c, out, k, wall);
+}
+
+/**
+ * A straight run from here to the building, in one of the eight directions, or null. Walls and
+ * crates do not put a Thornback off: it is not that clever.
+ */
+function runFrom(c: Campaign, k: Creature, bld: Building): Vec[] | null {
+  const opts: MoveOpts = { mover: 'breaker', blocked: new Set(), occupied: new Set() };
+  let best: Vec[] | null = null;
+  for (let dy = -1; dy <= 1; dy++)
+    for (let dx = -1; dx <= 1; dx++) {
+      if (!dx && !dy) continue;
+      const lane: Vec[] = [];
+      let at = k.pos;
+      for (let i = 0; i < RUN_TILES; i++) {
+        const n = { x: at.x + dx, y: at.y + dy };
+        if (!inBounds(c.map, n.x, n.y) || !Number.isFinite(stepCost(c.map, at, n, opts))) break;
+        lane.push(n);
+        at = n;
+        if (!touchesBuilding(n, bld)) continue;
+        if (lane.length > 1 && (!best || lane.length < best.length)) best = lane;
+        break;
+      }
+    }
+  return best;
+}
+
+/** Lined up with what it came for, a Thornback stops, paws the ground, and shows where it will run. */
+function windUp(c: Campaign, out: Out, k: Creature, target: Target): boolean {
+  if (k.lame || !target.building || target.building.destroyed) return false;
+  k.run = runFrom(c, k, target.building);
+  if (!k.run) return false;
+  face(k, k.run[k.run.length - 1]);
+  out.push({ t: 'paw', id: k.id });
+  out.log(`A thornback paws the ground: next turn it runs at ${buildingName(c, target.building.id)}.`, 'world');
+  return true;
+}
+
+/** The run itself: over whoever stands in the way, and into the building, or head first into a wall. */
+function charge(c: Campaign, out: Out, k: Creature) {
+  const b = battleOf(c);
+  const lane = k.run!;
+  k.run = null;
+  let seg: Vec[] = [{ ...k.pos }];
+  const show = () => {
+    if (seg.length > 1) out.push({ t: 'move', id: k.id, path: seg, fast: true });
+    seg = [{ ...k.pos }];
+  };
+  for (const p of lane) {
+    if (tileAt(c.map, p.x, p.y).structure) {
+      show();
+      smash(c, out, k, p);
+      k.stunned = true;
+      out.push({ t: 'stunned', id: k.id });
+      return out.log('It ran head first into it! It lies stunned, and its plates hang open: shoot it now, from any side.', 'colony');
+    }
+    if (liveCreatures(b).some((o) => o !== k && !o.burrowed && samePos(o.pos, p))) break;
+    const u = standingUnits(b).find((x) => samePos(x.pos, p)) ?? b.units.find((x) => x.downed && !x.carriedBy && samePos(x.pos, p));
+    face(k, p);
+    k.pos = { ...p };
+    seg.push({ ...p });
+    if (u) {
+      show();
+      u.pos = freeTileNear(c, [p], false) ?? u.pos;
+      out.push({ t: 'shove', id: u.colonistId, to: { ...u.pos } });
+      if (!u.downed) {
+        out.log(`${nameOf(c, u.colonistId)} stands in its way: ${SPECIES[k.species].attackDamage} damage.`, 'world');
+        damageUnit(c, out, u, SPECIES[k.species].attackDamage);
+      }
+    }
+    for (const w of b.units) {
+      const weapon = watchWeapon(c, w, k);
+      if (!weapon) continue;
+      show();
+      watchShot(c, out, w, weapon, k);
+      if (!k.alive) return;
+    }
+  }
+  show();
+  const bld = b.intent.kind === 'building' ? c.buildings.find((x) => x.id === (b.intent as { buildingId: string }).buildingId) : null;
+  if (bld && !bld.destroyed && touchesBuilding(k.pos, bld)) {
+    out.push({ t: 'ram', id: k.id, at: { ...k.pos } });
+    gnaw(c, out, k, bld, RUN_DAMAGE, 'runs into');
+  }
+}
+
+/** Will this run end in a wall or a crate, and not in the building? */
+export function runBlocked(c: Campaign, k: Creature): boolean {
+  return !!k.run?.some((p) => tileAt(c.map, p.x, p.y).structure);
+}
+
+/** The tiles Thornbacks are about to run over: up to the building, or to the first wall in the way. */
+export function runLanes(c: Campaign): Vec[] {
+  if (!c.battle) return [];
+  return liveCreatures(c.battle).flatMap((k) => {
+    const run = k.run ?? [];
+    const wall = run.findIndex((p) => tileAt(c.map, p.x, p.y).structure);
+    return wall < 0 ? run : run.slice(0, wall + 1);
+  });
 }
 
 /** A Thornback puts its head down and a wall is gone. */
@@ -1776,20 +1907,15 @@ function actSkimmer(c: Campaign, out: Out, k: Creature) {
     else out.log(`The skimmer carries ${who} toward the edge of the map. ${Math.max(1, Math.ceil(edgeDistance(c, k.pos) / creatureMobility(c, k)))} more and they are gone.`, 'world');
     return;
   }
-  const standing = standingUnits(b);
+  // Someone just dragged out gets a turn to do something about it.
+  const standing = standingUnits(b).filter((u) => !u.dragged);
   const near = (list: UnitState[]) => [...list].sort((p, q) => dist(p.pos, k.pos) - dist(q.pos, k.pos))[0];
   const alone = near(standing.filter((u) => isAlone(b, u)));
   const prey = alone ?? near(standing);
   if (!prey) return;
   if (!adjacent(prey.pos, k.pos)) {
-    const spots: Vec[] = [];
-    for (let dy = -1; dy <= 1; dy++)
-      for (let dx = -1; dx <= 1; dx++) {
-        const p = { x: prey.pos.x + dx, y: prey.pos.y + dy };
-        if ((dx || dy) && canHover(c.map, p) && !opts.occupied.has(key(p))) spots.push(p);
-      }
-    spots.sort((p, q) => dist(p, k.pos) - dist(q, k.pos));
-    if (spots[0]) fly(c, out, k, spots[0], opts);
+    const spot = landing(c, k.pos, prey.pos, opts.occupied);
+    if (spot) fly(c, out, k, spot, opts);
   }
   if (!k.alive || !adjacent(prey.pos, k.pos)) return;
   if (prey === alone) {
@@ -1804,7 +1930,72 @@ function actSkimmer(c: Campaign, out: Out, k: Creature) {
     prey.actions = 0;
     prey.pos = { ...k.pos };
     out.log(`A skimmer has ${who}! ${SNATCH_CHANCE}% — rolled ${roll}. Hit its legs, or shoot it down, before it leaves the map.`, 'world');
-  } else strike(c, out, k, prey, 'bite');
+    return;
+  }
+  // No one alone: it tries to make someone alone.
+  const to = draggedTo(c, prey, k.pos);
+  if (samePos(to, prey.pos)) return strike(c, out, k, prey, 'bite');
+  const d = { x: Math.sign(k.pos.x - prey.pos.x), y: Math.sign(k.pos.y - prey.pos.y) };
+  const taken = opts.occupied;
+  taken.delete(key(prey.pos));
+  taken.add(key(to));
+  k.pos = landing(c, { x: to.x + d.x, y: to.y + d.y }, to, taken) ?? k.pos;
+  prey.pos = to;
+  prey.dragged = true;
+  face(k, to);
+  out.push({ t: 'drag', from: k.id, to: prey.colonistId, at: { ...to }, by: { ...k.pos } });
+  out.log(`A skimmer drags ${nameOf(c, prey.colonistId)} out into the open${isAlone(b, prey) ? ', away from everyone' : ''}. Nothing solid stood between them.`, 'world');
+}
+
+/** Where a Skimmer comes down beside someone: the free tile nearest to where it comes from. */
+function landing(c: Campaign, from: Vec, at: Vec, occupied: Set<number>): Vec | null {
+  const spots: Vec[] = [];
+  for (let dy = -1; dy <= 1; dy++)
+    for (let dx = -1; dx <= 1; dx++) {
+      const p = { x: at.x + dx, y: at.y + dy };
+      if ((dx || dy) && canHover(c.map, p) && !occupied.has(key(p))) spots.push(p);
+    }
+  spots.sort((p, q) => dist(p, from) - dist(q, from));
+  return spots[0] ?? null;
+}
+
+/**
+ * Where someone standing at `at` ends up when a Skimmer beside them, at `from`, takes hold: two
+ * tiles its way, unless something solid, someone, water, or higher ground is on that side.
+ */
+export function draggedTo(c: Campaign, u: UnitState, from: Vec, at: Vec = u.pos): Vec {
+  const b = battleOf(c);
+  const d = { x: Math.sign(from.x - at.x), y: Math.sign(from.y - at.y) };
+  let p = at;
+  for (let i = 0; i < DRAG; i++) {
+    const n = { x: p.x + d.x, y: p.y + d.y };
+    if (!inBounds(c.map, n.x, n.y) || !canStand(c.map, n)) break;
+    if (tileAt(c.map, n.x, n.y).elevation > tileAt(c.map, p.x, p.y).elevation) break;
+    if (b.units.some((o) => o !== u && !o.carriedBy && samePos(o.pos, n)) || liveCreatures(b).some((k) => !k.burrowed && !samePos(k.pos, from) && samePos(k.pos, n))) break;
+    p = n;
+  }
+  return { ...p };
+}
+
+/**
+ * Whom a Skimmer coming from `from` would drag away from all the others, or null: it goes for the
+ * nearest, and only if no one is alone already. `move` asks what it would be with someone elsewhere.
+ */
+export function draggedAlone(c: Campaign, from: Vec, move?: { id: string; pos: Vec }): UnitState | null {
+  const b = battleOf(c);
+  const mover = move && b.units.find((u) => u.colonistId === move.id);
+  const was = mover?.pos;
+  if (mover) mover.pos = move.pos;
+  const standing = standingUnits(b);
+  let found: UnitState | null = null;
+  const prey = [...standing].sort((p, q) => dist(p.pos, from) - dist(q.pos, from))[0];
+  if (prey && !standing.some((u) => isAlone(b, u))) {
+    const spot = landing(c, from, prey.pos, new Set([...unitTiles(b), ...creatureTiles(b)]));
+    const to = spot && draggedTo(c, prey, spot);
+    if (to && !samePos(to, prey.pos) && isAlone(b, prey, to)) found = prey;
+  }
+  if (mover) mover.pos = was!;
+  return found;
 }
 
 function edgeDistance(c: Campaign, p: Vec): number {
@@ -1987,7 +2178,8 @@ function actHill(c: Campaign, out: Out, k: Creature) {
 function checkEnd(c: Campaign, out: Out): boolean {
   const b = battleOf(c);
   if (b.outcome) return true;
-  if (standingUnits(b).length === 0) return finish(c, out, 'fallen');
+  // Everyone left is in the air: the Skimmers have what they came for, and that is half of you, not all (see finish).
+  if (standingUnits(b).length === 0) return finish(c, out, b.goal.kind === 'people' && b.units.some((u) => u.carriedBy) ? 'intent_reached' : 'fallen');
   if (b.goal.kind === 'nest') return b.nest && b.nest.hp <= 0 ? finish(c, out, 'held') : false;
   if (b.intent.kind === 'building') {
     const bid = b.intent.buildingId;
@@ -2009,10 +2201,12 @@ function checkEnd(c: Campaign, out: Out): boolean {
 function finish(c: Campaign, out: Out, outcome: NonNullable<Battle['outcome']>): true {
   const b = battleOf(c);
   b.outcome = outcome;
-  // Whoever is still in the air: dropped if the creatures broke off, gone if they won.
-  for (const k of liveCreatures(b)) {
-    if (!k.carrying) continue;
-    if (outcome === 'held' || outcome === 'withdrew') letGo(c, out, k);
+  // Whoever is still in the air: dropped if the creatures broke off, gone if they won. When they came for
+  // the people, they win by getting half: those nearest the edge, up to that number. The rest are dropped.
+  const lost = () => b.startCount - b.units.filter((u) => !u.downed).length;
+  const enough = b.goal.kind === 'people' ? Math.ceil(b.startCount / 2) : Infinity;
+  for (const k of liveCreatures(b).filter((x) => x.carrying).sort((p, q) => edgeDistance(c, p.pos) - edgeDistance(c, q.pos))) {
+    if (outcome === 'held' || outcome === 'withdrew' || lost() >= enough) letGo(c, out, k);
     else takeAway(c, out, k);
   }
   b.phase = 'over';

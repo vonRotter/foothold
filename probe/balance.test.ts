@@ -145,11 +145,13 @@ describe('probe', () => {
     console.log('Mission 3, Thornbacks:');
     if (ONLY(3)) mission(3, 'stands still, shoots the body', stationary);
     if (ONLY(3)) mission(3, 'plays with sense, but always shoots their body', sensible({ flank: false }));
-    if (ONLY(3)) mission(3, 'plays with sense: legs, sides, grenades', sensible());
+    if (ONLY(3)) mission(3, 'legs, sides, grenades, but no eye for the run-up', sensible({ runs: false }));
+    if (ONLY(3)) mission(3, 'plays with sense: legs, sides, grenades, run-ups', sensible());
     console.log('Mission 4, Skimmers:');
     if (ONLY(4)) mission(4, 'stands still, shoots the body', stationary);
     if (ONLY(4)) mission(4, 'plays with sense, but spreads out', sensible({ pairs: false }));
-    if (ONLY(4)) mission(4, 'plays with sense: always next to someone', sensible());
+    if (ONLY(4)) mission(4, 'always next to someone, but not braced', sensible({ braced: false }));
+    if (ONLY(4)) mission(4, 'plays with sense: next to someone, and braced', sensible());
     console.log('Mission 5, Sporecasters:');
     if (ONLY(5)) mission(5, 'stands still, shoots the body', stationary);
     if (ONLY(5)) mission(5, 'plays with sense, but sticks together, clouds or not', sensible({ spread: false }));

@@ -893,6 +893,8 @@ export class Scene3D {
     g.userData.rider = k.carrying ?? null;
     g.userData.slowed = k.slowed;
     g.userData.kneeling = !!k.kneeling;
+    g.userData.pawing = !!k.run;
+    g.userData.stunned = !!k.stunned;
     if (k.species === 'thornback' && k.facing) g.rotation.y = Math.atan2(k.facing.x, k.facing.y);
   }
 
@@ -947,7 +949,7 @@ export class Scene3D {
           l.el.innerHTML = `<span class="tag">${who ? `hears ${who}` : 'hears no one'}${k.slowed ? ' · slowed' : ''}</span>`;
           continue;
         }
-        const flags = [k.slowed ? 'slowed' : '', k.blinded > 0 ? 'blind' : '', k.burning ? 'burning' : '', k.marked ? 'pointed out' : '', k.kneeling ? 'heart open' : ''].filter(Boolean);
+        const flags = [k.slowed ? 'slowed' : '', k.blinded > 0 ? 'blind' : '', k.burning ? 'burning' : '', k.marked ? 'pointed out' : '', k.kneeling ? 'heart open' : '', k.run ? 'about to run' : '', k.stunned ? 'stunned' : ''].filter(Boolean);
         l.el.innerHTML = pips(k.hp, k.maxHp, 'world') + (flags.length ? `<span class="tag">${flags.join(' · ')}</span>` : '');
         continue;
       }
@@ -1325,11 +1327,12 @@ export class Scene3D {
             // Everyone faces where they walk.
             g.rotation.y = Math.atan2(b.x - a.x, b.z - a.z);
             const big = g.userData.species === 'hill';
-            await this.tween(big ? 0.9 : g.userData.species === 'thornback' ? 0.15 : 0.09, (k) => {
+            await this.tween(big ? 0.9 : e.fast ? 0.055 : g.userData.species === 'thornback' ? 0.15 : 0.09, (k) => {
               g.position.lerpVectors(a, b, k);
               g.position.y += Math.sin(k * Math.PI) * 0.08;
             });
             if (big) this.effects.nudge(0.6);
+            if (e.fast) this.puff(a, 0.45, 0x9a8a68);
           }
           g.userData.tile = { ...e.path[e.path.length - 1] };
           break;
@@ -1667,8 +1670,57 @@ export class Scene3D {
         }
         case 'rise': {
           const g = this.units.get(e.id);
-          if (g) g.userData.kneeling = false;
+          if (g) g.userData.kneeling = g.userData.stunned = false;
           await this.wait(0.5);
+          break;
+        }
+        case 'paw':
+        case 'broken':
+        case 'stunned': {
+          const g = this.units.get(e.id);
+          if (!g) break;
+          g.userData.pawing = e.t === 'paw';
+          if (e.t === 'stunned') g.userData.stunned = true;
+          const k = c.battle?.creatures.find((x) => x.id === e.id);
+          if (e.t === 'paw' && k?.facing) g.rotation.y = Math.atan2(k.facing.x, k.facing.y);
+          if (!this.onScreen(g.position)) this.focus({ x: g.position.x, y: g.position.z });
+          this.puff(g.position, e.t === 'stunned' ? 0.9 : 0.5, 0x9a8a68);
+          this.float({ paw: 'it paws the ground', broken: 'run broken!', stunned: 'stunned!' }[e.t], g.position.clone().add(new THREE.Vector3(0, 1.7, 0)), e.t === 'paw' ? 'hit-colony' : 'hit-world');
+          await this.wait(0.6);
+          break;
+        }
+        case 'ram': {
+          const g = this.units.get(e.id);
+          if (!g) break;
+          g.userData.attack = 1;
+          this.effects.nudge(1);
+          this.puff(g.position, 1.1, 0xb0a898);
+          await this.wait(0.15);
+          break;
+        }
+        case 'drag': {
+          const k = this.units.get(e.from);
+          const u = this.units.get(e.to);
+          if (!k || !u) break;
+          k.userData.attack = 1;
+          if (!this.onScreen(u.position)) this.focus({ x: u.position.x, y: u.position.z });
+          k.rotation.y = Math.atan2(u.position.x - k.position.x, u.position.z - k.position.z);
+          const from = k.position.clone();
+          const a = u.position.clone();
+          await this.tween(0.22, (q) => k.position.lerpVectors(from, a, q * 0.7));
+          this.float('dragged out!', a.clone().add(new THREE.Vector3(0, 1.6, 0)), 'hit-colony');
+          const kEnd = this.world(c, e.by);
+          const uEnd = this.world(c, e.at);
+          const grab = k.position.clone();
+          await this.tween(0.4, (q) => {
+            k.position.lerpVectors(grab, kEnd, q);
+            u.position.lerpVectors(a, uEnd, q);
+            u.position.y += Math.sin(q * Math.PI) * 0.25;
+          });
+          k.userData.tile = { ...e.by };
+          u.userData.tile = { ...e.at };
+          this.puff(uEnd, 0.4, 0x9a8a68);
+          await this.wait(0.25);
           break;
         }
         case 'shove': {

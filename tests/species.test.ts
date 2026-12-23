@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { campaignOver, canDrop, concludeAttack, dropBuilding, finishBuildPhase, learn, newCampaign, nextOffer, notReady } from '../src/sim/campaign';
 import * as C from '../src/sim/combat';
-import { AIR, FALL_DAMAGE, HILL_KNEEL, MISSION_DEFS, NOISE, SOFT_FACTOR, SPECIES, SPORE_DAMAGE, TOTAL_ATTACKS } from '../src/sim/data';
+import { AIR, FALL_DAMAGE, HILL_KNEEL, MISSION_DEFS, NOISE, RUN_DAMAGE, RUN_TILES, SOFT_FACTOR, SPECIES, SPORE_DAMAGE, TOTAL_ATTACKS } from '../src/sim/data';
 import { chebyshev, dist, tileAt } from '../src/sim/map';
 import { chooseIntent } from '../src/sim/mind';
 import type { AttackSummary, Campaign, Creature, SpeciesId, Vec } from '../src/sim/types';
@@ -61,7 +61,7 @@ describe('Thornbacks', () => {
 
   it('smash the wall in their way instead of walking round it', () => {
     const c = at(3);
-    const k = alone(c, 'thornback', { x: 24, y: 16 });
+    const k = alone(c, 'thornback', { x: 24, y: 16 }, { lame: true }); // one that walks: see below for runs
     put(c, FAR);
     for (let x = 12; x <= 34; x++) tileAt(c.map, x, 18).structure = { kind: 'wall' } as never;
     const ev = C.endTurn(c);
@@ -71,6 +71,92 @@ describe('Thornbacks', () => {
     for (let x = 12; x <= 34; x++) tileAt(c.map, x, 18).structure = { kind: 'wall' } as never;
     k.slowed = true;
     expect(C.endTurn(c).some((e) => e.t === 'smash')).toBe(true);
+  });
+
+  /** A Thornback in line with the target building, `gap` tiles from it, and the building. */
+  const lined = (gap: number, more: Partial<Creature> = {}) => {
+    const c = at(3);
+    const k = alone(c, 'thornback', { x: 16, y: 18 }, more);
+    const id = (c.battle!.intent as { buildingId: string }).buildingId;
+    const bld = c.buildings.find((x) => x.id === id)!;
+    k.pos = { x: bld.pos.x + 1, y: bld.pos.y - gap };
+    put(c, FAR);
+    return { c, k, bld };
+  };
+
+  it('with a straight line, paw the ground first, and run the turn after', () => {
+    const { c, k, bld } = lined(7);
+    const from = { ...k.pos };
+    const ev = C.endTurn(c);
+    expect(ev.some((e) => e.t === 'paw')).toBe(true);
+    expect(k.pos).toEqual(from);
+    expect(k.run).toHaveLength(6);
+    expect(C.runLanes(c)).toEqual(k.run);
+    const hp = bld.hp;
+    C.endTurn(c);
+    expect(bld.hp).toBe(hp - RUN_DAMAGE);
+    expect(k.pos).toEqual({ x: bld.pos.x + 1, y: bld.pos.y - 1 });
+    expect(k.run ?? null).toBeNull();
+    // from further away than it can run, it only walks
+    const far = lined(RUN_TILES + 5);
+    C.endTurn(far.c);
+    expect(far.k.run ?? null).toBeNull();
+  });
+
+  it('do not run once their legs are hit, plated legs or not', () => {
+    for (const plates of [false, true]) {
+      const { c, k, bld } = lined(7, { hp: 60, maxHp: 60 });
+      if (plates) c.adaptations.push({ id: 'leg_plates', category: 'part', value: 'legs', after: 1 });
+      C.endTurn(c);
+      expect(k.run).toBeTruthy();
+      const u = c.battle!.units[0];
+      u.pos = { x: k.pos.x + 3, y: k.pos.y };
+      for (let i = 0; i < 40 && k.run; i++) {
+        u.actions = 2;
+        u.shot = false;
+        C.fire(c, u.colonistId, 'rifle', k.id, 'legs');
+      }
+      expect(k.run).toBeNull();
+      u.pos = FAR[0];
+      const hp = bld.hp;
+      C.endTurn(c);
+      expect(bld.hp).toBe(hp);
+      expect(k.run ?? null).toBeNull();
+    }
+  });
+
+  it('that run into a wall lie stunned for a turn, with their plates open', () => {
+    const { c, k, bld } = lined(7);
+    const wall = { x: k.pos.x, y: k.pos.y + 3 };
+    tileAt(c.map, wall.x, wall.y).structure = { kind: 'lowwall' } as never;
+    C.endTurn(c);
+    expect(k.run).toBeTruthy(); // the wall does not put it off
+    expect(C.runBlocked(c, k)).toBe(true);
+    expect(C.runLanes(c)[C.runLanes(c).length - 1]).toEqual(wall); // and what is shown ends there
+    const hp = bld.hp;
+    const ev = C.endTurn(c);
+    expect(ev.some((e) => e.t === 'stunned')).toBe(true);
+    expect(k.stunned).toBe(true);
+    expect(tileAt(c.map, wall.x, wall.y).structure).toBeNull();
+    expect(k.pos).toEqual({ x: wall.x, y: wall.y - 1 });
+    expect(C.plated(k, { x: k.pos.x, y: k.pos.y + 2 })).toBe(false);
+    C.endTurn(c);
+    expect(k.stunned).toBe(false);
+    expect(k.pos).toEqual({ x: wall.x, y: wall.y - 1 });
+    expect(bld.hp).toBe(hp);
+  });
+
+  it('run over whoever stands in the red', () => {
+    const { c, k } = lined(7);
+    C.endTurn(c);
+    const u = c.battle!.units[0];
+    const col = c.colonists.find((x) => x.id === u.colonistId)!;
+    const spot = k.run![2];
+    const was = col.hp;
+    u.pos = { ...spot };
+    C.endTurn(c);
+    expect(was - col.hp).toBe(SPECIES.thornback.attackDamage);
+    expect(u.pos).not.toEqual(spot);
   });
 
   it('stop at sunrise: mission 3 is held with creatures still alive', () => {
@@ -217,6 +303,50 @@ describe('Skimmers', () => {
     expect(ev.some((e) => e.t === 'snatch')).toBe(false);
   });
 
+  it('drag the nearest one out of a group in the open, but not through anything solid', () => {
+    const group = [{ x: 24, y: 18 }, { x: 25, y: 18 }, { x: 24, y: 19 }, { x: 25, y: 19 }];
+    const run = (setup: (c: Campaign) => void, from = { x: 17, y: 18 }) => {
+      const c = at(4);
+      const k = alone(c, 'skimmer', from);
+      const us = put(c, group);
+      setup(c);
+      const who = C.draggedAlone(c, k.pos)?.colonistId ?? null;
+      expect(us.map((u) => u.pos)).toEqual(group); // asking moves no one
+      const ev = C.endTurn(c);
+      const e = ev.find((x) => x.t === 'drag') as { to: string; at: Vec } | undefined;
+      return { c, k, us, who, drag: e };
+    };
+    const open = run(() => {});
+    expect(open.drag?.to).toBe(open.us[0].colonistId);
+    expect(open.who).toBe(open.us[0].colonistId);
+    expect(open.us[0].pos).toEqual({ x: 22, y: 18 });
+    expect(C.isAlone(open.c.battle!, open.us[0])).toBe(true);
+    // a low wall is enough
+    const wall = run((c) => (tileAt(c.map, 23, 18).structure = { kind: 'lowwall' } as never));
+    expect(wall.who).toBeNull();
+    expect(wall.drag).toBeUndefined();
+    expect(wall.us[0].pos).toEqual(group[0]);
+  });
+
+  it('leave whoever was dragged out a turn to get back', () => {
+    for (let seed = 1; seed <= 10; seed++) {
+      const c = at(4, seed);
+      const k = alone(c, 'skimmer', { x: 17, y: 18 });
+      c.battle!.creatures.push({ ...k, id: 'k2', pos: { x: 17, y: 20 } }, { ...k, id: 'k3', pos: { x: 17, y: 16 } });
+      const us = put(c, [{ x: 24, y: 18 }, { x: 25, y: 18 }, { x: 24, y: 19 }, { x: 25, y: 19 }]);
+      const ev = C.endTurn(c);
+      const dragged = ev.filter((e) => e.t === 'drag').map((e) => (e as { to: string }).to);
+      expect(dragged.length).toBeGreaterThan(0);
+      expect(new Set(dragged).size).toBe(dragged.length);
+      for (const id of dragged) {
+        const u = us.find((x) => x.colonistId === id)!;
+        expect(u.carriedBy ?? null).toBeNull();
+        expect(u.actions).toBe(2);
+        expect(u.dragged).toBe(false);
+      }
+    }
+  });
+
   it('set someone down unhurt when hit in the legs, and drop them when shot dead', () => {
     const run = (part: 'legs' | 'torso', hp: number) => {
       const c = at(4);
@@ -237,6 +367,25 @@ describe('Skimmers', () => {
     // Even if the hit to the legs is the one that kills it.
     expect(run('legs', 1)).toEqual({ alive: false, carried: null, lost: 0 });
     expect(run('torso', 1)).toEqual({ alive: false, carried: null, lost: FALL_DAMAGE });
+  });
+
+  it('win with half of the squad, and drop the rest: the others can go and get them back', () => {
+    const c = at(4);
+    const k = alone(c, 'skimmer', { x: 8, y: 20 });
+    const b = c.battle!;
+    b.creatures.push({ ...k, id: 'k2', pos: { x: 5, y: 20 } }, { ...k, id: 'k3', pos: { x: 24, y: 24 } }, { ...k, id: 'k4', pos: { x: 26, y: 26 } });
+    b.units.forEach((u, i) => {
+      b.creatures[i].carrying = u.colonistId;
+      u.carriedBy = b.creatures[i].id;
+      u.pos = { ...b.creatures[i].pos };
+    });
+    const names = b.units.map((u) => u.colonistId);
+    C.endTurn(c);
+    expect(b.outcome).toBe('intent_reached');
+    expect([...b.taken].sort()).toEqual([names[0], names[1]].sort());
+    concludeAttack(c);
+    expect(c.colonists.filter((x) => x.status === 'active').map((x) => x.id).sort()).toEqual([names[2], names[3]].sort());
+    expect(campaignOver(c)).toBeNull();
   });
 
   it('take someone off the map alive; burning the nest brings them back', () => {
@@ -485,7 +634,7 @@ describe('what colonists learn', () => {
 
   it('double watch shoots at two creatures, never twice at the same one', () => {
     const { c, u } = with_(['double_watch'], 'okafor');
-    alone(c, 'thornback', { x: 24, y: 14 });
+    alone(c, 'thornback', { x: 24, y: 14 }, { lame: true });
     const b = c.battle!;
     b.creatures.push({ ...b.creatures[0], id: 'k2', pos: { x: 26, y: 14 } }, { ...b.creatures[0], id: 'k3', pos: { x: 22, y: 14 } });
     put(c, [{ x: 24, y: 20 }, ...FAR.slice(1)]);

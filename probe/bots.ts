@@ -26,6 +26,7 @@ import {
   hillDanger,
   inCloud,
   isAlone,
+  draggedAlone,
   liveCreatures,
   moveRange,
   moveUnit,
@@ -37,6 +38,7 @@ import {
   pointOut,
   pointProblem,
   predictFirstWave,
+  runLanes,
   shotBreakdown,
   sporeDamage,
   stabilize,
@@ -159,6 +161,10 @@ export interface Sense {
   flank: boolean;
   /** Stands next to someone while there are Skimmers about. */
   pairs: boolean;
+  /** Hits a Thornback's legs before it runs, stays out of its way, and shoots it while it is stunned. */
+  runs: boolean;
+  /** Against Skimmers: stands so that no one can be dragged away from the others. */
+  braced: boolean;
   /** Steps out of spores, keeps apart, and walks up to Sporecasters; otherwise the squad sticks together and stays put in them. */
   spread: boolean;
   /** Goes for the Hill's legs, then its heart. */
@@ -166,7 +172,7 @@ export interface Sense {
   /** Moves at all, for a better shot or a safer place. */
   moves: boolean;
 }
-export const FULL: Sense = { watch: true, noise: 'one', flank: true, pairs: true, spread: true, kneel: true, moves: true };
+export const FULL: Sense = { watch: true, noise: 'one', flank: true, pairs: true, runs: true, braced: true, spread: true, kneel: true, moves: true };
 
 /**
  * An average player: knows the goal, moves, takes cover, and picks good shots, but remembers what
@@ -183,7 +189,7 @@ export function average(c: Campaign) {
   beginBattle(c);
   turns(c, (id) => play(c, id, remembers() ? FULL : NONE));
 }
-const NONE: Sense = { watch: false, flank: false, pairs: false, spread: false, kneel: false, moves: true };
+const NONE: Sense = { watch: false, flank: false, pairs: false, runs: false, braced: false, spread: false, kneel: false, moves: true };
 
 const WORTH: Record<Creature['species'], number> = { grazer: 1, rootcrawler: 1.5, thornback: 1.7, skimmer: 1.4, sporecaster: 1.4, hill: 3 };
 
@@ -255,7 +261,8 @@ function worthOf(c: Campaign, id: string, w: WeaponId, k: Creature, part: BodyPa
   if (bd.damage >= k.hp) v += p * 0.4;
   if (k.carrying) v *= 3;
   if (bd.effect === 'lets go') v += p * (S.pairs ? 4.5 : 1);
-  if (k.species === 'thornback' && bd.effect === 'slows' && !k.slowed) v += p * 1.1;
+  if (k.species === 'thornback' && (bd.effect === 'slows' || bd.effect === 'breaks its run') && !k.slowed) v += p * 1.1;
+  if (S.runs && k.run && part === 'legs') v += p * 2.5;
   return v;
 }
 
@@ -299,6 +306,15 @@ function bestThrow(c: Campaign, id: string, S: Sense) {
   return best;
 }
 
+/** Where Skimmers come from: the ones on the map, or the next wave's way in. */
+function flyersFrom(c: Campaign): Vec[] {
+  const b = c.battle!;
+  const here = liveCreatures(b).filter((k) => k.species === 'skimmer' && !k.carrying).map((k) => k.pos);
+  if (here.length) return here;
+  const w = b.waves.find((x) => !x.arrived);
+  return w ? [w.at] : [];
+}
+
 /** How good a tile is to end the turn on. */
 function placeValue(c: Campaign, u: UnitState, p: Vec, S: Sense, walkTo: Map<number, number> | null): number {
   const b = c.battle!;
@@ -315,6 +331,11 @@ function placeValue(c: Campaign, u: UnitState, p: Vec, S: Sense, walkTo: Map<num
   }
   const flyers = live.some((k) => k.species === 'skimmer') || (b.goal.kind === 'people' && b.waves.some((w) => !w.arrived));
   if (flyers && S.pairs && isAlone(b, u, p)) s -= 1.6;
+  if (flyers && S.braced && !isAlone(b, u, p)) {
+    const from = flyersFrom(c);
+    s -= (0.6 * from.filter((q) => draggedAlone(c, q, { id: u.colonistId, pos: p })).length) / Math.max(1, from.length);
+  }
+  if (S.runs && runLanes(c).some((q) => samePos(p, q))) s -= 1.2;
   if (b.goal.kind === 'nest' && !S.spread) s += 0.5 * b.units.filter((o) => o !== u && !o.downed && chebyshev(o.pos, p) <= 1).length;
   if (live.some((k) => k.species === 'sporecaster') && S.spread) {
     s -= 0.35 * b.units.filter((o) => o !== u && !o.downed && chebyshev(o.pos, p) <= 2).length;

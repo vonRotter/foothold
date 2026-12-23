@@ -209,8 +209,8 @@ export const SPECIES: Record<SpeciesId, SpeciesDef> = {
     ranged: null,
     burrows: false,
     breaks: true,
-    blurb: 'Slow and very heavy. It smashes walls to get where it is going. Shots at its front glance off its plates and do 1 damage.',
-    beat: 'Shoot its legs to slow it down. For real damage, get to its side or behind it: it always faces the way it walks. Grenades and fire work from any side.',
+    blurb: 'Slow and very heavy, until it has a straight line to what it came for. Then it paws the ground, and on its next turn it runs: whoever is in the red is run over, and the building takes 8 damage. Shots at its front glance off its plates and do 1 damage.',
+    beat: 'Shoot its legs: that slows it, and breaks a run for good. A wall in its path stops a run too, and leaves it stunned with its plates open. For real damage, get to its side or behind it. Grenades and fire work from any side.',
   },
   skimmer: {
     id: 'skimmer',
@@ -223,8 +223,8 @@ export const SPECIES: Record<SpeciesId, SpeciesDef> = {
     ranged: null,
     burrows: false,
     flies: true,
-    blurb: 'Flies over walls and the river. It snatches a colonist who stands alone, and carries them off the map.',
-    beat: 'Stand next to someone: it cannot lift two. It darts about, so shots are 20% harder, but Overwatch catches it as it comes in, with no penalty. Raised ground helps too. If it has someone, hit its legs: it sets them down. Shot dead, it drops them, and the fall does 2 damage.',
+    blurb: 'Flies over walls and the river. It snatches a colonist who stands alone, and carries them off the map. If no one is alone, it drags the nearest one out of the group, and comes back for them the turn after.',
+    beat: 'Stand next to someone: it cannot lift two. Keep a wall, a crate, or a friend on the side it comes from, and it cannot drag you. If someone is dragged out, get back together at once. It darts about, so shots are 20% harder, but Overwatch catches it as it comes in, with no penalty. Raised ground helps too. If it has someone, hit its legs: it sets them down. Shot dead, it drops them, and the fall does 2 damage.',
   },
   sporecaster: {
     id: 'sporecaster',
@@ -275,6 +275,11 @@ export const SPORE_DAMAGE = 1;
 export const SPORE_TURNS = 2;
 /** Aiming from inside a cloud. */
 export const SPORE_AIM = -20;
+/** A Thornback's run: from how far away, in tiles, and what it does to the building at the end. */
+export const RUN_TILES = 8;
+export const RUN_DAMAGE = 8;
+/** How far a Skimmer drags a colonist who has nothing solid between them and it. */
+export const DRAG = 2;
 /** A Skimmer's chance to get hold of someone standing alone, and how far it flies with them. */
 export const SNATCH_CHANCE = 90;
 export const CARRY_SPEED = 8;
@@ -532,7 +537,7 @@ export const MISSION_DEFS: Record<number, MissionDef> = {
     sky: 'night',
     goal: { kind: 'sunrise', until: 8 },
     order: 'Hold {target} until sunrise.',
-    brief: 'The heavy ones only walk at night. You do not have to kill them all: slow them down, and keep {target} standing until the sun comes up at the end of turn {until}.',
+    brief: 'The heavy ones only walk at night. When one paws the ground, it is about to run. You do not have to kill them all: slow them down, and keep {target} standing until the sun comes up at the end of turn {until}.',
     meet: 'thornback',
     waves: [
       { turn: 1, from: 'first', out: 2, creatures: [{ species: 'thornback', count: 2 }] },
@@ -550,8 +555,8 @@ export const MISSION_DEFS: Record<number, MissionDef> = {
     meet: 'skimmer',
     waves: [
       { turn: 1, from: 'far', creatures: [{ species: 'skimmer', count: 5 }] },
-      { turn: 3, from: 'first', creatures: [{ species: 'skimmer', count: 4 }, { species: 'grazer', count: 1 }] },
-      { turn: 5, from: 'second', creatures: [{ species: 'skimmer', count: 4 }] },
+      { turn: 3, from: 'first', creatures: [{ species: 'skimmer', count: 5 }, { species: 'grazer', count: 1 }] },
+      { turn: 5, from: 'second', creatures: [{ species: 'skimmer', count: 5 }] },
     ],
   },
   5: {
@@ -559,7 +564,7 @@ export const MISSION_DEFS: Record<number, MissionDef> = {
     sky: 'haze',
     goal: { kind: 'nest', until: 10 },
     order: 'Go out and burn the nest.',
-    brief: 'It is growing a nest {where}, outside your walls. Get next to it and set it alight eight times (each colonist once a turn) before it bursts at the end of turn {until}.',
+    brief: 'It is growing a nest {where}, outside your walls. Get next to it and set it alight {fires} times (each colonist once a turn) before it bursts at the end of turn {until}.',
     meet: 'sporecaster',
     waves: [
       { turn: 1, from: 'nest', creatures: [{ species: 'sporecaster', count: 3 }] },
@@ -578,7 +583,7 @@ export const MISSION_DEFS: Record<number, MissionDef> = {
       { turn: 1, from: 'first', out: 3, creatures: [{ species: 'hill', count: 1 }] },
       { turn: 2, from: 'second', creatures: [{ species: 'grazer', count: 3 }] },
       { turn: 4, from: 'far', creatures: [{ species: 'skimmer', count: 2 }] },
-      { turn: 5, from: 'second', out: 2, creatures: [{ species: 'thornback', count: 1 }] },
+      { turn: 5, from: 'second', out: 2, creatures: [{ species: 'thornback', count: 2 }] },
       { turn: 7, from: 'third', out: 2, creatures: [{ species: 'sporecaster', count: 1 }, { species: 'rootcrawler', count: 1 }] },
     ],
   },
@@ -597,7 +602,8 @@ export const NEST_SITES: { pos: Vec; where: string }[] = [
   { pos: { x: 43, y: 20 }, where: 'on the ridge pass' },
   { pos: { x: 27, y: 43 }, where: 'across the southern ford' },
 ];
-export const NEST_HP = 8;
+/** Fires it takes to burn it down, for each colonist who goes: the same number of turns however many are left. */
+export const NEST_FIRES = 2;
 
 // ---------------------------------------------------------------- what colonists learn
 

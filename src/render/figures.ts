@@ -638,6 +638,19 @@ export function animateFigure(g: THREE.Group, dt: number, time: number) {
     rig.torso.rotation.z = Math.sin(w * 0.7) * 0.06 * mv;
     rig.torso.rotation.x = atk * 0.35 - hit * 0.12;
     rig.head.rotation.y = Math.sin(t * 0.7) * 0.2;
+    if (g.userData.pawing) {
+      // head down, scraping with one front foot
+      rig.torso.rotation.x += 0.24;
+      rig.torso.position.z = Math.sin(t * 5) * 0.03;
+      rig.legFR.rotation.x = -0.35 + Math.sin(t * 7) * 0.6;
+    } else rig.torso.position.z = 0;
+    if (g.userData.stunned) {
+      // sat down on its side, head rolling
+      rig.torso.position.y -= 0.16;
+      rig.torso.rotation.z += 0.5;
+      rig.head.rotation.y = Math.sin(t * 2.6) * 0.6;
+      for (const n of ['legFL', 'legFR', 'legBL', 'legBR'] as const) rig[n].rotation.x = n[4] === 'L' ? -0.7 : 0.6;
+    }
   } else if (g.userData.species === 'skimmer') {
     const flap = Math.sin(t * 7) * (0.35 + 0.3 * mv);
     rig.wingL.rotation.z = -flap - 0.1;

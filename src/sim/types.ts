@@ -193,6 +193,12 @@ export interface Creature {
   air?: number;
   /** A Rootcrawler that has come up: the colonist whose noise it followed. */
   hunts?: string | null;
+  /** A Thornback about to run: the tiles of its run, up to the building. Shown to the player. */
+  run?: Vec[] | null;
+  /** A Thornback whose run a hit in the legs has broken: it does not try again. */
+  lame?: boolean;
+  /** A Thornback that ran into a wall: it loses its next turn, and its plates hang open until then. */
+  stunned?: boolean;
   /** The Walking Hill: where its middle will stand after its next step. Shown to the player. */
   next?: Vec | null;
 }
@@ -218,6 +224,8 @@ export interface UnitState {
   noise?: number;
   /** In a Skimmer's claws: this creature's id. */
   carriedBy?: string | null;
+  /** Dragged into the open in this enemy turn: no Skimmer goes for them again before they have had a turn. */
+  dragged?: boolean;
   /** Moved, or shot, this turn (for what they have learned). */
   moved?: boolean;
   shot?: boolean;

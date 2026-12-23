@@ -46,6 +46,7 @@ import {
   moveProblem,
   moveRange,
   moveUnit,
+  nestFires,
   nextWave,
   overwatch,
   podAt,
@@ -64,6 +65,9 @@ import {
   digsFor,
   hears,
   hillDanger,
+  runBlocked,
+  runLanes,
+  draggedAlone,
   inCloud,
   isAlone,
   sporeDamage,
@@ -82,7 +86,7 @@ import {
   waveSchedule,
   type BattleEvent,
 } from '../sim/combat';
-import { ADAPTATIONS, BUILDINGS, COSTS, DROPPABLE, HEARING, LAST_DROP, NOISE, PARTS, PART_ORDER, PATCH_USES, PERKS, REPAIR_HP, ROLES, SCARS, SPECIES, WEAPONS, missionDef, partEffect } from '../sim/data';
+import { ADAPTATIONS, BUILDINGS, CARRY_SPEED, COSTS, DROPPABLE, HEARING, LAST_DROP, NOISE, PARTS, PART_ORDER, PATCH_USES, PERKS, REPAIR_HP, ROLES, RUN_DAMAGE, SCARS, SPECIES, WEAPONS, missionDef, partEffect } from '../sim/data';
 import { CENTER, COLONY_RADIUS, adjacent, coverAgainst, inColony, samePos, sightBlocker, tileAt } from '../sim/map';
 import { chooseIntent, dissectionReport, nestSite } from '../sim/mind';
 import { canStand, pathTo, reach } from '../sim/path';
@@ -449,7 +453,7 @@ export class App {
     const intent = c.battle?.attack === attack ? c.battle.intent : chooseIntent(c);
     const target = intent.kind === 'building' ? buildingName(c, intent.buildingId) : 'the colonists';
     const goal: Goal = c.battle?.attack === attack ? c.battle.goal : missionGoal(c, attack);
-    return text.replace(/\{target\}/g, target).replace(/\{until\}/g, 'until' in goal ? String(goal.until) : '').replace(/\{where\}/g, nestSite(c).where);
+    return text.replace(/\{target\}/g, target).replace(/\{until\}/g, 'until' in goal ? String(goal.until) : '').replace(/\{where\}/g, nestSite(c).where).replace(/\{fires\}/g, ['', 'once', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight'][nestFires(c)] ?? String(nestFires(c)));
   }
 
   briefing() {
@@ -1110,7 +1114,7 @@ export class App {
     if (held) {
       const who = esc(c.colonists.find((x) => x.id === held.colonistId)!.name.split(' ')[0]);
       const d = Math.min(held.pos.x, held.pos.y, c.map.w - 1 - held.pos.x, c.map.h - 1 - held.pos.y);
-      const t = Math.max(1, Math.ceil(d / 6));
+      const t = Math.max(1, Math.ceil(d / CARRY_SPEED));
       return `A skimmer has ${who}, and leaves the map in ${t} turn${t === 1 ? '' : 's'}. Hit its <b>legs</b>, and it sets them down. Kill it, and they fall: 2 damage.`;
     }
     const bleeding = b.units.filter((x) => x.downed && !x.stabilized).sort((p, q) => p.bleed - q.bleed);
@@ -1134,6 +1138,16 @@ export class App {
     const standing = b.units.filter((x) => !x.downed && !x.carriedBy);
     const under = standing.filter((x) => hillDanger(c).some((p) => samePos(p, x.pos))).map((x) => first(x.colonistId));
     if (under.length) return `${andList(under)} ${under.length > 1 ? 'stand' : 'stands'} in the <b>red</b>, where the hill comes down next. Move out before you end your turn.`;
+    const lane = runLanes(c);
+    if (lane.length) {
+      const inWay = standing.filter((x) => lane.some((p) => samePos(p, x.pos))).map((x) => first(x.colonistId));
+      if (inWay.length) return `${andList(inWay)} ${inWay.length > 1 ? 'stand' : 'stands'} in the <b>red</b>, where a thornback runs next. Move out, or hit its <b>legs</b>: that breaks the run.`;
+      const runs = liveCreatures(b).filter((k) => k.run);
+      const n = runs.filter((k) => !runBlocked(c, k)).length;
+      if (!n) return `A thornback is about to run into the wall in its way. It will lie <b>stunned</b> for a turn, with its plates open: get ready to shoot.`;
+      return `${n > 1 ? `${n} thornbacks are` : 'A thornback is'} about to run down the <b>red</b>. Hit ${n > 1 ? 'their' : 'its'} <b>legs</b> to break ${n > 1 ? 'a' : 'the'} run. At the end of it the building takes ${RUN_DAMAGE} damage.`;
+    }
+    if (liveCreatures(b).some((k) => k.stunned)) return 'A thornback lies <b>stunned</b>, plates open: shoot it now, from any side.';
     const inSpores = standing.filter((x) => inCloud(b, x.pos));
     if (inSpores.length) {
       const names = inSpores.map((x) => `${first(x.colonistId)} (${sporeDamage(b, x)} damage)`);
@@ -1144,6 +1158,8 @@ export class App {
     if (liveCreatures(b).some((k) => k.species === 'skimmer') && standing.length > 1) {
       const alone = standing.filter((x) => isAlone(b, x)).map((x) => first(x.colonistId));
       if (alone.length) return `${andList(alone)} ${alone.length > 1 ? 'stand' : 'stands'} alone: a skimmer can take ${alone.length > 2 ? 'any of them' : alone.length > 1 ? 'either of them' : 'them'}. Put colonists <b>right next to each other</b>.`;
+      const out = [...new Set(liveCreatures(b).filter((k) => k.species === 'skimmer' && !k.carrying && Math.hypot(k.pos.x - 24, k.pos.y - 24) < 22).map((k) => draggedAlone(c, k.pos)?.colonistId).filter((x): x is string => !!x))].map(first);
+      if (out.length) return `Nothing solid stands between ${andList(out)} and the skimmers: ${out.length > 2 ? 'any of them' : out.length > 1 ? 'either of them' : 'they'} can be <b>dragged out</b>. Put a wall, a crate, or a friend on that side, or shoot first.`;
     }
     const digging = liveCreatures(b).filter((k) => k.burrowed);
     if (digging.length) {
@@ -1310,7 +1326,19 @@ export class App {
         this.play('surface', 0.2);
         break;
       case 'rise':
+      case 'paw':
         this.play('arrive');
+        break;
+      case 'ram':
+        this.play('blast');
+        break;
+      case 'broken':
+      case 'stunned':
+        this.play('surface');
+        break;
+      case 'drag':
+        this.play('bite');
+        this.play('surface', 0.15);
         break;
       case 'snatch':
         this.play('bite');
@@ -2076,7 +2104,7 @@ export class App {
     if (!weapons.includes(this.targetWeapon)) this.targetWeapon = weapons[0];
     const w = this.targetWeapon;
     const sp = SPECIES[k.species];
-    const flags = [k.slowed ? 'slowed' : '', k.blinded > 0 ? 'blind' : '', k.burning ? 'burning' : '', k.marked ? 'pointed out' : '', k.kneeling ? 'heart open' : '', k.carrying ? 'carrying someone' : ''].filter(Boolean).join(', ');
+    const flags = [k.slowed ? 'slowed' : '', k.blinded > 0 ? 'blind' : '', k.burning ? 'burning' : '', k.marked ? 'pointed out' : '', k.kneeling ? 'heart open' : '', k.run ? 'about to run' : '', k.stunned ? 'stunned' : '', k.carrying ? 'carrying someone' : ''].filter(Boolean).join(', ');
     const parts = PART_ORDER.map((part, i) => {
       const bd = shotBreakdown(this.c, this.selected!, w, k.id, part);
       // Say when a hit is enough to kill, not only for the head: a torso hit often is.
@@ -2252,7 +2280,7 @@ export class App {
     }
     if (this.mode === 'battle' && c.battle && !this.busy && c.battle.phase === 'player') {
       const b = c.battle;
-      o.danger = hillDanger(c);
+      o.danger = [...hillDanger(c), ...runLanes(c)];
       o.digs = liveCreatures(b).filter((k) => k.burrowed).map((k) => ({ from: k.pos, to: digsFor(c, k), heard: !!hears(c, k) }));
       const u = b.units.find((x) => x.colonistId === this.selected);
       if (u && !u.downed && !u.carriedBy) {
@@ -2346,7 +2374,9 @@ export class App {
     const out: string[] = [];
     const u = b.units.find((x) => x.colonistId === this.selected && !x.downed && !x.carriedBy);
     if (k.carrying) out.push(`<div class="bad">It has ${esc(this.c.colonists.find((x) => x.id === k.carrying)!.name.split(' ')[0])}.</div>`);
-    if (k.species === 'thornback' && u) out.push(plated(k, u.pos) ? '<div class="bad">Its plates face this colonist: only the legs are soft from here.</div>' : '<div class="good">Its plates do not cover it from here: full damage.</div>');
+    if (k.run) out.push(runBlocked(this.c, k) ? '<div class="good">It is about to run into a wall. It will lie stunned for a turn, plates open.</div>' : '<div class="bad">It is about to run down the red. A hit in the legs breaks its run for good.</div>');
+    if (k.stunned) out.push('<div class="good">Stunned: it loses its next turn, and its plates hang open.</div>');
+    if (k.species === 'thornback' && u && !k.stunned) out.push(plated(k, u.pos) ? '<div class="bad">Its plates face this colonist: only the legs are soft from here.</div>' : '<div class="good">Its plates do not cover it from here: full damage.</div>');
     if (k.species === 'rootcrawler') out.push(shelled(k) ? '<div class="bad">Its shell is closed. Grenades and fire get under it.</div>' : '<div class="good">Its shell does not help it now: full damage.</div>');
     if (k.species === 'hill') out.push(k.kneeling ? '<div class="good">Kneeling. Its heart is open: aim at the head.</div>' : `<div>Damage to its legs: ${k.legHurt ?? 0} of ${kneelAt(this.c)}. Then it kneels.</div>`);
     if (k.marked) out.push('<div class="good">Pointed out: +20 to hit it this turn.</div>');
@@ -2439,6 +2469,7 @@ export class App {
       }
     }
     if (b && (this.mode === 'battle' || this.mode === 'deploy') && hillDanger(c).some((p) => samePos(p, h))) bits.push(`<div class="bad">The hill comes down here next: whoever is on red when you end your turn takes ${SPECIES.hill.attackDamage} damage.</div>`);
+    if (b && this.mode === 'battle' && runLanes(c).some((p) => samePos(p, h))) bits.push(`<div class="bad">A thornback runs through here next: ${SPECIES.thornback.attackDamage} damage to whoever is in its way.</div>`);
     if (b && inCloud(b, h)) {
       const me = b.units.find((u) => samePos(u.pos, h) && !u.downed) ?? b.units.find((u) => u.colonistId === this.selected);
       const dmg = me ? `${sporeDamage(b, me, h)} damage to ${esc(c.colonists.find((x) => x.id === me.colonistId)!.name.split(' ')[0])} here` : '1 damage for each of you in the cloud';

@@ -621,6 +621,44 @@ for (let n = 1; n <= 6; n++) {
     check(loud.labels.includes(`hears ${walker.name}`) && /♪ heard/.test(loud.labels) && loud.hint.includes(walker.name), 'after a walk, they hear the one who walked', `${loud.labels} · ${loud.hint.slice(0, 80)}`);
     await page.screenshot({ path: `${SHOTS}diggers.png` });
   }
+  if (n === 3) {
+    // A Thornback lines up its run: the hint says what the red is, and a hit in the legs is what breaks it.
+    const run = () => app(() => {
+      const a = window.foothold;
+      const b = a.c.battle;
+      const k = b.creatures.find((q) => q.species === 'thornback' && q.alive);
+      const bld = a.c.buildings.find((x) => x.id === b.intent.buildingId);
+      for (const q of b.creatures) if (q !== k) q.alive = false;
+      k.arrived = true;
+      k.pos = { x: bld.pos.x + 1, y: bld.pos.y - 7 };
+      k.facing = { x: 0, y: 1 };
+      k.run = [1, 2, 3, 4, 5, 6].map((i) => ({ x: k.pos.x, y: k.pos.y + i }));
+      for (const p of k.run) a.c.map.tiles[p.y * a.c.map.w + p.x].structure = null;
+      b.units.forEach((u, i) => { u.pos = { x: k.pos.x + 3 + (i % 2), y: k.pos.y + 1 + (i >> 1) }; u.actions = 2; });
+      a.scene.sync(a.c);
+      a.select(b.units[0].colonistId);
+      a.renderAll();
+      const danger = document.getElementById('hint').textContent;
+      const mid = a.c.map.tiles[k.run[3].y * a.c.map.w + k.run[3].x];
+      mid.structure = { kind: 'lowwall' };
+      a.renderAll();
+      const wall = document.getElementById('hint').textContent;
+      mid.structure = null;
+      b.units[1].pos = { ...k.run[2] };
+      a.scene.sync(a.c);
+      a.renderAll();
+      const under = document.getElementById('hint').textContent;
+      const labels = [...document.querySelectorAll('.tag')].map((x) => x.textContent).join('|');
+      return { danger, wall, under, labels, id: k.id };
+    });
+    const r = await run();
+    check(/about to run/.test(r.danger) && /legs/.test(r.danger) && /8 damage/.test(r.danger), 'a Thornback about to run is warned about, with what it does and what stops it', r.danger.slice(0, 120));
+    check(/into the wall/.test(r.wall) && /stunned/.test(r.wall) && !/8 damage/.test(r.wall), 'with a wall in its way, the game says it will hit that', r.wall.slice(0, 120));
+    check(/in the red/.test(r.under) && /Move out/.test(r.under), 'whoever stands in its way is named', r.under.slice(0, 120));
+    check(/about to run/.test(r.labels), 'its label says so too', r.labels);
+    await wait(300);
+    await page.screenshot({ path: `${SHOTS}run.png` });
+  }
   if (n === 4) {
     // Someone is carried off: the hint leads with it, and hitting the legs brings them down.
     const r = await app(async () => {
