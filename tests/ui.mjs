@@ -8,7 +8,7 @@ import { mkdirSync } from 'node:fs';
 
 const SHOTS = new URL('./shots/', import.meta.url).pathname;
 mkdirSync(SHOTS, { recursive: true });
-const server = await createServer({ root: new URL('..', import.meta.url).pathname, logLevel: 'error', server: { port: 0, host: '127.0.0.1' } });
+const server = await createServer({ root: new URL('..', import.meta.url).pathname, logLevel: 'error', server: { port: 0, host: '127.0.0.1', hmr: false, watch: null } });
 await server.listen();
 const base = server.resolvedUrls.local[0];
 const browser = await chromium.launch({
@@ -487,6 +487,40 @@ await page.reload();
 await page.waitForSelector('#modal [data-act="continue"]');
 check(Object.keys((await heard())?.done ?? {}).join() === 'held1', 'a save from before fills it in');
 
+/**
+ * Who is behind the interface: every colonist's feet, chest, and head, on the screen as drawn, against
+ * every panel; and every button that can be pressed, against whatever lies on top of it.
+ */
+const covered = async () => {
+  await frames(3);
+  return app(() => {
+    const a = window.foothold;
+    const sc = a.scene;
+    const view = sc.domElement.getBoundingClientRect();
+    const panels = [...document.querySelectorAll('.hud, #toast')].filter((e) => !e.hidden && e.offsetWidth > 0).map((e) => [e.id, e.getBoundingClientRect()]);
+    const out = [];
+    sc.camera.updateMatrixWorld();
+    for (const u of a.c.battle?.units ?? []) {
+      const g = sc.units.get(u.colonistId);
+      for (const [what, up] of [['feet', 0.05], ['chest', 0.6], ['head', 1.1]]) {
+        const v = g.position.clone();
+        v.y += up;
+        v.project(sc.camera);
+        const x = view.left + ((v.x + 1) / 2) * view.width;
+        const y = view.top + ((1 - v.y) / 2) * view.height;
+        if (x < 0 || y < 0 || x > innerWidth || y > innerHeight) out.push(`${u.colonistId}'s ${what} off the screen`);
+        for (const [id, q] of panels) if (x > q.left && x < q.right && y > q.top && y < q.bottom) out.push(`${u.colonistId}'s ${what} behind #${id}`);
+      }
+    }
+    for (const e of document.querySelectorAll('#bar .ab, #corner .commit, #setbtn, #helpbtn, #logbtn, #hostiles .hostile')) {
+      const q = e.getBoundingClientRect();
+      const top = document.elementFromPoint(q.left + q.width / 2, q.top + q.height / 2);
+      if (!top || !(e === top || e.contains(top))) out.push(`${e.id || e.className} behind ${top?.id || top?.className}`);
+    }
+    return [...new Set(out)];
+  });
+};
+
 console.log('• six missions: choices, new creatures, new orders, the ending');
 await page.goto(`${base}?profile=six&seed=42&quality=low&instant=1`);
 await page.waitForSelector('#modal [data-act="begin"]');
@@ -498,9 +532,13 @@ const hold = () => app(() => { const a = window.foothold; Object.assign(a.c.batt
 const start = async () => {
   await page.getByRole('button', { name: /^Deploy$/ }).click();
   await wait(200);
+  const placing = await covered();
+  check(placing.length === 0, 'while placing the squad, no one is behind the interface', placing.join(', '));
   await page.getByRole('button', { name: /START MISSION/i }).click();
   await settle();
   await wait(200);
+  const first = await covered();
+  check(first.length === 0, 'when the first turn begins, no colonist and no button is behind the interface', first.join(', '));
 };
 const MEET = { 1: /Grazer/, 2: /Rootcrawler/, 3: /Thornback/, 4: /Skimmer/, 5: /Sporecaster/, 6: /Walking Hill/ };
 const ORDER = { 1: /Defend/, 2: /Defend/, 3: /until sunrise/i, 4: /Do not let them take you/, 5: /burn the nest/i, 6: /until the ship lands/ };
@@ -619,6 +657,24 @@ for (let n = 1; n <= 6; n++) {
       return document.getElementById('hint').textContent;
     });
     check(!!red && /red/.test(red) && /Move out/.test(red), 'whoever stands where the hill comes down next is told to move', red ?? 'no danger tiles');
+  }
+  // The next turn, with the squad pulled apart as far as it gets in play: still everyone in the clear.
+  const later = await app(async () => {
+    const a = window.foothold;
+    const m = await import('/src/sim/combat.ts');
+    const b = a.c.battle;
+    b.clouds = [];
+    const free = (x, y) => { const t = a.c.map.tiles[y * 48 + x]; return !t.structure && !t.buildingId && t.base !== 'water' && t.base !== 'rock' && t.base !== 'tree'; };
+    [[17, 17], [31, 19], [18, 31], [30, 31]].forEach(([x, y], i) => { while (!free(x, y)) y++; if (b.units[i] && !b.units[i].downed) b.units[i].pos = { x, y }; });
+    a.scene.sync(a.c);
+    const turn = b.turn;
+    await a.run(m.endTurn(a.c));
+    return { over: b.phase === 'over', moved: b.turn > turn };
+  });
+  await settle();
+  if (!later.over) {
+    const second = await covered();
+    check(later.moved && second.length === 0, `mission ${n}: when the next turn begins with the squad spread out, no one is behind the interface`, second.join(', '));
   }
   await page.screenshot({ path: `${SHOTS}ui-mission${n}.png` });
   await hold();

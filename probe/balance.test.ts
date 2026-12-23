@@ -3,9 +3,9 @@
 //   npm run probe -- -t campaigns      npm run probe -- -t habits
 // SEEDS=20 npm run probe for a quicker look.
 import { describe, it } from 'vitest';
-import { campaignOver, concludeAttack, finishBuildPhase, newCampaign, repairBuilding } from '../src/sim/campaign';
+import { campaignOver, concludeAttack, finishBuildPhase, newCampaign, nextOffer, repairBuilding } from '../src/sim/campaign';
 import type { Campaign } from '../src/sim/types';
-import { built, carefulBuild, guard, pickPerk, putBeacon, resetBuilt, sensible, stationary, type Bot } from './bots';
+import { average, built, carefulBuild, guard, pickPerk, putBeacon, resetBuilt, resetTally, sensible, stationary, tally, type Bot } from './bots';
 
 const ENV = (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env ?? {};
 const SEEDS = Number(ENV.SEEDS) || 50;
@@ -61,7 +61,7 @@ const GROWN = [
 ] as const;
 
 /** One mission on its own, from a colony that has come this far without losses. */
-function mission(n: number, name: string, bot: Bot, seeds = SEEDS) {
+function mission(n: number, name: string, bot: Bot, learned = false, seeds = SEEDS) {
   let held = 0;
   let down = 0;
   let taken = 0;
@@ -71,7 +71,13 @@ function mission(n: number, name: string, bot: Bot, seeds = SEEDS) {
   for (let s = 1; s <= seeds; s++) {
     const c = newCampaign(s);
     // As if the missions before it had been held, with two walls' worth of stores each.
-    for (let a = 1; a < n; a++) c.history.push({ attack: a, outcome: 'held', intent: { kind: 'colonists', reason: '' }, kills: 0, creatures: 0, downed: [], died: [], newScars: [], adaptation: null });
+    for (let a = 1; a < n; a++) {
+      c.history.push({ attack: a, outcome: 'held', intent: { kind: 'colonists', reason: '' }, kills: 0, creatures: 0, downed: [], died: [], newScars: [], adaptation: null });
+      if (!learned) continue;
+      c.offer = nextOffer(c);
+      pickPerk(c, ((s >> (a % 3)) & 1) as 0 | 1);
+      c.offer = null;
+    }
     c.attack = n;
     // What the world has usually grown by then (see the campaigns above).
     c.adaptations = GROWN.slice(0, n - 1).map((a, i) => ({ ...a, after: i + 1 }));
@@ -99,6 +105,7 @@ function mission(n: number, name: string, bot: Bot, seeds = SEEDS) {
 describe('probe', () => {
   it('campaigns', () => {
     run('stands still, shoots the body, builds nothing, learns nothing', stationary, () => {}, () => null);
+    run('average: builds and learns, forgets the new creature every other time', average, carefulBuild);
     run('guards the target, best shot, repairs the habitat', guard, (c) => {
       while (repairBuilding(c, 'habitat') === null);
     });
@@ -110,9 +117,29 @@ describe('probe', () => {
     run('plays with sense, builds, learns nothing', sensible(), carefulBuild, () => null);
   }, 600000);
 
+  it('missions', () => {
+    console.log(`\nEach mission on its own, played three ways (${SEEDS} seeds; a colony without losses, that has learned one thing after each mission before)`);
+    for (const n of MISSIONS.filter(ONLY)) {
+      console.log(`Mission ${n}:`);
+      mission(n, 'careless: stands still, shoots the body', stationary, true);
+      mission(n, 'average: forgets the new creature every other time', average, true);
+      resetTally();
+      mission(n, 'careful: answers it', sensible(), true);
+      const t = tally;
+      const acts = t.shots + t.thrown + t.watch + t.fires;
+      const pct = (x: number) => `${Math.round((100 * x) / Math.max(1, acts))}%`;
+      console.log(
+        `    what the careful one does: ${(t.steps / t.people).toFixed(1)} tiles walked per colonist per turn, ${(t.out / t.people).toFixed(1)} tiles from the middle, nearest friend ${(t.apart / t.people).toFixed(1)} tiles away` +
+          ` · of all actions: shots at the body or head ${pct(t.shots - t.legs)}, at the legs ${pct(t.legs)}, thrown ${pct(t.thrown)}, overwatch ${pct(t.watch)}, nest fires ${pct(t.fires)}`,
+      );
+    }
+  }, 600000);
+
   it('habits', () => {
     console.log(`\nWhat each habit costs, in the mission that meets it (${SEEDS} seeds; a colony without losses, nothing learned)`);
     console.log('Mission 3, Thornbacks:');
+    if (ONLY(2)) mission(2, 'plays with sense, but never uses Overwatch', sensible({ watch: false }));
+    if (ONLY(2)) mission(2, 'near what they want, on Overwatch', sensible());
     if (ONLY(3)) mission(3, 'stands still, shoots the body', stationary);
     if (ONLY(3)) mission(3, 'plays with sense, but always shoots their body', sensible({ flank: false }));
     if (ONLY(3)) mission(3, 'plays with sense: legs, sides, grenades', sensible());

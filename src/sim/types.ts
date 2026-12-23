@@ -187,6 +187,8 @@ export interface Creature {
   legHurt?: number;
   /** The Walking Hill: down on its knees, heart open, until the world has moved. */
   kneeling?: boolean;
+  /** A Rootcrawler in the moment it breaks the surface: shots from Overwatch find its underside. */
+  soft?: boolean;
   /** The Walking Hill: where its middle will stand after its next step. Shown to the player. */
   next?: Vec | null;
 }

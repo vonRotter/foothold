@@ -69,6 +69,14 @@ const BLOOD: Record<Creature['species'], [number, number]> = {
 /** How large people are drawn: a little over life size, to be found at a glance. */
 const COLONIST_SIZE = 1.14;
 
+/** A rectangle on the screen, in client pixels. */
+export interface ScreenBox {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+}
+
 export class Scene3D {
   readonly renderer: THREE.WebGLRenderer;
   readonly scene = new THREE.Scene();
@@ -89,6 +97,9 @@ export class Scene3D {
   private yaw = 0;
   private yawGoal = 0;
   private distance = 19;
+  /** Where the zoom is gliding to, and how near the player likes to be: their wheel sets it, framing may back off from it. */
+  private distanceGoal = 19;
+  private zoom = 19;
   private pitch = 0.82;
   private keys = new Set<string>();
 
@@ -150,7 +161,7 @@ export class Scene3D {
     window.addEventListener('blur', () => this.keys.clear());
     container.addEventListener('wheel', (e) => {
       e.preventDefault();
-      this.distance = THREE.MathUtils.clamp(this.distance * (1 + Math.sign(e.deltaY) * 0.1), 10, 55);
+      this.zoom = this.distanceGoal = THREE.MathUtils.clamp(this.distanceGoal * (1 + Math.sign(e.deltaY) * 0.1), 10, 55);
     }, { passive: false });
     this.installDragPan();
     this.resize();
@@ -207,17 +218,88 @@ export class Scene3D {
   frameTwo(a: Vec, b: Vec) {
     const span = Math.hypot(a.x - b.x, a.y - b.y);
     const need = THREE.MathUtils.clamp(span * 1.7, 10, 45);
-    if (need > this.distance) this.distance = need;
+    if (need > this.distanceGoal) this.distanceGoal = need;
     const fwd = new THREE.Vector2(-Math.sin(this.yaw), -Math.cos(this.yaw));
-    const back = this.distance * 0.16;
+    const back = this.distanceGoal * 0.16;
     this.goal.set((a.x + b.x) / 2 - fwd.x * back, 0, (a.y + b.y) / 2 - fwd.y * back);
-    if (this.instant) this.target.copy(this.goal);
+    this.arrive(this.instant);
+  }
+
+  /** With animation off, the camera is there at once. */
+  private arrive(now: boolean) {
+    if (!now) return;
+    this.target.copy(this.goal);
+    this.distance = this.distanceGoal;
+  }
+
+  /**
+   * Glide to the view nearest to `main` in which nothing of `must` (the colonists) is behind the
+   * interface or off the screen, and as much of `want` (what they can shoot) as can be had without
+   * going far. `blocked` are the parts of the screen the interface covers, in client pixels. The
+   * camera starts from the zoom the player chose and only backs off when the squad does not fit.
+   * Returns how many of `must` it could not keep in view.
+   */
+  frameClear(c: Campaign, main: Vec, must: Vec[], want: Vec[], blocked: ScreenBox[], snap = false): number {
+    const view = this.renderer.domElement.getBoundingClientRect();
+    const cam = this.camera.clone();
+    const yaw = this.yawGoal;
+    const right = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw));
+    const dir = new THREE.Vector3(Math.sin(yaw) * Math.cos(this.pitch), Math.sin(this.pitch), Math.cos(yaw) * Math.cos(this.pitch));
+    // A figure is as wide as its tile's middle and, with its label, a tile and a half tall.
+    const corners = (p: Vec) => {
+      const foot = this.world(c, p, 0);
+      return [-0.42, 0.42].flatMap((side) => [0, 1.5].map((up) => foot.clone().addScaledVector(right, side).add(new THREE.Vector3(0, up, 0))));
+    };
+    const figures = [...must.map((p) => ({ at: corners(p), cost: 200 })), ...want.map((p) => ({ at: corners(p), cost: 2 }))];
+    const v = new THREE.Vector3();
+    const gap = 8;
+    const hidden = (at: THREE.Vector3[]) => {
+      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+      for (const q of at) {
+        v.copy(q).project(cam);
+        const x = view.left + ((v.x + 1) / 2) * view.width;
+        const y = view.top + ((1 - v.y) / 2) * view.height;
+        x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+      }
+      if (x0 < view.left + gap || x1 > view.right - gap || y0 < view.top + gap || y1 > view.bottom - gap) return true;
+      return blocked.some((b) => x0 < b.x1 + gap && x1 > b.x0 - gap && y0 < b.y1 + gap && y1 > b.y0 - gap);
+    };
+    let best = Infinity;
+    let goal = new THREE.Vector3(main.x, 0, main.y);
+    let distance = this.zoom;
+    for (let d = this.zoom; ; d = Math.min(d * 1.12, 48)) {
+      for (let a = -12; a <= 12; a++)
+        for (let b = -12; b <= 12; b++) {
+          const t = new THREE.Vector3(main.x, 0, main.y).addScaledVector(right, a).add(new THREE.Vector3(dir.x, 0, dir.z).normalize().multiplyScalar(b));
+          let cost = Math.hypot(a, b) * 0.3 + (d - this.zoom) * 0.7;
+          if (cost >= best) continue;
+          t.x = THREE.MathUtils.clamp(t.x, 0, this.mapW - 1);
+          t.z = THREE.MathUtils.clamp(t.z, 0, this.mapW - 1);
+          cam.position.copy(t).addScaledVector(dir, d);
+          cam.lookAt(t);
+          cam.updateMatrixWorld();
+          for (const f of figures) {
+            if (hidden(f.at)) cost += f.cost;
+            if (cost >= best) break;
+          }
+          if (cost < best) {
+            best = cost;
+            goal = t;
+            distance = d;
+          }
+        }
+      if (d >= 48) break;
+    }
+    this.goal.copy(goal);
+    this.distanceGoal = distance;
+    this.arrive(snap || this.instant);
+    return Math.floor(best / 200);
   }
 
   /** Glide the camera to a tile. `snap` jumps there at once. */
   focus(p: Vec, snap = false) {
     this.goal.set(p.x, 0, p.y);
-    if (snap || this.instant) this.target.copy(this.goal);
+    this.arrive(snap || this.instant);
   }
 
   /** Is this point comfortably inside the view (not at the very edge)? */
@@ -264,6 +346,7 @@ export class Scene3D {
       Math.cos(this.yaw) * Math.cos(this.pitch),
     ).multiplyScalar(this.distance);
     this.target.lerp(this.goal, Math.min(1, dt * 5));
+    this.distance += (this.distanceGoal - this.distance) * Math.min(1, dt * 5);
     this.camera.position.copy(this.target).add(off);
     this.camera.lookAt(this.target);
     this.effects.frame(dt * Math.min(1.6, this.speed));

@@ -192,11 +192,11 @@ export const SPECIES: Record<SpeciesId, SpeciesDef> = {
     mobility: 4,
     attackDamage: 3,
     attackAim: 75,
-    gnaw: 2,
+    gnaw: 3,
     ranged: null,
     burrows: true,
     blurb: 'Moves underground, so walls do not stop it. Cannot be shot until it comes up.',
-    beat: 'Put someone on Overwatch near what it wants: they shoot the moment it comes up.',
+    beat: 'Wait for it: put colonists on Overwatch near what it wants. As it breaks the surface its soft underside shows, and their shots do double damage. A moment later its shell is closed again.',
   },
   thornback: {
     id: 'thornback',
@@ -218,13 +218,13 @@ export const SPECIES: Record<SpeciesId, SpeciesDef> = {
     hp: 3,
     mobility: 10,
     attackDamage: 1,
-    attackAim: 75,
+    attackAim: 50,
     gnaw: 0,
     ranged: null,
     burrows: false,
     flies: true,
     blurb: 'Flies over walls and the river. It snatches a colonist who stands alone, and carries them off the map.',
-    beat: 'Stand next to someone: it cannot lift two. It darts about, so shots are 20% harder, but Overwatch catches it as it comes in, with no penalty. Raised ground helps too. If it has someone, kill it or hit its legs, and it lets go.',
+    beat: 'Stand next to someone: it cannot lift two. It darts about, so shots are 20% harder, but Overwatch catches it as it comes in, with no penalty. Raised ground helps too. If it has someone, hit its legs: it sets them down. Shot dead, it drops them, and the fall does 2 damage.',
   },
   sporecaster: {
     id: 'sporecaster',
@@ -256,6 +256,8 @@ export const SPECIES: Record<SpeciesId, SpeciesDef> = {
   },
 };
 
+/** What a shot from Overwatch does to a Rootcrawler as it breaks the surface, times the usual. */
+export const SOFT_FACTOR = 2;
 /** How near a colonist a Sporecaster lets anyone come before it backs away, and how far it throws. */
 export const SPORE_RANGE = 10;
 export const SPORE_SHY = 5;
@@ -266,8 +268,10 @@ export const SPORE_TURNS = 2;
 /** Aiming from inside a cloud. */
 export const SPORE_AIM = -20;
 /** A Skimmer's chance to get hold of someone standing alone, and how far it flies with them. */
-export const SNATCH_CHANCE = 80;
-export const CARRY_SPEED = 6;
+export const SNATCH_CHANCE = 90;
+export const CARRY_SPEED = 8;
+/** What the fall costs a colonist whose Skimmer is shot dead. A hit to its legs costs nothing. */
+export const FALL_DAMAGE = 2;
 /** Colonists on raised ground shoot a flyer from its own height. */
 export const HIGH_VS_FLYER = 15;
 /** Shooting at something that darts about in the air, in your own turn. Overwatch waits for it to come straight in: no penalty at all. */
@@ -284,7 +288,7 @@ export const HEART_FACTOR = 3;
  */
 export function partEffect(species: SpeciesId, part: BodyPart): string {
   if (species === 'hill') return { torso: 'thick bark: -1 damage', legs: 'enough of these and it kneels', sense: 'blinds it: no slam next turn', head: 'its heart: open only while it kneels, then x3 damage' }[part];
-  if (species === 'skimmer' && part === 'legs') return '-1 damage, it lets go of whoever it carries';
+  if (species === 'skimmer' && part === 'legs') return '-1 damage, it sets down whoever it carries';
   return PARTS[part].effect;
 }
 
@@ -510,9 +514,9 @@ export const MISSION_DEFS: Record<number, MissionDef> = {
     brief: 'Something is digging. Walls will not stop it. Stop every one of them, and the mission is yours.',
     meet: 'rootcrawler',
     waves: [
-      { turn: 1, from: 'first', creatures: [{ species: 'grazer', count: 5 }] },
-      { turn: 2, from: 'second', creatures: [{ species: 'rootcrawler', count: 2 }] },
-      { turn: 4, from: 'first', creatures: [{ species: 'grazer', count: 3 }, { species: 'rootcrawler', count: 1 }] },
+      { turn: 1, from: 'first', creatures: [{ species: 'grazer', count: 3 }] },
+      { turn: 2, from: 'second', creatures: [{ species: 'rootcrawler', count: 3 }] },
+      { turn: 4, from: 'first', creatures: [{ species: 'grazer', count: 2 }, { species: 'rootcrawler', count: 3 }] },
     ],
   },
   3: {
@@ -538,7 +542,7 @@ export const MISSION_DEFS: Record<number, MissionDef> = {
     meet: 'skimmer',
     waves: [
       { turn: 1, from: 'far', creatures: [{ species: 'skimmer', count: 4 }] },
-      { turn: 3, from: 'first', creatures: [{ species: 'skimmer', count: 2 }, { species: 'grazer', count: 3 }] },
+      { turn: 3, from: 'first', creatures: [{ species: 'skimmer', count: 2 }, { species: 'grazer', count: 2 }] },
       { turn: 5, from: 'second', creatures: [{ species: 'skimmer', count: 4 }] },
     ],
   },

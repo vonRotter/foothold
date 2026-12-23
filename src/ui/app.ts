@@ -390,6 +390,7 @@ export class App {
     this.logRule('Continued');
     this.feed(`Continuing: ${describeSave(f)}.`);
     this.renderAll();
+    this.frameSquad(null, true);
     if (this.mode === 'build' && this.c.offer) this.showLearn(() => this.renderAll());
   }
 
@@ -493,15 +494,15 @@ export class App {
     const b = this.c.battle!;
     this.logRule(`Mission ${b.attack} of ${this.c.totalAttacks}`);
     this.feed('Everyone is on the map. Choose where each of them stands.');
-    this.renderAll();
-    // Look toward what matters: the way they come in, or the nest.
-    const at = b.waves[0]?.at;
-    if (at) this.scene.focus({ x: Math.round(24 + (at.x - 24) * 0.38), y: Math.round(25 + (at.y - 24) * 0.38) });
     const first = b.waves[0];
     if (first) {
       const ap = this.c.map.approaches.find((a) => a.id === first.approach)!;
       this.feed(b.nest ? `The nest is growing ${b.nest.where}.` : `The first wave will come from ${ap.name}.`, 'world');
     }
+    this.renderAll();
+    // Look toward what matters (the way they come in, or the nest), with everyone still in view.
+    const at = b.waves[0]?.at;
+    this.frameSquad(at ? { x: Math.round(24 + (at.x - 24) * 0.38), y: Math.round(25 + (at.y - 24) * 0.38) } : null);
     this.autosave();
   }
 
@@ -543,13 +544,30 @@ export class App {
     const sel = this.selected ? b.units.find((u) => u.colonistId === this.selected) : null;
     const newTurn = events.some((e) => e.t === 'phase' && e.phase === 'player');
     if (!sel || sel.downed || sel.actions === 0) this.selectNext();
-    // After the world's turn (or when the selection moved on), bring the camera back to your squad.
-    if (newTurn || !sel || sel.downed || sel.actions === 0) {
-      const u = b.units.find((x) => x.colonistId === this.selected);
-      if (u) this.scene.focus(u.pos);
-    }
     this.aim = { kind: 'move' };
     this.renderAll();
+    // After the world's turn (or when the selection moved on), bring the camera back to your squad.
+    if (newTurn || !sel || sel.downed || sel.actions === 0) this.frameSquad();
+  }
+
+  /**
+   * Bring the squad into the part of the screen the interface leaves free: whoever is selected as
+   * near the middle as can be, nobody behind the hint line or a panel, and what they can shoot if
+   * there is room. Call it after the interface is drawn: it measures where the panels are.
+   */
+  private frameSquad(toward: Vec | null = null, snap = false) {
+    const b = this.c.battle;
+    if (!b || (this.mode !== 'battle' && this.mode !== 'deploy')) return;
+    const sel = b.units.find((x) => x.colonistId === this.selected) ?? b.units[0];
+    if (!sel) return;
+    const boxes = ['objective', 'hostiles', 'feed', 'hint', 'squad', 'bar', 'corner', 'setbtn', 'helpbtn', 'logbtn', 'islandbtn']
+      .map((id) => document.getElementById(id))
+      .filter((e): e is HTMLElement => !!e && !e.hidden && e.offsetWidth > 0)
+      .map((e) => e.getBoundingClientRect())
+      .filter((q) => q.width > 0 && q.height > 0)
+      .map((q) => ({ x0: q.left, y0: q.top, x1: q.right, y1: q.bottom }));
+    const want = this.mode === 'battle' ? liveCreatures(b).filter((k) => !k.burrowed && this.weaponsFor(k.id).length > 0).map((k) => k.pos) : [];
+    this.scene.frameClear(this.c, toward ?? sel.pos, b.units.map((u) => u.pos), want, boxes, snap);
   }
 
   showAftermath() {
@@ -963,9 +981,8 @@ export class App {
     this.selected = id;
     this.target = null;
     this.aim = { kind: 'move' };
-    const u = this.c.battle?.units.find((x) => x.colonistId === id);
-    if (u) this.scene.focus(u.pos);
     this.renderAll();
+    this.frameSquad();
   }
 
   private setTool(t: Tool | null) {
@@ -1022,7 +1039,7 @@ export class App {
       else if (this.aim.kind === 'point') html = `Click a creature: until the turn ends everyone has +20 to hit it, and its plates do not help it. <b>Esc</b> or right-click to cancel.`;
       else if (this.aim.kind === 'throw') html = `Click a tile within ${col ? weaponRange(col, this.aim.weapon) : WEAPONS[this.aim.weapon].range} tiles to throw. <b>Esc</b> or right-click to cancel.`;
       else if (!u || !col) html = 'Select a colonist: click them or press <b>Tab</b>.';
-      else if (u.carriedBy) html = `<span class="warn">A skimmer has ${who}.</span> Shoot it down with someone else, or hit its legs, and it lets go. <b>Tab</b> for the next colonist.`;
+      else if (u.carriedBy) html = `<span class="warn">A skimmer has ${who}.</span> With someone else, hit its legs: it sets them down. Kill it, and they fall: 2 damage. <b>Tab</b> for the next colonist.`;
       else if (u.downed) html = u.stabilized ? `${who} is down but stable. They will get up after the mission.` : `${who} is down. Move someone next to ${who} and press <b>Stabilise</b>.`;
       else if (u.actions === 0) {
         const waiting = b.units.filter((x) => !x.downed && x.actions > 0).length;
@@ -1086,7 +1103,7 @@ export class App {
       const who = esc(c.colonists.find((x) => x.id === held.colonistId)!.name.split(' ')[0]);
       const d = Math.min(held.pos.x, held.pos.y, c.map.w - 1 - held.pos.x, c.map.h - 1 - held.pos.y);
       const t = Math.max(1, Math.ceil(d / 6));
-      return `A skimmer has ${who}, and leaves the map in ${t} turn${t === 1 ? '' : 's'}. <b>Shoot it</b>: a kill, or a hit to the legs, and it lets go.`;
+      return `A skimmer has ${who}, and leaves the map in ${t} turn${t === 1 ? '' : 's'}. Hit its <b>legs</b>, and it sets them down. Kill it, and they fall: 2 damage.`;
     }
     const bleeding = b.units.filter((x) => x.downed && !x.stabilized).sort((p, q) => p.bleed - q.bleed);
     if (bleeding.length) {
@@ -1570,8 +1587,10 @@ export class App {
     const i = ready.findIndex((u) => u.colonistId === this.selected);
     this.selected = cycle || i < 0 ? ready[(i + 1) % ready.length].colonistId : ready[i].colonistId;
     this.target = null;
-    const u = b.units.find((x) => x.colonistId === this.selected);
-    if (u && cycle) this.scene.focus(u.pos);
+    if (cycle) {
+      this.renderAll();
+      this.frameSquad();
+    }
   }
 
   private toastAt = -1e9;

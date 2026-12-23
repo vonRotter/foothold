@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { campaignOver, canDrop, concludeAttack, dropBuilding, finishBuildPhase, learn, newCampaign, nextOffer, notReady } from '../src/sim/campaign';
 import * as C from '../src/sim/combat';
-import { HILL_KNEEL, MISSION_DEFS, SPECIES, SPORE_DAMAGE, TOTAL_ATTACKS } from '../src/sim/data';
+import { FALL_DAMAGE, HILL_KNEEL, MISSION_DEFS, SOFT_FACTOR, SPECIES, SPORE_DAMAGE, TOTAL_ATTACKS } from '../src/sim/data';
 import { chebyshev, dist, tileAt } from '../src/sim/map';
 import { chooseIntent } from '../src/sim/mind';
 import type { AttackSummary, Campaign, Creature, SpeciesId, Vec } from '../src/sim/types';
@@ -85,6 +85,27 @@ describe('Thornbacks', () => {
   });
 });
 
+describe('Rootcrawlers', () => {
+  it('show a soft underside to Overwatch as they surface, and only then', () => {
+    let seen = 0;
+    for (let seed = 1; seed <= 20; seed++) {
+      const c = at(2, seed);
+      const k = alone(c, 'rootcrawler', { x: 24, y: 17 }, { burrowed: true, hp: 40, maxHp: 40 });
+      const us = put(c, [{ x: 20, y: 18 }, ...FAR.slice(1)]);
+      us[0].overwatch = true;
+      us[0].actions = 0;
+      const ev = C.endTurn(c).filter((e) => e.t === 'shot') as { hit: boolean; damage: number }[];
+      const hit = ev.find((e) => e.hit);
+      if (!hit || k.burrowed) continue;
+      seen += 1;
+      const later = C.shotBreakdown(c, us[0].colonistId, 'rifle', k.id, 'torso', true);
+      expect(hit.damage).toBe(later.damage * SOFT_FACTOR);
+      expect(k.soft).toBe(false);
+    }
+    expect(seen).toBeGreaterThan(3);
+  });
+});
+
 describe('Skimmers', () => {
   it('snatch only someone who stands alone, and let go when their legs are hit', () => {
     let snatched = 0;
@@ -113,6 +134,28 @@ describe('Skimmers', () => {
     const ev = C.endTurn(c);
     expect(k.carrying ?? null).toBeNull();
     expect(ev.some((e) => e.t === 'snatch')).toBe(false);
+  });
+
+  it('set someone down unhurt when hit in the legs, and drop them when shot dead', () => {
+    const run = (part: 'legs' | 'torso', hp: number) => {
+      const c = at(4);
+      const k = alone(c, 'skimmer', { x: 16, y: 16 }, { hp });
+      const us = put(c, [{ x: 16, y: 16 }, { x: 17, y: 16 }, ...FAR.slice(2)]);
+      k.carrying = us[0].colonistId;
+      us[0].carriedBy = k.id;
+      const who = c.colonists.find((x) => x.id === us[0].colonistId)!;
+      const before = who.hp;
+      for (let i = 0; i < 60 && k.carrying; i++) {
+        us[1].actions = 2;
+        us[1].shot = false;
+        C.fire(c, us[1].colonistId, 'pistol', k.id, part);
+      }
+      return { alive: k.alive, carried: us[0].carriedBy, lost: before - who.hp };
+    };
+    expect(run('legs', 3)).toEqual({ alive: true, carried: null, lost: 0 });
+    // Even if the hit to the legs is the one that kills it.
+    expect(run('legs', 1)).toEqual({ alive: false, carried: null, lost: 0 });
+    expect(run('torso', 1)).toEqual({ alive: false, carried: null, lost: FALL_DAMAGE });
   });
 
   it('take someone off the map alive; burning the nest brings them back', () => {

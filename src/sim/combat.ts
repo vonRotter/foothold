@@ -17,6 +17,8 @@ import {
   POINT_OUT_AIM,
   SHIP_DELAY,
   SNATCH_CHANCE,
+  FALL_DAMAGE,
+  SOFT_FACTOR,
   SPORE_AIM,
   SPORE_DAMAGE,
   SPORE_RANGE,
@@ -637,7 +639,7 @@ export function fordAdvice(c: Campaign, from: Vec): string {
   return `Cross at a ford, where stepping stones mark the shallows: the nearest is ${n} tile${n === 1 ? '' : 's'} ${ns}${ew} of here.`;
 }
 
-const CARRIED = (who: string) => `${who} is in a Skimmer's claws. Shoot it down, or hit its legs, and it lets go.`;
+const CARRIED = (who: string) => `${who} is in a Skimmer's claws. Hit its legs, and it sets them down. Shoot it dead, and it drops them.`;
 
 export function moveUnit(c: Campaign, id: string, to: Vec): BattleEvent[] | null {
   const b = battleOf(c);
@@ -819,6 +821,7 @@ function previewDamage(c: Campaign, weapon: WeaponId, part: BodyPart, k: Creatur
   switch (part) {
     case 'torso':
       dmg += has(c, 'torso_plates') ? 0 : 1;
+      if (k.soft) return { damage: Math.max(1, dmg) * SOFT_FACTOR, effect: 'soft underside' };
       break;
     case 'legs':
       dmg -= 1;
@@ -1160,11 +1163,14 @@ function damageCreature(c: Campaign, out: Out, k: Creature, amount: number, sour
   });
   out.push({ t: 'death', id: k.id });
   out.log(k.species === 'hill' ? 'The Walking Hill lies down. It is only a hill again.' : `The ${SPECIES[k.species].name.toLowerCase()} dies.`, 'colony');
-  if (k.carrying) letGo(c, out, k);
+  if (k.carrying) letGo(c, out, k, source?.part !== 'legs');
 }
 
-/** The colonist in a Skimmer's claws comes down on the nearest free ground. */
-function letGo(c: Campaign, out: Out, k: Creature) {
+/**
+ * The colonist in a Skimmer's claws comes down on the nearest free ground. Hit in the legs, it sets
+ * them down. Shot dead, it drops them (`fall`), and that hurts, but never so much that they go down.
+ */
+function letGo(c: Campaign, out: Out, k: Creature, fall = false) {
   const b = battleOf(c);
   const u = b.units.find((x) => x.colonistId === k.carrying);
   k.carrying = null;
@@ -1172,7 +1178,10 @@ function letGo(c: Campaign, out: Out, k: Creature) {
   u.carriedBy = null;
   u.pos = freeTileNear(c, [k.pos], false) ?? u.pos;
   out.push({ t: 'dropped', id: u.colonistId, at: { ...u.pos } });
-  out.log(`The skimmer lets go of ${nameOf(c, u.colonistId)}.`, 'colony');
+  const col = colonistOf(c, u.colonistId);
+  const hurt = fall ? Math.min(FALL_DAMAGE, Math.max(0, col.hp - 1)) : 0;
+  out.log(`The skimmer ${fall ? 'drops' : 'sets down'} ${nameOf(c, u.colonistId)}${hurt ? `: ${hurt} damage` : ''}.`, 'colony');
+  if (hurt) damageUnit(c, out, u, hurt);
 }
 
 /** Damage to the Walking Hill's legs adds up until it kneels: it loses its next turn, and its heart opens. */
@@ -1523,7 +1532,7 @@ function strike(c: Campaign, out: Out, k: Creature, u: UnitState, kind: 'bite' |
   }
   const { hit, roll } = rollPct(c.rng, chance);
   out.push({ t: 'strike', from: k.id, to: u.colonistId, kind, chance, roll, hit, damage: hit ? damage : 0 });
-  const verb = { bite: 'bites', quills: 'flicks quills at', slam: 'slams into' }[kind];
+  const verb = { bite: k.species === 'skimmer' ? 'claws' : 'bites', quills: 'flicks quills at', slam: 'slams into' }[kind];
   out.log(`A ${sp.name.toLowerCase()} ${verb} ${nameOf(c, u.colonistId)}: ${hit ? 'hit' : 'miss'}. ${chance}% — rolled ${roll}.`, 'world');
   if (hit) damageUnit(c, out, u, damage);
 }
@@ -1669,12 +1678,15 @@ function surface(c: Campaign, out: Out, k: Creature) {
   k.burrowed = false;
   out.push({ t: 'surface', id: k.id, at: { ...spot } });
   out.log(`A rootcrawler breaks the surface.`, 'world');
+  // For this one moment its underside shows, and whoever was waiting for it hits twice as hard.
+  k.soft = true;
   for (const u of b.units) {
     const w = watchWeapon(c, u, k);
     if (!w) continue;
     watchShot(c, out, u, w, k);
-    if (!k.alive) return;
+    if (!k.alive) break;
   }
+  k.soft = false;
 }
 
 // ---------------------------------------------------------------- Skimmers

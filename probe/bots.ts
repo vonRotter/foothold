@@ -33,6 +33,7 @@ import {
   nestTiles,
   overwatch,
   patchBuilding,
+  plated,
   pointOut,
   pointProblem,
   predictFirstWave,
@@ -52,6 +53,36 @@ import type { BodyPart, Campaign, Creature, UnitState, Vec, WeaponId } from '../
 
 export type Bot = (c: Campaign) => void;
 
+// What a player does in a mission, counted: the probe uses it to see whether missions ask for different play.
+export const tally = { shots: 0, legs: 0, sides: 0, thrown: 0, watch: 0, fires: 0, steps: 0, turns: 0, people: 0, apart: 0, out: 0 };
+export function resetTally() {
+  for (const k of Object.keys(tally) as (keyof typeof tally)[]) tally[k] = 0;
+}
+const do_fire: typeof fire = (c, id, w, k, part) => {
+  tally.shots += 1;
+  if (part === 'legs') tally.legs += 1;
+  const q = c.battle!.creatures.find((x) => x.id === k)!;
+  if (q.species === 'thornback' && !plated(q, c.battle!.units.find((u) => u.colonistId === id)!.pos)) tally.sides += 1;
+  return fire(c, id, w, k, part);
+};
+const do_throwArea: typeof throwArea = (...a) => ((tally.thrown += 1), throwArea(...a));
+const do_overwatch: typeof overwatch = (...a) => ((tally.watch += 1), overwatch(...a));
+const do_burnNest: typeof burnNest = (...a) => ((tally.fires += 1), burnNest(...a));
+const do_moveUnit: typeof moveUnit = (c, id, to) => {
+  tally.steps += dist(c.battle!.units.find((u) => u.colonistId === id)!.pos, to);
+  return moveUnit(c, id, to);
+};
+/** Where the squad stands when the player ends the turn. */
+function noteTurn(c: Campaign) {
+  const up = c.battle!.units.filter((u) => !u.downed && !u.carriedBy);
+  tally.turns += 1;
+  for (const u of up) {
+    tally.people += 1;
+    tally.out += dist(u.pos, CENTER);
+    tally.apart += up.length > 1 ? Math.min(...up.filter((o) => o !== u).map((o) => chebyshev(o.pos, u.pos))) : 0;
+  }
+}
+
 export function turns(c: Campaign, act: (colonistId: string) => void, before?: () => void) {
   let guardN = 0;
   while (c.battle!.phase !== 'over' && guardN++ < 200) {
@@ -60,7 +91,10 @@ export function turns(c: Campaign, act: (colonistId: string) => void, before?: (
       if (c.battle!.phase !== 'player' || u.downed || u.carriedBy || u.actions === 0) continue;
       act(u.colonistId);
     }
-    if (c.battle!.phase === 'player') endTurn(c);
+    if (c.battle!.phase === 'player') {
+      noteTurn(c);
+      endTurn(c);
+    }
   }
 }
 
@@ -73,9 +107,9 @@ export function stationary(c: Campaign) {
     const st = unitStats(c.colonists.find((x) => x.id === u)!);
     for (const w of st.weapons) {
       const t = liveCreatures(b).find((k) => !k.burrowed && canTarget(c, u, w, k.id));
-      if (t) return void fire(c, u, w, t.id, 'torso');
+      if (t) return void do_fire(c, u, w, t.id, 'torso');
     }
-    overwatch(c, u);
+    do_overwatch(c, u);
   });
 }
 
@@ -103,13 +137,13 @@ export function guard(c: Campaign) {
           if (!best || ev > best.ev) best = { w, k: k.id, part, ev };
         }
       }
-    if (best) return void fire(c, u, best.w, best.k, best.part);
+    if (best) return void do_fire(c, u, best.w, best.k, best.part);
     const near = ts.sort((p, q) => dist(p.pos, unit.pos) - dist(q.pos, unit.pos))[0];
     if (near && dist(near.pos, unit.pos) > 10) {
       const d = moveRange(c, u).walk.sort((p, q) => dist(p, near.pos) - dist(q, near.pos))[0];
-      if (d) moveUnit(c, u, d);
+      if (d) do_moveUnit(c, u, d);
     }
-    overwatch(c, u);
+    do_overwatch(c, u);
   });
 }
 
@@ -117,6 +151,8 @@ export function guard(c: Campaign) {
 
 /** Which answers the bot knows. Each can be turned off, to measure what the habit it replaces costs. */
 export interface Sense {
+  /** While something digs, stays near what it wants, and ends the turn on Overwatch: it can only be shot once it comes up. */
+  watch: boolean;
   /** Legs, sides, and explosives against Thornbacks; otherwise always the body. */
   flank: boolean;
   /** Stands next to someone while there are Skimmers about. */
@@ -128,7 +164,24 @@ export interface Sense {
   /** Moves at all, for a better shot or a safer place. */
   moves: boolean;
 }
-export const FULL: Sense = { flank: true, pairs: true, spread: true, kneel: true, moves: true };
+export const FULL: Sense = { watch: true, flank: true, pairs: true, spread: true, kneel: true, moves: true };
+
+/**
+ * An average player: knows the goal, moves, takes cover, and picks good shots, but remembers what
+ * to do about the new creature only every other time a colonist acts.
+ */
+export function average(c: Campaign) {
+  let n = c.seed * 7919 + c.attack;
+  const remembers = () => {
+    n = (Math.imul(n, 1103515245) + 12345) >>> 0;
+    return ((n >>> 16) & 1) === 1;
+  };
+  startBattle(c);
+  deployWell(c, remembers() ? FULL : NONE);
+  beginBattle(c);
+  turns(c, (id) => play(c, id, remembers() ? FULL : NONE));
+}
+const NONE: Sense = { watch: false, flank: false, pairs: false, spread: false, kneel: false, moves: true };
 
 const WORTH: Record<Creature['species'], number> = { grazer: 1, rootcrawler: 1.5, thornback: 1.7, skimmer: 1.4, sporecaster: 1.4, hill: 3 };
 
@@ -199,7 +252,7 @@ function worthOf(c: Campaign, id: string, w: WeaponId, k: Creature, part: BodyPa
   let v = ((p * Math.min(bd.damage, k.hp)) / k.hp) * WORTH[k.species];
   if (bd.damage >= k.hp) v += p * 0.4;
   if (k.carrying) v *= 3;
-  if (bd.effect === 'lets go') v += p * 3;
+  if (bd.effect === 'lets go') v += p * (S.pairs ? 4.5 : 1);
   if (k.species === 'thornback' && bd.effect === 'slows' && !k.slowed) v += p * 1.1;
   return v;
 }
@@ -265,6 +318,7 @@ function placeValue(c: Campaign, u: UnitState, p: Vec, S: Sense, walkTo: Map<num
     s -= 0.35 * b.units.filter((o) => o !== u && !o.downed && chebyshev(o.pos, p) <= 2).length;
     if (!walkTo) s -= 0.05 * Math.min(...live.filter((k) => k.species === 'sporecaster').map((k) => dist(k.pos, p)));
   }
+  if (S.watch && live.some((k) => k.burrowed)) s -= 0.25 * Math.max(0, dist(p, targetCentre(c)) - 3);
   if (walkTo) s -= 0.3 * (walkTo.get(p.y * 1000 + p.x) ?? 60);
   else s -= 0.05 * Math.max(0, dist(p, targetCentre(c)) - 5);
   return s;
@@ -283,7 +337,7 @@ function play(c: Campaign, id: string, S: Sense) {
       const r = reach(c.map, t, 40, { mover: 'creature', blocked: new Set(), occupied: new Set() });
       for (const [k, v] of r.cost) walkTo.set(k, Math.min(v, walkTo.get(k) ?? Infinity));
     }
-    while (isUp() && !burnProblem(c, id)) burnNest(c, id);
+    while (isUp() && !burnProblem(c, id)) do_burnNest(c, id);
     if (!isUp()) return;
   }
   // Someone bleeding within reach comes first.
@@ -293,7 +347,7 @@ function play(c: Campaign, id: string, S: Sense) {
     else if (S.moves && u.actions === 2) {
       const spot = moveRange(c, id).walk.filter((p) => adjacent(p, down.pos)).sort((p, q) => placeValue(c, u, q, S, null) - placeValue(c, u, p, S, null))[0];
       if (spot) {
-        moveUnit(c, id, spot);
+        do_moveUnit(c, id, spot);
         if (canStabilize(c, id, down.colonistId)) stabilize(c, id, down.colonistId);
       }
     }
@@ -320,27 +374,27 @@ function play(c: Campaign, id: string, S: Sense) {
       const far = walkTo.get(u.pos.y * 1000 + u.pos.x) ?? 60;
       if (far > 11) {
         const d = r.dash.map((p) => ({ p, v: placeValue(c, u, p, S, walkTo) })).sort((p, q) => q.v - p.v)[0];
-        if (d && d.v > plan.v) return void moveUnit(c, id, d.p);
+        if (d && d.v > plan.v) return void do_moveUnit(c, id, d.p);
       }
     }
   }
-  if (plan.to) moveUnit(c, id, plan.to);
+  if (plan.to) do_moveUnit(c, id, plan.to);
   if (!isUp()) return;
-  while (isUp() && b.nest && !burnProblem(c, id)) burnNest(c, id);
+  while (isUp() && b.nest && !burnProblem(c, id)) do_burnNest(c, id);
   if (!isUp()) return;
   const shot = bestShot(c, id, S);
   const thr = bestThrow(c, id, S);
-  if (thr && thr.v > (shot?.v ?? 0) + 0.2) throwArea(c, id, thr.w, thr.at);
-  else if (shot && (shot.v > 0.12 || !walkTo)) fire(c, id, shot.w, shot.k, shot.part);
+  if (thr && thr.v > (shot?.v ?? 0) + 0.2) do_throwArea(c, id, thr.w, thr.at);
+  else if (shot && (shot.v > 0.12 || !walkTo)) do_fire(c, id, shot.w, shot.k, shot.part);
   if (!isUp()) return;
   // An action left after shooting (shoot and move), or nothing to shoot.
   if (S.moves) {
     const d = moveRange(c, id).walk.map((p) => ({ p, v: placeValue(c, u, p, S, walkTo) })).sort((p, q) => q.v - p.v)[0];
-    if (d && d.v > placeValue(c, u, u.pos, S, walkTo) + 0.2 && (u.shot || walkTo || u.actions === 2)) moveUnit(c, id, d.p);
+    if (d && d.v > placeValue(c, u, u.pos, S, walkTo) + 0.2 && (u.shot || walkTo || u.actions === 2)) do_moveUnit(c, id, d.p);
   }
   if (!isUp()) return;
-  while (isUp() && b.nest && !burnProblem(c, id)) burnNest(c, id);
-  if (isUp()) overwatch(c, id);
+  while (isUp() && b.nest && !burnProblem(c, id)) do_burnNest(c, id);
+  if (isUp() && S.watch) do_overwatch(c, id);
 }
 
 // ---------------------------------------------------------------- between missions
