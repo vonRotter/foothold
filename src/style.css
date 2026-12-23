@@ -287,3 +287,14 @@ kbd { font: 12px var(--mono); color: var(--muted); }
 
 .pips.long { display: inline-block; width: 120px; height: 9px; background: rgba(0, 0, 0, 0.55); border: 1px solid rgba(255, 255, 255, 0.35); }
 .pips.long b { display: block; height: 100%; background: var(--world); }
+
+/* A long card scrolls under its buttons, so what to press next is always in view. */
+.mbox:not(.helpbox) .actions { position: sticky; bottom: -18px; margin-bottom: -18px; padding: 10px 0 18px; background: var(--panel-solid); }
+
+/* A low window (a phone on its side): one message at a time, beside the objective, and smaller text over the map. */
+@media (max-height: 520px) {
+  #feed { left: 330px; transform: none; width: calc(100vw - 330px - 250px); min-width: 220px; }
+  #feed div:not(:last-child) { display: none; }
+  #objective { font-size: 13px; }
+  #hint { font-size: 13px; line-height: 1.3; }
+}

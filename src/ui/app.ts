@@ -1118,7 +1118,7 @@ export class App {
     if (hill?.kneeling) return 'The hill is on its knees, and its <b>heart is open</b>. Aim at the head: three times the damage, this turn only.';
     if (liveCreatures(b).some((k) => k.species === 'skimmer') && standing.length > 1) {
       const alone = standing.filter((x) => isAlone(b, x)).map((x) => first(x.colonistId));
-      if (alone.length) return `${andList(alone)} ${alone.length > 1 ? 'stand' : 'stands'} alone: a skimmer can take ${alone.length > 1 ? 'either' : 'them'}. Put colonists <b>right next to each other</b>.`;
+      if (alone.length) return `${andList(alone)} ${alone.length > 1 ? 'stand' : 'stands'} alone: a skimmer can take ${alone.length > 2 ? 'any of them' : alone.length > 1 ? 'either of them' : 'them'}. Put colonists <b>right next to each other</b>.`;
     }
     if ('until' in b.goal && b.turn === b.goal.until) return b.goal.kind === 'nest' ? 'Last turn: at the end of it the nest bursts.' : b.goal.kind === 'ship' ? 'Last turn: hold on, the ship is coming down.' : 'Last turn: hold on, the sun is coming up.';
     return '';

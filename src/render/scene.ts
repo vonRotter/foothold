@@ -580,7 +580,7 @@ export class Scene3D {
     (tiles.material as THREE.Material).dispose();
     this.picture?.dispose();
     this.picture = groundPicture(map.w, map.h, (x, y) => colours[y * map.w + x]);
-    tiles.material = groundMaterial(this.picture, map.w, map.h, MOODS[this.sky].fall === 'rain');
+    tiles.material = groundMaterial(this.picture, map.w, map.h, MOODS[this.sky].fall === 'rain', this.lowQuality);
     tiles.instanceMatrix.needsUpdate = true;
     if (tiles.instanceColor) tiles.instanceColor.needsUpdate = true;
     this.tileMesh = tiles;
@@ -1109,11 +1109,11 @@ export class Scene3D {
       this.overlay.add(chevron);
     }
     for (const t of o.targets ?? []) {
-      const frame = new THREE.Mesh(new THREE.RingGeometry(0.58, 0.67, 4, 1).rotateX(-Math.PI / 2).rotateY(Math.PI / 4), new THREE.MeshBasicMaterial({ color: PAL.danger, depthTest: false, transparent: true }));
+      const big = c.battle?.creatures.some((q) => q.alive && q.species === 'hill' && q.pos.x === t.x && q.pos.y === t.y);
+      const r = big ? 1.98 : 0.58;
+      const frame = new THREE.Mesh(new THREE.RingGeometry(r, r + 0.09, 4, 1).rotateX(-Math.PI / 2).rotateY(Math.PI / 4), new THREE.MeshBasicMaterial({ color: PAL.danger, depthTest: false, transparent: true }));
       frame.position.copy(this.world(c, t, 0.07));
       frame.renderOrder = 5;
-      const k = c.battle?.creatures.find((q) => q.alive && q.species === 'hill' && q.pos.x === t.x && q.pos.y === t.y);
-      if (k) frame.scale.setScalar(3.1);
       this.overlay.add(frame);
     }
 

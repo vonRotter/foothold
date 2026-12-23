@@ -31,7 +31,7 @@ export const MOODS: Record<Sky, Mood> = {
   morning: { sky: 0xc9b79a, fog: 0xc3b498, near: 42, far: 100, hemiSky: 0xdfe6ee, hemiGround: 0x6a5a40, hemi: 1.15, sun: 0xffdfae, sunPower: 2.7, from: [22, 24, -14], rim: 0x9fc4ff, rimPower: 0.7, exposure: 1.08 },
   rain: { sky: 0x5d6b72, fog: 0x5d6b72, near: 32, far: 82, hemiSky: 0xb9ccd6, hemiGround: 0x3e4438, hemi: 1.75, sun: 0xc8dbe4, sunPower: 1.15, from: [10, 34, -6], rim: 0x9fd0e8, rimPower: 0.8, exposure: 1.02, fall: 'rain', fallAmount: 900, lamps: true },
   night: { sky: 0x141c38, fog: 0x1a2444, near: 34, far: 86, hemiSky: 0x7f9be0, hemiGround: 0x2a2a48, hemi: 1.6, sun: 0xa9c4ff, sunPower: 1.5, from: [-18, 26, -14], rim: 0xffb070, rimPower: 0.55, exposure: 1.12, lamps: true },
-  dust: { sky: 0xd08a4e, fog: 0xc98a54, near: 26, far: 78, hemiSky: 0xffd9a8, hemiGround: 0x7a4a30, hemi: 1.2, sun: 0xffb060, sunPower: 2.6, from: [-24, 17, 10], rim: 0xff9a6a, rimPower: 0.7, exposure: 1.04, fall: 'dust', fallAmount: 700 },
+  dust: { sky: 0xd08a4e, fog: 0xc98a54, near: 26, far: 78, hemiSky: 0xf6ecde, hemiGround: 0x7a5a44, hemi: 1.35, sun: 0xffd2a0, sunPower: 2.3, from: [-24, 17, 10], rim: 0xffb48a, rimPower: 0.7, exposure: 1.04, fall: 'dust', fallAmount: 700 },
   haze: { sky: 0x7d8a5c, fog: 0x838f62, near: 24, far: 70, hemiSky: 0xe4ecb4, hemiGround: 0x4a4a30, hemi: 1.45, sun: 0xf2f0a0, sunPower: 1.7, from: [14, 26, 12], rim: 0xc09af0, rimPower: 0.8, exposure: 1.04, fall: 'haze', fallAmount: 520 },
   storm: { sky: 0x3c3450, fog: 0x463d5c, near: 34, far: 90, hemiSky: 0xb6a8dc, hemiGround: 0x4a3440, hemi: 1.5, sun: 0xffb48a, sunPower: 1.9, from: [-20, 18, -16], rim: 0x9ab4ff, rimPower: 1.0, exposure: 1.1, fall: 'rain', fallAmount: 620, lamps: true, lightning: true },
 };

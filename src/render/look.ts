@@ -6,15 +6,54 @@ import { WORLD_TIME } from './assets';
 /** Per-instance surface kinds for the ground shader. */
 export const SURFACE = { natural: 0, pad: 1, bed: 2 } as const;
 
+// The noise is worked out once, into a picture that repeats, and read from there: working it out
+// for every pixel of every frame cost more than everything else on the ground together.
+// Red, green, and blue each hold a cloudy pattern of their own; alpha holds plain grain.
 const NOISE = /* glsl */ `
-float fhHash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
-float fhNoise(vec2 p) {
-  vec2 i = floor(p); vec2 f = fract(p);
-  vec2 u = f * f * (3.0 - 2.0 * f);
-  return mix(mix(fhHash(i), fhHash(i + vec2(1.0, 0.0)), u.x), mix(fhHash(i + vec2(0.0, 1.0)), fhHash(i + vec2(1.0, 1.0)), u.x), u.y);
-}
-float fhFbm(vec2 p) { float v = 0.0; float a = 0.5; for (int k = 0; k < 4; k++) { v += a * fhNoise(p); p = p * 2.03 + 7.1; a *= 0.5; } return v; }
+uniform sampler2D uNoise;
+vec4 fhTex(vec2 p) { return texture2D(uNoise, p / 16.0); }
 `;
+const NOISE_CELLS = 16;
+let noise: THREE.DataTexture | null = null;
+function noisePicture(): THREE.DataTexture {
+  if (noise) return noise;
+  const n = 256;
+  const hash = (x: number, y: number, k: number) => {
+    let h = Math.imul(x + 1, 374761393) ^ Math.imul(y + 1, 668265263) ^ Math.imul(k + 1, 1442695041);
+    h = Math.imul(h ^ (h >>> 13), 1274126177);
+    return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+  };
+  const value = (x: number, y: number, cells: number, k: number) => {
+    const ix = Math.floor(x);
+    const iy = Math.floor(y);
+    const u = (x - ix) ** 2 * (3 - 2 * (x - ix));
+    const v = (y - iy) ** 2 * (3 - 2 * (y - iy));
+    const at = (a: number, b: number) => hash(a % cells, b % cells, k);
+    const top = at(ix, iy) + (at(ix + 1, iy) - at(ix, iy)) * u;
+    const low = at(ix, iy + 1) + (at(ix + 1, iy + 1) - at(ix, iy + 1)) * u;
+    return top + (low - top) * v;
+  };
+  const data = new Uint8Array(n * n * 4);
+  for (let y = 0; y < n; y++)
+    for (let x = 0; x < n; x++) {
+      const px = (x / n) * NOISE_CELLS;
+      const py = (y / n) * NOISE_CELLS;
+      const o = (y * n + x) * 4;
+      for (let ch = 0; ch < 3; ch++) {
+        let v = 0;
+        for (let q = 0; q < 4; q++) v += 0.5 ** (q + 1) * value(px * 2 ** q, py * 2 ** q, NOISE_CELLS * 2 ** q, ch * 10 + q);
+        data[o + ch] = Math.round(v * 255);
+      }
+      data[o + 3] = Math.round(value(px, py, NOISE_CELLS, 99) * 255);
+    }
+  noise = new THREE.DataTexture(data, n, n);
+  noise.wrapS = noise.wrapT = THREE.RepeatWrapping;
+  noise.magFilter = THREE.LinearFilter;
+  noise.minFilter = THREE.LinearMipmapNearestFilter;
+  noise.generateMipmaps = true;
+  noise.needsUpdate = true;
+  return noise;
+}
 
 /**
  * The ground as one surface: the colours of all tiles as a small picture, one pixel per tile,
@@ -41,10 +80,14 @@ export function groundPicture(w: number, h: number, colour: (x: number, y: numbe
  * of. The grid is drawn only where it is needed, by the overlay (where someone can walk, build,
  * or throw). The landing pad keeps its plates: people made it. Tile sides get rock strata.
  */
-export function groundMaterial(picture: THREE.DataTexture, w: number, h: number, wet = false): THREE.MeshStandardMaterial {
-  const mat = new THREE.MeshStandardMaterial({ roughness: wet ? 0.62 : 0.95, metalness: 0 });
+export function groundMaterial(picture: THREE.DataTexture, w: number, h: number, wet = false, low = false): THREE.MeshStandardMaterial | THREE.MeshLambertMaterial {
+  // Only wet ground shines. Dry ground gets a simpler light, which looks the same and costs far less.
+  // Low quality leaves out the grit as well.
+  const mat = low || !wet ? new THREE.MeshLambertMaterial() : new THREE.MeshStandardMaterial({ roughness: 0.62, metalness: 0 });
+  if (low) mat.defines = { FH_LOW: '' };
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uGround = { value: picture };
+    shader.uniforms.uNoise = { value: noisePicture() };
     shader.uniforms.uSize = { value: new THREE.Vector2(w, h) };
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -88,16 +131,20 @@ export function groundMaterial(picture: THREE.DataTexture, w: number, h: number,
           float edge = 1.0 - smoothstep(0.0, 0.03, 0.5 - max(e.x, e.y));
           if (vSurface > 0.5 && vSurface < 1.5) {
             // Landing pad: plates, scuffs, and oil stains. Human and tidy.
-            float plate = fhHash(floor(p + 0.5));
-            float scuff = fhFbm(p * 3.1);
+            float plate = fhTex(floor(p + 0.5) * 3.0 + 0.5).a;
+            float scuff = fhTex(p * 3.1).r;
             diffuseColor.rgb *= 0.93 + plate * 0.08 - smoothstep(0.62, 0.8, scuff) * 0.12;
             diffuseColor.rgb *= 1.0 - edge * 0.16 * top;
           } else {
-            float big = fhFbm(p * 0.18);
-            float mid = fhFbm(p * 0.9 + 3.0);
-            float fine = fhNoise(p * 7.0);
+            float big = fhTex(p * 0.18).r;
+            float mid = fhTex(p * 0.9 + 3.0).g;
+            #ifdef FH_LOW
+              float fine = 0.5;
+            #else
+              float fine = fhTex(p * 7.0).a;
+            #endif
             // Read the picture a little off, by a slow noise, so that borders wander like real ones.
-            vec2 warp = vec2(fhFbm(p * 1.3 + 11.0), fhFbm(p * 1.3 + 31.0)) - 0.47;
+            vec2 warp = fhTex(p * 1.3 + 11.0).rb - 0.47;
             vec3 soil = texture2D(uGround, (p + 0.5 + warp * 1.1) / uSize).rgb;
             if (top > 0.5) {
               float lum = dot(soil, vec3(0.333));
@@ -106,15 +153,17 @@ export function groundMaterial(picture: THREE.DataTexture, w: number, h: number,
               float mossAmt = smoothstep(0.40, 0.66, mid * 0.55 + big * 0.6) * 0.62 * (1.0 - step(1.5, vSurface));
               vec3 g = mix(soil, moss, mossAmt);
               // A wash of the planet's own violet, very low, in broad patches.
-              g = mix(g, vec3(1.12, 0.82, 1.02) * lum, smoothstep(0.55, 0.8, fhFbm(p * 0.13 + 40.0)) * 0.5);
+              g = mix(g, vec3(1.12, 0.82, 1.02) * lum, smoothstep(0.55, 0.8, fhTex(p * 0.13 + 4.0).b) * 0.5);
               g *= 0.80 + big * 0.30 + mid * 0.12 + fine * 0.07;
+              #ifndef FH_LOW
               // Grit: small pale specks, and darker crumbs.
-              float grit = fhNoise(p * 13.0 + warp * 6.0);
+              float grit = fhTex(p * 13.0 + warp * 6.0).a;
               g *= 1.0 + smoothstep(0.86, 0.94, grit) * 0.2 - smoothstep(0.14, 0.06, grit) * 0.16;
+              #endif
               diffuseColor.rgb = g;
             } else {
               // Exposed sides: rock strata.
-              float strata = fhNoise(vec2((p.x + p.y) * 0.6, vGroundPos.y * 5.0));
+              float strata = fhTex(vec2((p.x + p.y) * 0.6, vGroundPos.y * 5.0)).a;
               vec3 stone = mix(soil, vec3(0.20, 0.15, 0.12), 0.5);
               diffuseColor.rgb = stone * (0.62 + strata * 0.5) * (0.75 + 0.35 * fract(vGroundPos.y / 0.55 + 0.02));
             }
@@ -122,7 +171,7 @@ export function groundMaterial(picture: THREE.DataTexture, w: number, h: number,
         }`,
       );
   };
-  mat.customProgramCacheKey = () => 'fhGround2';
+  mat.customProgramCacheKey = () => `fhGround3${low ? 'low' : wet ? 'wet' : ''}`;
   return mat;
 }
 
