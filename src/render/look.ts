@@ -59,14 +59,16 @@ function noisePicture(): THREE.DataTexture {
  * The ground as one surface: the colours of all tiles as a small picture, one pixel per tile,
  * which the shader reads between the pixels. Neighbouring kinds of ground melt into each other.
  */
-export function groundPicture(w: number, h: number, colour: (x: number, y: number) => THREE.Color): THREE.DataTexture {
+export function groundPicture(w: number, h: number, colours: THREE.Color[], from: Int32Array): THREE.DataTexture {
+  const packed = colours.map((c) => c.getHex(THREE.SRGBColorSpace));
   const data = new Uint8Array(w * h * 4);
-  const c = new THREE.Color();
-  for (let y = 0; y < h; y++)
-    for (let x = 0; x < w; x++) {
-      const hex = c.copy(colour(x, y)).getHex(THREE.SRGBColorSpace);
-      data.set([(hex >> 16) & 255, (hex >> 8) & 255, hex & 255, 255], (y * w + x) * 4);
-    }
+  for (let i = 0; i < from.length; i++) {
+    const hex = packed[from[i]];
+    data[i * 4] = (hex >> 16) & 255;
+    data[i * 4 + 1] = (hex >> 8) & 255;
+    data[i * 4 + 2] = hex & 255;
+    data[i * 4 + 3] = 255;
+  }
   const t = new THREE.DataTexture(data, w, h);
   t.colorSpace = THREE.SRGBColorSpace;
   t.magFilter = THREE.LinearFilter;
@@ -75,20 +77,34 @@ export function groundPicture(w: number, h: number, colour: (x: number, y: numbe
   return t;
 }
 
+/** Adds the mist of the far country to a material: it fades to the colour of the fog, not by distance to the eye but by how far out it lies. */
+export function misty(shader: { vertexShader: string; fragmentShader: string }) {
+  shader.vertexShader = shader.vertexShader
+    .replace('#include <common>', '#include <common>\nattribute float aMist;\nvarying float vMist;')
+    .replace('#include <begin_vertex>', '#include <begin_vertex>\nvMist = aMist;');
+  shader.fragmentShader = shader.fragmentShader
+    .replace('#include <common>', '#include <common>\nvarying float vMist;')
+    .replace('#include <fog_fragment>', '#include <fog_fragment>\n#ifdef USE_FOG\n  gl_FragColor = mix(gl_FragColor, vec4(fogColor, 1.0), vMist);\n#endif');
+}
+
 /**
  * The tile material: soil, moss, and grit in world space, with no trace of the tiles it is made
  * of. The grid is drawn only where it is needed, by the overlay (where someone can walk, build,
  * or throw). The landing pad keeps its plates: people made it. Tile sides get rock strata.
+ * `margin` is how many tiles the picture reaches past the map on every side; `mist` fades the country beyond.
  */
-export function groundMaterial(picture: THREE.DataTexture, w: number, h: number, wet = false, low = false): THREE.MeshStandardMaterial | THREE.MeshLambertMaterial {
+export function groundMaterial(picture: THREE.DataTexture, w: number, h: number, wet = false, low = false, margin = 0, mist = false): THREE.MeshStandardMaterial | THREE.MeshLambertMaterial {
   // Only wet ground shines. Dry ground gets a simpler light, which looks the same and costs far less.
   // Low quality leaves out the grit as well.
   const mat = low || !wet ? new THREE.MeshLambertMaterial() : new THREE.MeshStandardMaterial({ roughness: 0.62, metalness: 0 });
   if (low) mat.defines = { FH_LOW: '' };
+  if (mist) mat.defines = { ...mat.defines, FH_BEYOND: '' };
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uGround = { value: picture };
     shader.uniforms.uNoise = { value: noisePicture() };
-    shader.uniforms.uSize = { value: new THREE.Vector2(w, h) };
+    shader.uniforms.uSize = { value: new THREE.Vector2(w + margin * 2, h + margin * 2) };
+    shader.uniforms.uMargin = { value: margin };
+    if (mist) misty(shader);
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
@@ -119,6 +135,7 @@ export function groundMaterial(picture: THREE.DataTexture, w: number, h: number,
         varying float vSurface;
         uniform sampler2D uGround;
         uniform vec2 uSize;
+        uniform float uMargin;
         ${NOISE}`,
       )
       .replace(
@@ -145,7 +162,7 @@ export function groundMaterial(picture: THREE.DataTexture, w: number, h: number,
             #endif
             // Read the picture a little off, by a slow noise, so that borders wander like real ones.
             vec2 warp = fhTex(p * 1.3 + 11.0).rb - 0.47;
-            vec3 soil = texture2D(uGround, (p + 0.5 + warp * 1.1) / uSize).rgb;
+            vec3 soil = texture2D(uGround, (p + 0.5 + uMargin + warp * 1.1) / uSize).rgb;
             if (top > 0.5) {
               float lum = dot(soil, vec3(0.333));
               // Moss pools in the low folds; bare, paler soil on the rises.
@@ -160,6 +177,10 @@ export function groundMaterial(picture: THREE.DataTexture, w: number, h: number,
               float grit = fhTex(p * 13.0 + warp * 6.0).a;
               g *= 1.0 + smoothstep(0.86, 0.94, grit) * 0.2 - smoothstep(0.14, 0.06, grit) * 0.16;
               #endif
+              #ifdef FH_BEYOND
+              // Out of bounds: in shade, with a straight edge, so that the end of the map is plain to see.
+              g = mix(vec3(dot(g, vec3(0.333))), g, 0.75) * 0.62;
+              #endif
               diffuseColor.rgb = g;
             } else {
               // Exposed sides: rock strata.
@@ -171,7 +192,7 @@ export function groundMaterial(picture: THREE.DataTexture, w: number, h: number,
         }`,
       );
   };
-  mat.customProgramCacheKey = () => `fhGround3${low ? 'low' : wet ? 'wet' : ''}`;
+  mat.customProgramCacheKey = () => `fhGround4${low ? 'low' : wet ? 'wet' : ''}${mist ? 'mist' : ''}`;
   return mat;
 }
 

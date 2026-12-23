@@ -7,6 +7,7 @@ import type { Sky } from '../sim/data';
 import { hears, nestTiles } from '../sim/combat';
 import { PAL, lookOf } from './palette';
 import { WORLD_TIME, instanced, modelObject, type Assets, type FileKey, type Model, type Treatment } from './assets';
+import { BEYOND, Beyond } from './beyond';
 import { SURFACE, groundMaterial, groundPicture, grassTufts, spores } from './look';
 import { MOODS, SkyBox } from './sky';
 import { Effects } from './fx';
@@ -519,10 +520,10 @@ export class Scene3D {
     const buckets = new Map<Model, THREE.Matrix4[]>();
     const A = this.assets;
     const model = (k: FileKey, t: Treatment = 'none', v = 0) => A?.get(k, t, v) ?? null;
-    const put = (m: Model | null, mx: THREE.Matrix4 | null): boolean => {
+    const put = (m: Model | null, mx: THREE.Matrix4 | null, to = buckets): boolean => {
       if (!m || !mx) return false;
-      let l = buckets.get(m);
-      if (!l) buckets.set(m, (l = []));
+      let l = to.get(m);
+      if (!l) to.set(m, (l = []));
       l.push(mx);
       return true;
     };
@@ -668,8 +669,32 @@ export class Scene3D {
     }
     (tiles.material as THREE.Material).dispose();
     this.picture?.dispose();
-    this.picture = groundPicture(map.w, map.h, (x, y) => colours[y * map.w + x]);
-    tiles.material = groundMaterial(this.picture, map.w, map.h, MOODS[this.sky].fall === 'rain', this.lowQuality);
+    const wet = MOODS[this.sky].fall === 'rain';
+    if (this.beyond?.map !== map) this.beyond = new Beyond(c, ELEV, WATER_LEVEL);
+    const beyond = this.beyond;
+    this.picture = groundPicture(map.w + BEYOND * 2, map.h + BEYOND * 2, colours, beyond.colours());
+    // What stands outside, a group for each side of the map, so that a side off the screen costs nothing.
+    // Only the row along the border casts shadows.
+    const outer = [0, 1, 2, 3, 4, 5, 6, 7].map(() => new Map<Model, THREE.Matrix4[]>());
+    tiles.material = groundMaterial(this.picture, map.w, map.h, wet, this.lowQuality, BEYOND);
+    for (const m of beyond.build(this.picture, wet, this.lowQuality, PAL.water)) this.terrain.add(m);
+    for (const s of beyond.spots(this.lowQuality)) {
+      const k = Math.floor(s.r * 997);
+      const rot = s.r * 6.28; // few kinds of model out here: each one is a drawing of its own on every side
+      const side = s.x < 0 ? 0 : s.x > map.w - 1 ? 1 : s.z < 0 ? 2 : 3;
+      const list = outer[s.d > 2 ? side + 4 : side];
+      if (s.kind === 'rock') {
+        const m = model(ROCKS[k % 2], 'rock', k % 2);
+        const size = s.d === 1 ? 0.7 + s.r * 0.5 : 0.9 + s.r * 0.9;
+        if (!put(m, m && place(m, s.x, s.y - 0.08, s.z, { h: size, maxW: 1.3, rot }), list)) rocks.push(new THREE.Matrix4().compose(new THREE.Vector3(s.x, s.y + size * 0.3, s.z), new THREE.Quaternion().setFromEuler(new THREE.Euler(s.r * 3, rot, 0)), new THREE.Vector3(size, size, size)));
+      } else if (s.kind === 'tree') {
+        const m = model(TREES[k % 3], 'alienTree', k % 3);
+        put(m, m && place(m, s.x, s.y - 0.05, s.z, { h: s.d === 1 ? 1 + s.r * 0.4 : 1.4 + s.r * 1.2, rot }), list);
+      } else {
+        const m = model('leafs', 'alienPlant', side % 3);
+        put(m, m && place(m, s.x, s.y, s.z, { w: 0.6 + s.r * 0.5, rot }), list);
+      }
+    }
     tiles.instanceMatrix.needsUpdate = true;
     if (tiles.instanceColor) tiles.instanceColor.needsUpdate = true;
     this.tileMesh = tiles;
@@ -766,14 +791,15 @@ export class Scene3D {
       this.terrain.add(g);
       this.beacons.push(g);
     }
-    for (const [m, mats] of buckets) {
-      for (const im of instanced(m, mats)) {
-        im.userData.shared = true;
-        this.terrain.add(im);
-      }
-    }
+    for (const list of [buckets, ...outer])
+      for (const [m, mats] of list)
+        for (const im of instanced(m, mats, outer.indexOf(list) < 4)) {
+          im.userData.shared = true;
+          this.terrain.add(im);
+        }
   }
 
+  private beyond: Beyond | null = null;
   private picture: THREE.DataTexture | null = null;
 
   private hasWall(c: Campaign, x: number, y: number): boolean {

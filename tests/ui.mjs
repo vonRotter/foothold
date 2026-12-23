@@ -821,6 +821,22 @@ await wait(300);
 if ((await page.$$('#modal .choice')).length) await page.click('#modal .choice');
 check(/mission 2 of 6/i.test(await text('#objective')), 'a save from the three-mission version goes on, now to six missions', (await text('#objective')).slice(0, 80));
 
+// The land goes on past the map, is no place to go, and leaves the ways in open.
+const past = await app(async () => {
+  const s = window.foothold.scene;
+  const c = window.foothold.c;
+  s.target.set(24, 0, 47);
+  s.goal.copy(s.target);
+  s.distance = s.distanceGoal = 24;
+  await new Promise((r) => setTimeout(r, 300));
+  const at = (x, z) => { const v = s.target.clone().set(x, 0, z).project(s.camera); return [((v.x + 1) / 2) * innerWidth, ((1 - v.y) / 2) * innerHeight]; };
+  const spots = s.beyond.spots(false);
+  const inWay = spots.filter((p) => c.map.approaches.some((a) => a.entry.some((e) => Math.hypot(e.x - p.x, e.y - p.z) < 0.9)));
+  return { out: s.pickTile(...at(24, 50)), on: s.pickTile(...at(24, 45)), spots: spots.length, inWay: inWay.length, onMap: spots.filter((p) => p.x > -0.5 && p.z > -0.5 && p.x < c.map.w - 0.5 && p.z < c.map.h - 0.5).length };
+});
+check(past.out === null && past.on !== null, 'the land goes on past the map, but nothing there can be picked', JSON.stringify(past));
+check(past.spots > 200 && past.inWay === 0 && past.onMap === 0, 'rock and growth stand along the border, not on the map and not where creatures come in', JSON.stringify(past));
+
 check(errors.length === 0, 'no console errors', errors.slice(0, 3).join(' | '));
 await browser.close();
 await server.close();

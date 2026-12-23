@@ -92,6 +92,7 @@ src/sim/        The rules. No rendering code; deterministic from a seed.
   save.ts         Save files: a JSON snapshot of the campaign, versioned
 src/render/     three.js: terrain, water, units, overlays, picking, camera, event playback
   sky.ts          Each mission's light, fog, and weather
+  beyond.ts       The land past the edge of the map, and the growth along the border
   fx.ts           Muzzle flashes, tracers, debris, and stains
   assets.ts       Loads the Kenney models, merges them for instancing, and applies the alien treatment
 src/couch.ts    The Couch Party Island link: saves per profile, the button back
