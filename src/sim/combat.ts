@@ -1735,7 +1735,7 @@ function actSkimmer(c: Campaign, out: Out, k: Creature) {
     prey.overwatch = false;
     prey.actions = 0;
     prey.pos = { ...k.pos };
-    out.log(`A skimmer has ${who}! ${SNATCH_CHANCE}% — rolled ${roll}. Shoot it down, or hit its legs, before it leaves the map.`, 'world');
+    out.log(`A skimmer has ${who}! ${SNATCH_CHANCE}% — rolled ${roll}. Hit its legs, or shoot it down, before it leaves the map.`, 'world');
   } else strike(c, out, k, prey, 'bite');
 }
 

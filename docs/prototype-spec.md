@@ -108,13 +108,13 @@ Each species has one rule a player can learn and one habit it punishes. The rule
 | Species | HP | Move | Behaviour | Punishes | Answers |
 |---|---|---|---|---|---|
 | Grazer | 4 | 7 | Runs for the intent. Gnaws a building (1) if adjacent, otherwise bites an adjacent colonist (75%, 2), otherwise flicks quills at a colonist within 4 (60% − cover, 1). | Standing in the open | Cover, shooting it on the way in |
-| Rootcrawler | 7 | 4 (5 underground) | Moves underground in a straight line under anything but rock, and cannot be shot there. Surfaces near the target or next to a colonist, which triggers overwatch. Then gnaws (2) or slams (75%, 3). | Trusting walls | Overwatch near what it wants |
+| Rootcrawler | 7 | 4 (5 underground) | Moves underground in a straight line under anything but rock, and cannot be shot there. Surfaces near the target or next to a colonist, which triggers Overwatch. In that moment its soft underside shows, and a body shot from Overwatch does double damage. Then gnaws (3) or slams (75%, 3). | Trusting walls | Overwatch near what it wants |
 | Thornback | 12 | 3 | Walks straight for the intent. A wall, low wall, or crate in its way is smashed, which uses the rest of its move. Its plates cover 60° to each side of the way it faces: from there a shot at the body, sense organ, or head does 1 damage, and the head does not kill. It gnaws for 4 and slams for 4 (70%). | Shooting the nearest thing in the body | Legs (slowed), its side or back, grenades and fire, Point out |
-| Skimmer | 3 | 10 | Flies over everything. Goes for the nearest colonist who has no one on a neighbouring tile and snatches them (80%), then flies 6 tiles a turn to the nearest map edge. If no one is alone, it claws (75%, 1). Nothing gives it cover, and nothing hides it. | Standing alone | Pairs, Overwatch (no penalty), raised ground (+15) |
+| Skimmer | 3 | 10 | Flies over everything. Goes for the nearest colonist who has no one on a neighbouring tile and snatches them (90%), then flies 8 tiles a turn to the nearest map edge. If no one is alone, it claws (50%, 1). Nothing gives it cover, and nothing hides it. | Standing alone | Pairs, Overwatch (no penalty), raised ground (+15) |
 | Sporecaster | 5 | 4 | Backs away from anyone within 5 tiles, walks up until someone is within 10, and every other turn throws a 3×3 cloud at the colonist with the most others around them. It needs no line of sight. | Bunching up, and waiting | Spreading out, stepping out, going to get it |
 | Walking Hill | 46 | 2 | See below. | Shooting it anywhere | Its legs, then its heart |
 
-A shot at a Skimmer in the colonist's own turn has −20. Killing it, or hitting its legs, makes it let go of whoever it carries: they land on the nearest free tile and can act in their next turn. A colonist carried off the map is **taken**, not dead (§3.5).
+A shot at a Skimmer in the colonist's own turn has −20. Hitting its legs makes it set down whoever it carries, unhurt. Shot dead any other way, it drops them, and the fall does 2 damage (never the last health point). Either way they land on the nearest free tile and can act in their next turn. A colonist carried off the map is **taken**, not dead (§3.5).
 
 **Spores.** A cloud hangs for two world turns. Whoever stands in it when the player ends the turn takes 1 damage for each colonist in that same cloud: 1 alone, 2 each for two, 3 each for three. Aiming from inside has −20. The first version did 2 damage to everyone, and the probe showed that it did not punish bunching at all (21 of 24 missions held by a bot that ignored the clouds, 19 by one that avoided them), so the damage now grows with company.
 
@@ -179,9 +179,9 @@ Each attack is one mission. Before it, a briefing shows the order, why, the crea
 | Mission | Hour and weather | Goal | New | Waves (turn: creatures, approach) |
 |---|---|---|---|---|
 | 1 First light | Morning | Defend the habitat | Grazer | 1: 5 Grazers (first) · 3: 3 Grazers (second) |
-| 2 Under the walls | Rain | Defend what they come for | Rootcrawler | 1: 5 Grazers (first) · 2: 2 Rootcrawlers (second) · 4: 3 Grazers, 1 Rootcrawler (first) |
+| 2 Under the walls | Rain | Defend what they come for | Rootcrawler | 1: 3 Grazers (first) · 2: 3 Rootcrawlers (second) · 4: 2 Grazers, 3 Rootcrawlers (first) |
 | 3 Until sunrise | Night | Keep the building standing until the end of turn 8 | Thornback | 1: 2 Thornbacks (first) · 3: 2 Thornbacks (second) · 4: 3 Grazers (third) · 5: 1 Thornback (first) |
-| 4 The takers | Dust | Do not let half of you be taken or down | Skimmer | 1: 4 Skimmers (far) · 3: 2 Skimmers, 3 Grazers (first) · 5: 4 Skimmers (second) |
+| 4 The takers | Dust | Do not let half of you be taken or down | Skimmer | 1: 5 Skimmers (far) · 3: 4 Skimmers, 1 Grazer (first) · 5: 4 Skimmers (second) |
 | 5 The nest | Haze | Go out and burn the nest before the end of turn 10 | Sporecaster | 1: 3 Sporecasters · 2: 3 Grazers · 4: 1 Thornback (all from the nest) |
 | 6 The walking hill | Storm | Keep the beacon standing until the end of turn 10, or kill the Hill | Walking Hill | 1: the Hill (first) · 2: 3 Grazers (second) · 4: 2 Skimmers (far) · 5: 1 Thornback (second) · 7: 1 Sporecaster, 1 Rootcrawler (third) |
 
@@ -259,6 +259,8 @@ Human things are boxes and right angles: walls, buildings, crates, rubble, the a
 
 The figures are drawn to be read at battle distance (about 50 pixels tall), in the toon style of Couch Party Island: few chunky parts, three-band toon shading and an ink outline. Colonists wear their role colour over the whole suit (rifleman orange, marksman blue, engineer yellow, xenobiologist green), with a round helmet showing a face that matches their portrait. Creatures have big glowing eyes and a clear silhouette: the Grazer's head and fanned quills, the Rootcrawler's shell segments and mandibles, the Thornback's low green bulk behind three bone plates, the Skimmer's wide pale wings over its own shadow, the Sporecaster's purple bulb on three thin legs, and the Walking Hill's four tree-trunk legs under a mossy back with a glowing heart. Figures walk, breathe, raise their weapons and flinch; creatures face the colony when they arrive. The battle map and the build map are the same view.
 
+**The camera makes room for the interface.** When the squad is placed, when a turn begins, and when another colonist is selected, the game measures where its panels are and picks the view in which no colonist is behind one of them or off the screen, pulling back only if it must. In mission 6 it also takes in the whole Walking Hill when it can. Wave signs step aside for figures. `tests/ui.mjs` checks this in all six missions.
+
 The ground is one soft surface: colours blend from tile to tile, one-level steps are grassy banks, and cliffs are boulders. No grid is drawn on it. Tiles only show where the selected colonist can walk (blue), as the outline of a dash (yellow), where a tool can place something, and where it is dangerous (red under the Hill, purple in spores). Each mission has its own light, fog, and weather. A shot has a muzzle flash, a tracer, a hit reaction, and debris; a creature that dies falls away from the shot; heavy hits nudge the camera, unless the system asks for reduced motion. `?quality=low` leaves out shadows, antialiasing, and most particles, and keeps the light.
 
 Models come from four Kenney packs (CC0; see `CREDITS.md`), chosen to keep the two languages apart. The colony's buildings, walls and guns come from the Space, Space Station and Blaster kits: boxy, recoloured into the colony's greys and orange. The world's rocks, cliff faces, trees, mushrooms and plants come from the Nature Kit with an "alien treatment" applied in code: purple, teal and crimson canopies, bone-pale or near-black trunks, smoothed surfaces, bent and twisted silhouettes, and a slow sway. Crates stay generated boxes, because the kits' containers are round. If a model fails to load, its primitive stand-in is drawn instead.
@@ -277,43 +279,56 @@ Measured with `npm run probe` (`SEEDS=50`, about six minutes) over 50 seeded cam
 
 | Bot | Held / played, missions 1 to 6 | Campaigns won | Lost at the last mission | No one left | Dead / taken per campaign |
 |---|---|---|---|---|---|
-| Stands still, shoots the body, builds and learns nothing | 45/50 · 6/50 · 0/50 · 0/50 · 0/3 · 0/0 | 0 | 0 | 50 | 1.48 / 2.52 |
-| Guards the target, takes the best shot, repairs the habitat | 50/50 · 31/50 · 28/50 · 3/50 · 0/19 · 0/4 | 0 | 1 | 49 | 2.12 / 1.86 |
-| Plays with sense: moves, answers each species, builds, and learns | 50/50 · 50/50 · 50/50 · 49/50 · 42/50 · 22/43 | 22 | 20 | 8 | 0.70 / 0.02 |
+| **Careless:** stands still, shoots the body, builds and learns nothing | 45/50 · 1/50 · 0/50 · 0/50 · 0/0 · 0/0 | 0 | 0 | 50 | 0.26 / 3.74 |
+| Guards the target, takes the best shot, repairs the habitat | 50/50 · 26/50 · 25/50 · 2/48 · 0/10 · 0/0 | 0 | 0 | 50 | 1.44 / 2.56 |
+| **Average:** builds and learns, but forgets the answer to the new creature every other time | 50/50 · 43/50 · 42/50 · 44/50 · 23/45 · 6/24 | 6 | 18 | 26 | 1.66 / 0.48 |
+| **Careful:** moves, answers each species, builds, and learns | 50/50 · 47/50 · 50/50 · 50/50 · 39/50 · 22/40 | 22 | 18 | 10 | 0.84 / 0.00 |
+| Careful, but learns nothing | 50/50 · 47/50 · 50/50 · 49/50 · 42/50 · 17/42 | 17 | 25 | 8 | 0.66 / 0.04 |
 
-Turns per mission for the third bot: 5.9, 9.3, 8.0, 7.4, 5.1, and 8.4.
+- Mission 1 is the gentle introduction: standing still holds it in 45 of 50 campaigns. From mission 2 on, standing still does not work.
+- What the squad learns helps, but these campaigns do not prove how much: 22 wins against 17 is within what chance can do.
 
-- Mission 1 is the gentle introduction: standing still holds it in 45 of 50 campaigns, the same as in the three-mission version.
-- From mission 2 on, standing still no longer works (6 of 50, against 26 of 50 before; mission 2 has one more Grazer and one more Rootcrawler).
-- Playing with sense wins 22 campaigns of 50. Most of its losses come at the Walking Hill.
+### What each mission asks for
+
+Each mission on its own, 50 seeds, from a colony that has lost nobody and has learned one thing after each mission before.
+
+| Mission | What the player has to do differently | Careless | Average | Careful | What the careful bot does there |
+|---|---|---|---|---|---|
+| 1 First light | Take cover, shoot them on the way in | 42/50 | 50/50 | 50/50 | Stays put: 0.8 tiles a turn, half shots and half Overwatch |
+| 2 Under the walls | Leave the middle and stand by the building they want; walls do not help | 0/50 | 40/50 | 48/50 | Stands 7.2 tiles from the middle (3.3 in mission 1), otherwise much like mission 1 |
+| 3 Until sunrise | Slow them by the legs, get to their side, and play for time | 0/50 | 42/50 | 50/50 | 14% of its actions are leg shots (0% in missions 1 and 2) |
+| 4 The takers | Nobody stands alone | 0/50 | 47/50 | 50/50 | The nearest friend is 1.1 tiles away (2.2 in mission 1) |
+| 5 The nest | Leave the colony, spread out, and burn something down | 0/50 | 34/50 | 41/50 | 3.1 tiles a turn, 17.6 tiles from the middle, half its actions are fires |
+| 6 The walking hill | Bring it down by the legs, then shoot the heart; get out of the red | 0/50 | 11/50 | 22/50 | 78% shots, a fifth of them at the legs, and almost no Overwatch (8%) |
 
 ### What each habit costs
 
-One mission on its own, 50 seeds, from a colony that has lost nobody, has learned nothing, and faces what the world has usually become by then. The bot is the third one above, with one answer switched off.
+One mission on its own, 50 seeds, from a colony that has lost nobody and has learned nothing. The bot is the careful one, with one answer switched off.
 
 | Mission | Habit | Held | Down or dead | Taken | Building left |
 |---|---|---|---|---|---|
+| 2, Rootcrawlers | Never uses Overwatch | 42/50 | 0.00 | 0.00 | 55% |
+| | On Overwatch near what they want | **47/50** | 0.02 | 0.00 | 65% |
 | 3, Thornbacks | Stands still, shoots the body | 0/50 | 0.00 | 0.00 | 0% |
 | | Plays with sense, but always shoots their body | 2/50 | 0.00 | 0.00 | 0% |
 | | Legs, sides, and grenades | **50/50** | 0.00 | 0.00 | 82% |
-| 4, Skimmers | Stands still, shoots the body | 0/50 | 0.36 | 3.44 | |
-| | Plays with sense, but spreads out | 13/50 | 1.06 | 1.28 | |
-| | Always next to someone | **34/50** | 1.02 | 0.02 | |
+| 4, Skimmers | Stands still, shoots the body | 0/50 | 0.00 | 4.00 | |
+| | Plays with sense, but spreads out | 8/50 | 0.76 | 2.36 | |
+| | Always next to someone | **50/50** | 0.02 | 0.02 | |
 | 5, Sporecasters | Stands still, shoots the body | 0/50 | 3.52 | 0.00 | |
 | | Plays with sense, but sticks together, clouds or not | 9/50 | 3.48 | 0.00 | |
 | | Apart, and out of the clouds | **45/50** | 1.20 | 0.00 | |
-| 6, the Walking Hill | Stands still, shoots the body | 0/50 | 0.00 | 1.96 | 0% |
+| 6, the Walking Hill | Stands still, shoots the body | 0/50 | 0.00 | 2.00 | 0% |
 | | Plays with sense, but shoots the Hill anywhere | 0/50 | 0.00 | 0.00 | 0% |
-| | Its legs, then its heart | **11/50** | 0.00 | 0.00 | 4% |
+| | Its legs, then its heart | **6/50** | 0.02 | 0.00 | 4% |
 
 Missions 4 and 5 ask for opposite things on purpose: what keeps you safe from Skimmers feeds the spores. In mission 6 both are on the map.
 
-The last row is held 11 times of 50 with nothing learned, and 22 of 43 in whole campaigns, where four colonists have each learned something. What they learn is what makes the last mission winnable.
-
 ### What the numbers do not show
 
-- No bot ever brought a taken colonist home from the nest, because the only bot that reaches mission 5 in shape loses almost no one in mission 4 (one taken in 50 campaigns). The rule is covered by unit tests only.
-- Missions 2 and 3 are never lost by the third bot. They may be too easy for a practised player.
+- **Mission 2 is the least distinct.** Going without Overwatch costs the bot 5 missions of 50, which is within what chance can do. Tougher Rootcrawlers (9 and 11 health) made the mission harder without making Overwatch matter more, so they stayed at 7.
+- Missions 3 and 4 were never lost by the careful bot in the table above. They may be too easy for a practised player.
+- No bot ever brought a taken colonist home from the nest. The rule is covered by unit tests only.
 - Nothing was measured with the help setting on.
 
-Tuning on the way to six missions: Skimmer claw damage 2 → 1; nest from 5 fires to 8 (it burned down in under four turns); spore damage from a flat 2 to 1 for each colonist in the cloud. Earlier tuning, for the three-mission version: habitat HP 14 → 20; dropped buildings 8 → 12 HP; Rootcrawler HP 8 → 7 and gnaw 3 → 2; Keeled chest −2 → −1 body damage; losing the habitat costs half the stores instead of all of them; starting stores 10 → 6 and every building 4 stores, so the first build phase is one building or walls, not everything.
+Tuning on the way to six missions: Rootcrawler gnaw 2 → 3, with the soft underside as the answer, and more of them in mission 2 with fewer Grazers; mission 4 from ten Skimmers and three Grazers to thirteen and one, because the Grazers did most of the harm and pairing up did not pay; snatch chance 80 → 90 and flight 6 → 8; Skimmer aim with its claws 75 → 50; Skimmer claw damage 2 → 1; nest from 5 fires to 8 (it burned down in under four turns); spore damage from a flat 2 to 1 for each colonist in the cloud. Earlier tuning, for the three-mission version: habitat HP 14 → 20; dropped buildings 8 → 12 HP; Rootcrawler HP 8 → 7 and gnaw 3 → 2; Keeled chest −2 → −1 body damage; losing the habitat costs half the stores instead of all of them; starting stores 10 → 6 and every building 4 stores, so the first build phase is one building or walls, not everything.

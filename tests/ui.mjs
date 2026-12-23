@@ -498,6 +498,7 @@ const covered = async () => {
     const sc = a.scene;
     const view = sc.domElement.getBoundingClientRect();
     const panels = [...document.querySelectorAll('.hud, #toast')].filter((e) => !e.hidden && e.offsetWidth > 0).map((e) => [e.id, e.getBoundingClientRect()]);
+    for (const e of document.querySelectorAll('.wave-label')) if (e.offsetWidth) panels.push(['wave sign', e.getBoundingClientRect()]);
     const out = [];
     sc.camera.updateMatrixWorld();
     for (const u of a.c.battle?.units ?? []) {
@@ -644,6 +645,34 @@ for (let n = 1; n <= 6; n++) {
   }
   if (n === 6) {
     check(/The Walking Hill/.test(await text('#objective')) && /then it kneels/.test(await text('#objective')), 'the hill has its own health and leg count on screen');
+    // The finale's threat is in the picture, all of it, when it is near; and a tough colonist keeps a colonist's health bar.
+    const seen = await app(() => {
+      const a = window.foothold;
+      const b = a.c.battle;
+      const k = b.creatures.find((q) => q.species === 'hill');
+      const before = [k, ...b.units].map((q) => ({ ...q.pos }));
+      const col = a.c.colonists.find((q) => q.id === b.units[0].colonistId);
+      const hp = [col.hp, col.maxHp];
+      k.pos = { x: 25, y: 12 };
+      [[23, 20], [25, 20], [27, 21], [22, 28]].forEach(([x, y], i) => { if (b.units[i]) b.units[i].pos = { x, y }; });
+      col.maxHp = col.hp = 10;
+      a.scene.sync(a.c);
+      a.renderAll();
+      a.frameSquad();
+      a.scene.camera.updateMatrixWorld();
+      const foot = a.scene.world(a.c, k.pos, 0);
+      const ends = [0, 3.4].map((up) => foot.clone().setY(foot.y + up).project(a.scene.camera));
+      const pips = Math.max(...[...document.querySelectorAll('.pips.colony')].map((e) => e.children.length));
+      const long = document.querySelectorAll('.pips.long.colony').length;
+      [k, ...b.units].forEach((q, i) => { q.pos = before[i]; });
+      [col.hp, col.maxHp] = hp;
+      a.scene.sync(a.c);
+      a.renderAll();
+      a.frameSquad();
+      return { inView: ends.every((e) => e.z < 1 && Math.abs(e.x) < 1 && Math.abs(e.y) < 1), ends: ends.map((e) => [e.x.toFixed(2), e.y.toFixed(2)].join()).join(' '), pips, long };
+    });
+    check(seen.inView, 'the Walking Hill is in the picture from feet to top when it is near', seen.ends);
+    check(seen.pips === 10 && seen.long === 0, 'a colonist with ten health shows ten marks, not a creature\'s bar', JSON.stringify(seen));
     const red = await app(async () => {
       const m = await import('/src/sim/combat.ts');
       const a = window.foothold;

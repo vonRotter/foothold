@@ -468,4 +468,10 @@ export function carefulBuild(c: Campaign) {
   built.storesLeft[phaseN] += material(c);
 }
 
+/** For pictures: the careful bot's deployment, and one turn of its play. */
+export const deployLike = (c: Campaign) => deployWell(c, FULL);
+export function playTurn(c: Campaign) {
+  for (const u of [...c.battle!.units]) if (c.battle!.phase === 'player' && !u.downed && !u.carriedBy && u.actions > 0) play(c, u.colonistId, FULL);
+}
+
 export { SPECIES, nearestBody, rankApproaches };

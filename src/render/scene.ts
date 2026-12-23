@@ -239,18 +239,19 @@ export class Scene3D {
    * camera starts from the zoom the player chose and only backs off when the squad does not fit.
    * Returns how many of `must` it could not keep in view.
    */
-  frameClear(c: Campaign, main: Vec, must: Vec[], want: Vec[], blocked: ScreenBox[], snap = false): number {
+  frameClear(c: Campaign, main: Vec, must: Vec[], want: { pos: Vec; big: boolean }[], blocked: ScreenBox[], snap = false): number {
     const view = this.renderer.domElement.getBoundingClientRect();
     const cam = this.camera.clone();
     const yaw = this.yawGoal;
     const right = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw));
     const dir = new THREE.Vector3(Math.sin(yaw) * Math.cos(this.pitch), Math.sin(this.pitch), Math.cos(yaw) * Math.cos(this.pitch));
     // A figure is as wide as its tile's middle and, with its label, a tile and a half tall.
-    const corners = (p: Vec) => {
+    // The Walking Hill is three wide and as tall as a house, and it is worth backing off for.
+    const corners = (p: Vec, wide = 0.42, tall = 1.5) => {
       const foot = this.world(c, p, 0);
-      return [-0.42, 0.42].flatMap((side) => [0, 1.5].map((up) => foot.clone().addScaledVector(right, side).add(new THREE.Vector3(0, up, 0))));
+      return [-wide, wide].flatMap((side) => [0, tall].map((up) => foot.clone().addScaledVector(right, side).add(new THREE.Vector3(0, up, 0))));
     };
-    const figures = [...must.map((p) => ({ at: corners(p), cost: 200 })), ...want.map((p) => ({ at: corners(p), cost: 2 }))];
+    const figures = [...must.map((p) => ({ at: corners(p), cost: 200 })), ...want.map((k) => ({ at: k.big ? corners(k.pos, 1.5, 3.4) : corners(k.pos), cost: k.big ? 20 : 2 }))];
     const v = new THREE.Vector3();
     const gap = 8;
     const hidden = (at: THREE.Vector3[]) => {
@@ -1025,6 +1026,23 @@ export class Scene3D {
     for (const ch of this.markers.children) {
       if (ch.userData.pulse) ((ch as THREE.Mesh).material as THREE.MeshBasicMaterial).opacity = 0.16 + 0.1 * Math.sin(this.time * 4);
     }
+    if (!this.markerLabels.length) return;
+    // Where the interface and the figures are on the screen: a sign goes beside them.
+    const taken: ScreenBox[] = [...(this.labelAvoid?.() ?? [])];
+    const foot = new THREE.Vector3();
+    const top = new THREE.Vector3();
+    for (const g of this.units.values()) {
+      if (!g.visible || g.userData.dead) continue;
+      g.getWorldPosition(foot);
+      top.copy(foot).setY(foot.y + 1.6);
+      foot.project(this.camera);
+      top.project(this.camera);
+      if (foot.z > 1) continue;
+      const cx = ((foot.x + 1) / 2) * w;
+      const y1 = ((1 - foot.y) / 2) * h;
+      const y0 = ((1 - top.y) / 2) * h;
+      taken.push({ x0: cx - (y1 - y0) * 0.45, x1: cx + (y1 - y0) * 0.45, y0, y1: y1 + 8 });
+    }
     for (const m of this.markerLabels) {
       const p = m.pos.clone().project(this.camera);
       const behind = p.z > 1;
@@ -1045,12 +1063,21 @@ export class Scene3D {
       // Keep the whole label on screen, not just its centre.
       const lw = m.el.offsetWidth / 2 + 8;
       const lh = m.el.offsetHeight / 2 + 8;
-      const px = THREE.MathUtils.clamp(((x + 1) / 2) * w, lw, w - lw);
+      let px = THREE.MathUtils.clamp(((x + 1) / 2) * w, lw, w - lw);
       let py = THREE.MathUtils.clamp(((1 - y) / 2) * h, lh + 50, h - lh - 215);
-      // Never under the HUD's message lines: slide down below them.
-      for (const r of this.labelAvoid?.() ?? []) {
-        if (px + lw - 8 > r.x0 && px - lw + 8 < r.x1 && py + lh - 8 > r.y0 && py - lh + 8 < r.y1) py = r.y1 + lh - 4;
-      }
+      // Never under the HUD, and never over a figure or another sign: the nearest free place, up or down first.
+      const free = (cx: number, cy: number) => taken.every((r) => cx + lw - 4 <= r.x0 || cx - lw + 4 >= r.x1 || cy + lh - 4 <= r.y0 || cy - lh + 4 >= r.y1);
+      let spot = { x: px, y: py };
+      search: for (let d = 0; d <= 480; d += 12)
+        for (const [dx, dy] of [[0, 1], [0, -1], [-1, 0], [1, 0], [-1, 1], [1, 1], [-1, -1], [1, -1]]) {
+          const q = { x: THREE.MathUtils.clamp(px + dx * d, lw, w - lw), y: THREE.MathUtils.clamp(py + dy * d, lh + 50, h - lh - 215) };
+          if (!free(q.x, q.y)) continue;
+          spot = q;
+          break search;
+        }
+      px = spot.x;
+      py = spot.y;
+      taken.push({ x0: px - lw, x1: px + lw, y0: py - lh, y1: py + lh });
       m.el.style.transform = `translate(${px}px, ${py}px) translate(-50%, -50%)`;
     }
   }
@@ -1955,7 +1982,8 @@ function shipMesh(): THREE.Group {
 // ---------------------------------------------------------------- meshes
 
 function pips(hp: number, max: number, side: 'colony' | 'world'): string {
-  if (max > 8) return `<span class="pips long ${side}"><b style="width:${(100 * hp) / max}%"></b></span>`;
+  // One pip a point, for colonists always; a creature with many gets a bar.
+  if (side === 'world' && max > 8) return `<span class="pips long ${side}"><b style="width:${(100 * hp) / max}%"></b></span>`;
   let s = `<span class="pips ${side}">`;
   for (let i = 0; i < max; i++) s += `<i class="${i < hp ? 'on' : ''}"></i>`;
   return s + '</span>';

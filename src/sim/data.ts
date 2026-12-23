@@ -541,8 +541,8 @@ export const MISSION_DEFS: Record<number, MissionDef> = {
     brief: 'They come through the air, and they come for the people. If half of you are taken or down, the mission is lost. Whoever is taken can be saved until the Skimmer leaves the map.',
     meet: 'skimmer',
     waves: [
-      { turn: 1, from: 'far', creatures: [{ species: 'skimmer', count: 4 }] },
-      { turn: 3, from: 'first', creatures: [{ species: 'skimmer', count: 2 }, { species: 'grazer', count: 2 }] },
+      { turn: 1, from: 'far', creatures: [{ species: 'skimmer', count: 5 }] },
+      { turn: 3, from: 'first', creatures: [{ species: 'skimmer', count: 4 }, { species: 'grazer', count: 1 }] },
       { turn: 5, from: 'second', creatures: [{ species: 'skimmer', count: 4 }] },
     ],
   },

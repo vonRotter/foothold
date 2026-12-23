@@ -566,7 +566,12 @@ export class App {
       .map((e) => e.getBoundingClientRect())
       .filter((q) => q.width > 0 && q.height > 0)
       .map((q) => ({ x0: q.left, y0: q.top, x1: q.right, y1: q.bottom }));
-    const want = this.mode === 'battle' ? liveCreatures(b).filter((k) => !k.burrowed && this.weaponsFor(k.id).length > 0).map((k) => k.pos) : [];
+    const want =
+      this.mode === 'battle'
+        ? liveCreatures(b)
+            .filter((k) => !k.burrowed && (k.species === 'hill' || this.weaponsFor(k.id).length > 0))
+            .map((k) => ({ pos: k.pos, big: k.species === 'hill' }))
+        : [];
     this.scene.frameClear(this.c, toward ?? sel.pos, b.units.map((u) => u.pos), want, boxes, snap);
   }
 

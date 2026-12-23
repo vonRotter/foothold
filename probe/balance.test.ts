@@ -137,9 +137,10 @@ describe('probe', () => {
 
   it('habits', () => {
     console.log(`\nWhat each habit costs, in the mission that meets it (${SEEDS} seeds; a colony without losses, nothing learned)`);
-    console.log('Mission 3, Thornbacks:');
+    console.log('Mission 2, Rootcrawlers:');
     if (ONLY(2)) mission(2, 'plays with sense, but never uses Overwatch', sensible({ watch: false }));
     if (ONLY(2)) mission(2, 'near what they want, on Overwatch', sensible());
+    console.log('Mission 3, Thornbacks:');
     if (ONLY(3)) mission(3, 'stands still, shoots the body', stationary);
     if (ONLY(3)) mission(3, 'plays with sense, but always shoots their body', sensible({ flank: false }));
     if (ONLY(3)) mission(3, 'plays with sense: legs, sides, grenades', sensible());
