@@ -3,6 +3,7 @@
 
 import { fillPayers, nextOffer, startBuildPhase, startingPods } from './campaign';
 import { TOTAL_ATTACKS } from './data';
+import { siteOf } from './sites';
 import type { AdaptationId, Campaign } from './types';
 
 /** Bump when the shape of Campaign changes in a way old saves cannot be read into. */
@@ -84,5 +85,6 @@ export function describeSave(f: SaveFile): string {
       ? `Mission ${c.battle.attack} of ${c.totalAttacks}, deployment`
       : `Mission ${c.battle.attack} of ${c.totalAttacks}, turn ${c.battle.turn}`
     : `Building before mission ${c.attack} of ${c.totalAttacks}`;
-  return `${where} · ${alive} of ${c.colonists.length} colonists · seed ${c.seed}`;
+  const site = c.site && c.site !== 'valley' ? `${siteOf(c).name} · ` : '';
+  return `${site}${where} · ${alive} of ${c.colonists.length} colonists · seed ${c.seed}`;
 }

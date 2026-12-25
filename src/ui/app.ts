@@ -88,9 +88,11 @@ import {
 } from '../sim/combat';
 import { ADAPTATIONS, BUILDINGS, CARRY_SPEED, COSTS, DROPPABLE, HEARING, LAST_DROP, NOISE, PARTS, PART_ORDER, PATCH_USES, PERKS, REPAIR_HP, ROLES, RUN_DAMAGE, SCARS, SPECIES, WEAPONS, missionDef, partEffect } from '../sim/data';
 import { CENTER, COLONY_RADIUS, adjacent, coverAgainst, inColony, samePos, sightBlocker, tileAt } from '../sim/map';
+import { DARES, dareState, daresFor, rewardText, takeDare } from '../sim/dares';
 import { chooseIntent, dissectionReport, nestSite } from '../sim/mind';
 import { canStand, pathTo, reach } from '../sim/path';
-import type { AdaptationId, AttackSummary, BodyPart, BuildingKind, Campaign, Creature, Goal, Job, PerkId, RoleId, SpeciesId, Vec, WeaponId } from '../sim/types';
+import type { AdaptationId, AttackSummary, BodyPart, BuildingKind, Campaign, Creature, DareId, Goal, Job, PerkId, RoleId, SiteId, SpeciesId, Vec, WeaponId } from '../sim/types';
+import { SITES, SITE_ORDER, siteOf } from '../sim/sites';
 import { describeSave, deserialize, serialize, type SaveFile } from '../sim/save';
 import { Scene3D, type OverlaySpec } from '../render/scene';
 import { icon } from './icons';
@@ -98,6 +100,8 @@ import { drawPortrait } from './portrait';
 import { saveSettings, type Settings } from './settings';
 import { profileKey } from '../couch';
 import { doneIn, tellIsland } from '../island';
+import { logLanding, logWin, readLog } from './logbook';
+import { drawSite } from './sitemap';
 import { setVolume, sfx, unlockAudio } from './sound';
 import { Pad, type PadButton } from './pad';
 
@@ -309,7 +313,13 @@ export class App {
   }
 
   start(seed: number) {
-    this.c = newCampaign(seed);
+    this.lay(seed, 'valley', false);
+    this.showTitle();
+  }
+
+  /** Set out a new campaign on a landing site, behind the title. */
+  private lay(seed: number, site: SiteId, remembers: boolean) {
+    this.c = newCampaign(seed, site, remembers);
     this.c.help = this.settings.help;
     this.known.clear();
     this.mode = 'title';
@@ -320,14 +330,17 @@ export class App {
     this.scene.focus({ x: 24, y: 26 });
     $('log-lines').innerHTML = '';
     $('feed').innerHTML = '';
+    // What a world that remembers has grown is known from the start: the player remembers too.
+    for (const a of this.c.adaptations) this.known.add(a.id);
     this.renderAll();
-    this.showTitle();
   }
 
   // ---------------------------------------------------------------- flow
 
   showTitle() {
     const saved = readSave();
+    /** Someone who has landed before is asked where; the first time, the valley is the place. */
+    const been = Object.keys(readLog()).length > 0;
     if (saved) tellIsland(doneIn(saved.campaign)); // what an earlier save shows
     const crew = this.c.colonists.map((col) => `<div class="crew-member"><canvas data-portrait="${col.id}"></canvas><b>${esc(col.name.split(' ')[0])}</b><span>${ROLES[col.role].name}</span></div>`).join('');
     this.modal(`
@@ -336,20 +349,66 @@ export class App {
       <div class="crew">${crew}</div>
       <p>The creatures fight in turns, like you. Each mission brings a new kind, and each kind has a weakness. And the world remembers how you beat it: what works now may not work next time.</p>
       ${saved ? `<p class="muted">Saved campaign: ${esc(describeSave(saved))}</p>` : ''}
-      <div class="actions">${saved ? '<button class="btn" data-act="begin">New landing</button><button class="btn primary big" data-act="continue">Continue</button>' : '<button class="btn primary big" data-act="begin">Land</button>'}</div>
+      <div class="actions">${saved ? '<button class="btn" data-act="begin">New landing</button><button class="btn primary big" data-act="continue">Continue</button>' : `${been ? '' : '<button class="btn" data-act="sites">Other places to land</button>'}<button class="btn primary big" data-act="begin">Land</button>`}</div>
       <p class="credits"><b>?</b> top right: how to play · Models by Kenney (www.kenney.nl), CC0 · three.js (MIT) · Full credits in CREDITS.md · Seed ${this.c.seed}</p>
     `, {
       begin: () => {
-        if (!saved) return this.enterBuild();
-        this.modal(`
-          <h2>Start a new landing?</h2>
-          <p>Your saved campaign (${esc(describeSave(saved))}) will be replaced as soon as the new one saves.</p>
-          <div class="actions"><button class="btn" data-act="back">Back</button><button class="btn primary" data-act="go">New landing</button></div>
-        `, { back: () => this.showTitle(), go: () => this.enterBuild() });
+        if (saved || been) return this.showSites('valley', false, saved);
+        logLanding('valley');
+        this.enterBuild();
       },
+      sites: () => this.showSites('valley', false, saved),
       continue: () => saved && this.restore(saved),
     });
     $('modal').querySelectorAll<HTMLCanvasElement>('canvas[data-portrait]').forEach((cv) => drawPortrait(cv, this.c.colonists.find((x) => x.id === cv.dataset.portrait)!));
+  }
+
+  /** Where to land: three places, each played differently, and whether the world remembers. */
+  private showSites(site: SiteId, remembers: boolean, saved: SaveFile | null) {
+    const log = readLog();
+    const again = (s: SiteId, r: boolean, act: string) => () => {
+      sfx('cursor');
+      const top = $('modal').querySelector('.mbox')?.scrollTop ?? 0;
+      this.showSites(s, r, saved);
+      this.keepPlace(act, top);
+    };
+    const been = (id: SiteId) => {
+      const r = log[id];
+      if (!r) return '';
+      if (!r.won) return 'Landed here before.';
+      return `The ship came${r.won > 1 ? ` ${r.won} times` : ''}${r.hard ? ', even when the world remembered' : ''}.${r.dares ? ` Most dares kept: ${r.dares}.` : ''}`;
+    };
+    this.modal(`
+      <h2>Where do you land?</h2>
+      ${saved ? `<p class="muted">Your saved campaign (${esc(describeSave(saved))}) will be replaced as soon as the new one saves.</p>` : ''}
+      <div class="sites">${SITE_ORDER.map((id) => {
+        const s = SITES[id];
+        return `<button class="site${site === id ? ' on' : ''}" aria-pressed="${site === id}" data-act="site-${id}"><canvas data-site="${id}"></canvas><b>${esc(s.name)}</b><span>${esc(s.blurb)}</span><span class="plays">${esc(s.plays)}</span>${been(id) ? `<em>${esc(been(id))}</em>` : ''}</button>`;
+      }).join('')}</div>
+      <button class="dare wide${remembers ? ' on' : ''}" aria-pressed="${remembers}" data-act="remember"><b>The world remembers</b><span>Harder. It has met people before: two of its answers to how you fight are there from the first mission.</span></button>
+      <div class="actions"><button class="btn" data-act="back">Back</button><button class="btn primary" data-act="go">Land</button></div>
+    `, {
+      ...Object.fromEntries(SITE_ORDER.map((id) => [`site-${id}`, again(id, remembers, `site-${id}`)])),
+      remember: again(site, !remembers, 'remember'),
+      back: () => this.showTitle(),
+      go: () => {
+        this.lay(this.c.seed, site, remembers);
+        logLanding(site);
+        this.enterBuild();
+      },
+    }, 'sitebox');
+    $('modal').querySelectorAll<HTMLCanvasElement>('canvas[data-site]').forEach((cv) => drawSite(cv, cv.dataset.site as SiteId));
+  }
+
+  /** After a dialog has been drawn anew because something in it was picked: the same scroll, and the same button in hand. */
+  private keepPlace(act: string, top: number) {
+    const box = $('modal').querySelector<HTMLElement>('.mbox')!;
+    box.scrollTop = top;
+    const el = box.querySelector<HTMLElement>(`[data-act="${act}"]`);
+    el?.focus({ preventScroll: true });
+    if (!this.pad.active) return;
+    box.querySelectorAll('.padfocus').forEach((x) => x.classList.remove('padfocus'));
+    el?.classList.add('padfocus');
   }
 
   /** Save the campaign to this browser. Called at every point where the state is settled. */
@@ -423,19 +482,22 @@ export class App {
     if (!o) return then();
     const col = this.c.colonists.find((x) => x.id === o.colonistId);
     const first = col?.name.split(' ')[0];
+    // An extra lesson, earned with a dare: each of the two is someone else's.
+    const whose = (id: PerkId) => this.c.colonists.find((x) => x.id === o.to?.[o.options.indexOf(id)])?.name.split(' ')[0];
     const pick = (id: PerkId) => () => {
+      const who = whose(id) ?? first ?? 'Everyone';
       if (!learn(this.c, id)) return;
       sfx('cargo');
-      this.feed(`${first ?? 'Everyone'}: ${PERKS[id].name}. ${PERKS[id].effect}`, 'colony');
+      this.feed(`${who}: ${PERKS[id].name}. ${PERKS[id].effect}`, 'colony');
       this.autosave();
       this.closeModal();
-      then();
+      this.showLearn(then);
     };
     this.modal(`
-      <div class="kicker">What the last mission taught</div>
-      <h2>${first ? `${esc(first)} can learn one of these` : 'Everyone can learn one of these'}</h2>
+      <div class="kicker">${o.to ? 'You kept your dare' : 'What the last mission taught'}</div>
+      <h2>${o.to ? 'One of these two can learn one more thing' : first ? `${esc(first)} can learn one of these` : 'Everyone can learn one of these'}</h2>
       <div class="choices">${o.options
-        .map((id) => `<button class="choice" data-act="${id}">${icon(id, 34)}<b>${esc(PERKS[id].name)}</b><span>${esc(PERKS[id].effect)}</span></button>`)
+        .map((id) => `<button class="choice" data-act="${id}">${icon(id, 34)}<b>${o.to ? `${esc(whose(id) ?? '')}: ` : ''}${esc(PERKS[id].name)}</b><span>${esc(PERKS[id].effect)}</span></button>`)
         .join('')}</div>
       <p class="muted">${col ? `${esc(col.name)}, ${ROLES[col.role].name.toLowerCase()}. ` : ''}It stays for the rest of the campaign. Neither is wrong.</p>
     `, { [o.options[0]]: pick(o.options[0]), [o.options[1]]: pick(o.options[1]) });
@@ -470,6 +532,16 @@ export class App {
       .join('');
     const unspent = buildPointsLeft(c);
     const taken = c.colonists.filter((x) => x.status === 'taken').map((x) => x.name.split(' ')[0]);
+    const dares = daresFor(c);
+    // Taking a dare, or letting it go again: the briefing is drawn anew where it stood, since a dare can change who comes.
+    const toggle = (id: DareId) => () => {
+      if (!takeDare(c, c.dare === id ? null : id)) return;
+      sfx('cursor');
+      const top = $('modal').querySelector('.mbox')?.scrollTop ?? 0;
+      this.autosave();
+      this.briefing();
+      this.keepPlace(`dare-${id}`, top);
+    };
     this.modal(`
       <div class="kicker">Mission ${c.attack} of ${c.totalAttacks} · ${esc(def.name)}</div>
       <h2>${esc(this.missionText(c.attack, def.order))}</h2>
@@ -482,9 +554,12 @@ export class App {
       ${c.attack === 1
         ? '<p class="rule-note">First mission: <b>no one dies for good</b>. A colonist who bleeds out is carried back badly hurt, and a wrecked habitat is rebuilt. From mission 2 on, losses are permanent.</p>'
         : c.attack === 2 ? '<p class="rule-note warn">From now on, <b>losses are permanent</b>: a colonist who bleeds out dies, and what they destroy stays destroyed.</p>' : ''}
+      ${dares.length ? `<div class="dares"><div class="kicker">A dare, if you want one</div><div class="darelist">${dares
+        .map((d) => `<button class="dare${c.dare === d.id ? ' on' : ''}" aria-pressed="${c.dare === d.id}" data-act="dare-${d.id}"><b>${esc(d.name)}</b><span>${esc(d.text)}</span><em>${esc(rewardText(d.reward))}</em></button>`)
+        .join('')}</div></div>` : ''}
       ${unspent > 0 ? `<p class="muted">${unspent} build points are unspent. They do not carry over.</p>` : ''}
       <div class="actions"><button class="btn" data-act="back">Keep building</button><button class="btn primary" data-act="go">Deploy</button></div>
-    `, { back: () => this.closeModal(), go: () => this.enterDeploy() });
+    `, { back: () => this.closeModal(), go: () => this.enterDeploy(), ...Object.fromEntries(dares.map((d) => [`dare-${d.id}`, toggle(d.id)])) });
   }
 
   enterDeploy() {
@@ -616,7 +691,7 @@ export class App {
     for (const id of s.died) rows.push(`<tr><td>${esc(name(id))}</td><td class="loss">Dead. Gone for good.</td></tr>`);
     for (const id of s.taken ?? []) rows.push(`<tr><td>${esc(name(id))}</td><td class="loss">Taken alive. ${s.attack < 5 ? 'Something out there keeps them: you will get a chance to bring them back.' : 'No one has seen them since.'}</td></tr>`);
     for (const id of s.freed ?? []) rows.push(`<tr><td>${esc(name(id))}</td><td class="good">Found alive in the nest. Home again.</td></tr>`);
-    if (s.attack === 5 && s.outcome !== 'held') rows.push('<tr><td>The ship</td><td class="loss">Its spores hide the valley from above. The ship needs 2 more turns to find you.</td></tr>');
+    if (s.attack === 5 && s.outcome !== 'held') rows.push('<tr><td>The ship</td><td class="loss">Its spores hide you from above. The ship needs 2 more turns to find you.</td></tr>');
     for (const sc of s.newScars) {
       const col = this.c.colonists.find((x) => x.id === sc.colonistId)!;
       const extra = col.retired ? ' The same wound twice. They will not fight again.' : '';
@@ -632,6 +707,12 @@ export class App {
     }
     if (s.storesLost) rows.push(`<tr><td>Stores</td><td class="loss">${s.storesLost} lost with the habitat, for good.</td></tr>`);
     if (s.cargo) rows.push(`<tr><td>Cargo</td><td>Brought in ${s.cargo} stores from the pods outside.</td></tr>`);
+    if (s.dare) {
+      const d = DARES[s.dare.id];
+      rows.push(s.dare.kept
+        ? `<tr><td>Your dare</td><td class="good">${esc(d.name)}: kept (${esc(s.dare.count)}). ${esc(rewardText(d.reward))}.</td></tr>`
+        : `<tr><td>Your dare</td><td>${esc(d.name)}: not this time (${esc(s.dare.count)}).</td></tr>`);
+    }
     if (this.c.lastGrowth) rows.push(`<tr><td>The world</td><td>Thorn spread across ${this.c.lastGrowth} more tiles while you ${s.died.length ? 'buried the dead' : 'regrouped'}.</td></tr>`);
     if (s.attack === 1 && ((s.carried?.length ?? 0) > 0 || rebuilt.length)) {
       rows.push('<tr><td>Next time</td><td class="loss">That was the first mission. From mission 2 on, a colonist who bleeds out dies, and what they destroy stays destroyed.</td></tr>');
@@ -671,21 +752,25 @@ export class App {
     const hill = c.kills.some((k) => k.species === 'hill');
     const held = c.history.filter((h) => h.outcome === 'held' || h.outcome === 'withdrew').length;
     const all = aboard === c.colonists.length;
+    const dared = c.history.filter((h) => h.dare);
+    const kept = dared.filter((h) => h.dare!.kept).map((h) => DARES[h.dare!.id].name);
+    if (won) logWin(siteOf(c).id, !!c.remembers, kept.length);
     const title = won ? (all ? 'All four of you go home.' : `${aboard === 1 ? 'One' : aboard === 2 ? 'Two' : 'Three'} of you ${aboard === 1 ? 'goes' : 'go'} home.`)
       : result === 'stranded' ? 'The ship flies on.' : 'The colony fell.';
     const quiet = won
       ? (hill
-        ? 'From the window the hill is only a hill, with the river going round it. No one will build here again. You are not sure who won, but you are leaving, and it is letting you.'
-        : 'From the window you can see it standing by the river, looking up, until the clouds close. It never wanted you dead. It wanted you gone.')
+        ? `From the window the hill is only a hill, with the ${siteOf(c).water} ${siteOf(c).water === 'river' ? 'going round it' : 'at its foot'}. No one will build here again. You are not sure who won, but you are leaving, and it is letting you.`
+        : `From the window you can see it standing by the ${siteOf(c).water}, looking up, until the clouds close. It never wanted you dead. It wanted you gone.`)
       : result === 'stranded'
-        ? 'The beacon is dark, and no one up there knows you are alive. But you are. There are seeds in the crates, and the river has fish that are nearly fish. You begin again.'
+        ? `The beacon is dark, and no one up there knows you are alive. But you are. There are seeds in the crates, and the ${siteOf(c).water} has fish that are nearly fish. You begin again.`
         : 'No one is left. The growth closes over the landing site.';
     this.modal(`
-      <div class="kicker">${won ? 'The end · the campaign is won' : 'The end'}</div>
+      <div class="kicker">${won ? 'The end · the campaign is won' : 'The end'} · ${esc(siteOf(c).name)}${c.remembers ? ', and the world remembered' : ''}</div>
       <h2>${title}</h2>
       <p class="quiet">${quiet}</p>
       <table>${rows.join('')}
         <tr><td>Missions held</td><td>${held} of ${c.totalAttacks}</td></tr>
+        ${dared.length ? `<tr><td>Dares kept</td><td>${dared.filter((h) => h.dare!.kept).length} of ${dared.length}${kept.length ? `: ${esc(kept.join(', '))}` : ''}</td></tr>` : ''}
         <tr><td>Standing</td><td>${standing.join(', ') || 'Nothing.'}</td></tr>
         <tr><td>Lost</td><td>${lost.join(', ') || 'Nothing.'}</td></tr>
         <tr><td>What the world became</td><td>${changes.join(', ') || 'Unchanged.'}</td></tr>
@@ -888,7 +973,7 @@ export class App {
       this.modal(`
         <h2>Drop the ${esc(name.toLowerCase())} here?</h2>
         <p>Dropping is irreversible. It stays where it lands for the rest of the campaign, and the world will notice something new.</p>
-        <p class="muted">${kind === 'beacon' ? 'It costs nothing. In the next mission everything comes for it: choose a place you can defend, far from the red sign.' : `Costs ${BUILDINGS[kind].cost} stores.`}</p>
+        <p class="muted">${kind === 'beacon' ? `${this.beaconFrom(t)} It costs nothing. In the next mission everything comes for it: choose a place you can defend, far from the red sign.` : `Costs ${BUILDINGS[kind].cost} stores.`}</p>
         <div class="actions"><button class="btn" data-act="no">Not yet</button><button class="btn primary" data-act="yes">Drop it</button></div>
       `, {
         yes: () => {
@@ -903,6 +988,16 @@ export class App {
         no: () => this.closeModal(),
       });
     }
+  }
+
+  /** Where the Hill would come from, and how near it would start, with the beacon on this tile. */
+  private beaconFrom(t: Vec): string {
+    const c = structuredClone(this.c);
+    const b = dropBuilding(c, 'beacon', t);
+    if (!b) return '';
+    const p = predictFirstWave(c);
+    const far = Math.round(Math.hypot(p.at.x - t.x, p.at.y - t.y));
+    return `Here, the Walking Hill comes from <b>${esc(c.map.approaches.find((a) => a.id === p.approach)!.name)}</b>, and starts <b>${far} tiles</b> away.${far <= 10 ? ' That is very near.' : far >= 14 ? ' That is a long walk for it.' : ''}`;
   }
 
   private clickDeploy(t: Vec) {
@@ -1765,17 +1860,26 @@ export class App {
         <div class="kicker">Mission ${b.attack} of ${c.totalAttacks} · deployment</div>
         <div class="main">${esc(this.missionText(b.attack, missionDef(b.attack).order))}</div>${meter}
         <div class="row"><span>Waves on turns</span><b>${b.waves.map((w) => w.turn).join(', ')}</b></div>
-        <div class="row"><span>Place everyone inside the dashed line</span></div>`;
+        ${this.dareRow()}<div class="row"><span>Place everyone inside the dashed line</span></div>`;
       return;
     }
     const nw = nextWave(b);
     const left = b.creatures.filter((k) => k.alive).length;
     el.innerHTML = `
       <div class="kicker">Mission ${b.attack} of ${c.totalAttacks} · turn ${b.turn}</div>
-      <div class="main">${esc(this.missionText(b.attack, missionDef(b.attack).order))}</div>${meter}${this.goalRows()}
+      <div class="main">${esc(this.missionText(b.attack, missionDef(b.attack).order))}</div>${meter}${this.goalRows()}${this.dareRow()}
       <div class="row"><span>${b.phase === 'enemy' ? 'The world moves' : 'Your move'}</span><b>${left} hostile${left === 1 ? '' : 's'} left</b></div>
       <div class="row wave"><span>${nw ? `Next wave: turn ${nw.turn}` : 'No more waves'}</span><b>${nw ? `${nw.creatureIds.length} incoming` : ''}</b></div>
       ${nw ? `<div class="row"><span>${waveRevealed(b, nw) ? `From ${esc(this.c.map.approaches.find((a) => a.id === nw.approach)!.name)}` : 'Approach shown one turn before it arrives'}</span></div>` : ''}`;
+  }
+
+  /** The dare taken on, what it asks for, and how it stands. */
+  private dareRow(): string {
+    const b = this.c.battle!;
+    const d = dareState(this.c, b);
+    if (!d || !b.dare) return '';
+    const mark = d.state === 'kept' ? '✓ ' : d.state === 'broken' ? '✗ ' : '';
+    return `<div class="row dare-row ${d.state}" title="${esc(DARES[b.dare].text)}"><span>Dare · ${esc(DARES[b.dare].name)}</span><b>${mark}${esc(d.count)}</b></div><div class="row dare-what"><span>${esc(DARES[b.dare].text)}</span></div>`;
   }
 
   /** The mission's own counters: turns to go, the nest, who is left, the hill's knees. */

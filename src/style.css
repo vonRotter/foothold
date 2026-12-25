@@ -265,6 +265,34 @@ kbd { font: 12px var(--mono); color: var(--muted); }
 .padlegend .pk { color: var(--tac); font: 600 12px var(--mono); text-align: right; }
 
 /* ---------------------------------------------------------------- the longer campaign */
+.dares { margin: 10px 0; }
+.dares .kicker { color: var(--colony); margin-bottom: 6px; }
+.darelist { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.dare { display: grid; align-content: start; grid-template-columns: auto 1fr; gap: 1px 8px; text-align: left; padding: 8px 12px; border: 1px dashed var(--line-strong); background: transparent; color: var(--text); font: inherit; cursor: pointer; }
+.dare::before { content: '☐'; grid-row: 1 / span 3; font-size: 20px; line-height: 1; color: var(--muted); }
+.dare span { color: var(--muted); font-size: 14px; }
+.dare em { color: var(--colony); font-style: normal; font-size: 14px; font-weight: 600; }
+.dare:hover, .dare:focus-visible { border-color: var(--colony); outline: none; }
+.dare.on { border-style: solid; border-color: var(--colony); background: rgba(224, 122, 46, 0.2); }
+.dare.on::before { content: '☑'; color: var(--colony); }
+.dare.wide { width: 100%; }
+.mbox.sitebox { width: min(900px, calc(100vw - 32px)); }
+.sites { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin: 10px 0 12px; }
+.site { display: flex; flex-direction: column; gap: 5px; text-align: left; padding: 10px; border: 1px solid var(--line-strong); background: transparent; color: var(--text); font: inherit; cursor: pointer; }
+.site canvas { width: 100%; aspect-ratio: 1; image-rendering: pixelated; opacity: 0.8; }
+.site b { font-size: 17px; }
+.site span { color: var(--muted); font-size: 14px; line-height: 1.35; }
+.site .plays { color: var(--text); }
+.site em { color: var(--good); font-style: normal; font-size: 13px; }
+.site:hover, .site:focus-visible { border-color: var(--colony); outline: none; }
+.site.on { border-color: var(--colony); background: rgba(224, 122, 46, 0.16); box-shadow: 0 0 0 2px var(--colony); }
+.site.on canvas { opacity: 1; }
+@media (max-width: 700px) { .sites { grid-template-columns: 1fr; } .site canvas { max-width: 180px; } }
+.dare-row { margin-top: 4px; border-top: 1px solid var(--line); padding-top: 4px; }
+.dare-row.kept b { color: var(--good); }
+.dare-row.broken b { color: var(--muted); }
+.dare-what span { color: var(--muted); font-size: 12px; }
+@media (max-width: 560px) { .darelist { grid-template-columns: 1fr; } }
 .meet { display: flex; gap: 14px; align-items: center; border: 1px solid var(--world-deep); background: rgba(208, 84, 154, 0.09); padding: 10px 14px; margin: 10px 0; }
 .meet .mug { color: var(--world); flex: none; }
 .meet .mug .icon { width: 58px; height: 58px; }

@@ -1,3 +1,5 @@
+import type { SiteId } from '../sim/types';
+
 import { int, makeRng } from '../sim/rng';
 
 // Two visual languages. Human things: straight lines, right angles, warm whites and
@@ -63,3 +65,10 @@ export function lookOf(portraitSeed: number): { skin: string; hair: string } {
   const hair = HAIR[int(r, HAIR.length)];
   return { skin, hair };
 }
+
+/** The ground of each landing site, low to high: the valley's own, a wetter green by the river, and dark earth in the thicket. */
+export const SITE_GROUND: Record<SiteId, number[]> = {
+  valley: [PAL.ground, PAL.groundHigh, PAL.groundTop, PAL.groundPeak],
+  island: [0x6f7750, 0x7f8458, 0x908f64, 0x9c9a72],
+  thicket: [0x6b5647, 0x7b6652, 0x8a775f, 0x98876c],
+};

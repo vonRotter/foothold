@@ -38,7 +38,10 @@ export interface GameMap {
   approaches: Approach[];
 }
 
-export type ApproachId = 'ravine' | 'ridge' | 'forest' | 'ford';
+export type ApproachId = 'ravine' | 'ridge' | 'forest' | 'ford' | 'north' | 'east' | 'south' | 'west';
+
+/** Where the colony has landed (sites.ts). */
+export type SiteId = 'valley' | 'island' | 'thicket';
 
 export interface Approach {
   id: ApproachId;
@@ -110,7 +113,12 @@ export type PerkId =
 export interface PerkOffer {
   colonistId: string | null;
   options: [PerkId, PerkId];
+  /** Earned with a dare: two different colonists' second lessons. Each goes to `to[i]`. */
+  to?: [string, string];
 }
+
+/** Something harder, taken on by choice before a mission (dares.ts). */
+export type DareId = 'heads' | 'watch' | 'blast' | 'unhurt' | 'whole' | 'pack' | 'everyone' | 'herd' | 'grounded' | 'choir' | 'quick' | 'giant' | 'aboard';
 
 // ---------------------------------------------------------------- creatures
 
@@ -142,6 +150,8 @@ export interface KillRecord {
   position: PositionBucket;
   time: TimeBucket;
   by: string; // colonist id
+  /** Shot on Overwatch. */
+  watch?: boolean;
 }
 
 export interface Adaptation {
@@ -208,6 +218,7 @@ export interface KillSource {
   weapon: WeaponCategory;
   part: BodyPart | null;
   position: PositionBucket;
+  watch?: boolean;
 }
 
 export interface UnitState {
@@ -302,6 +313,10 @@ export interface Battle {
   taken: string[];
   /** Colonists brought home from the nest in this mission. */
   freed: string[];
+  /** The dare taken on for this mission. */
+  dare?: DareId | null;
+  /** A Skimmer has had someone in its claws in this mission. */
+  lifted?: boolean;
 }
 
 export interface Wave {
@@ -342,6 +357,10 @@ export interface BuildPhase {
 
 export interface Campaign {
   seed: number;
+  /** Left out in saves from before there was a choice: the valley. */
+  site?: SiteId;
+  /** The harder landing: the world began with two answers to how people fight. */
+  remembers?: boolean;
   rng: Rng;
   map: GameMap;
   buildings: Building[];
@@ -363,6 +382,10 @@ export interface Campaign {
   pods: Pod[];
   /** A choice of what to learn that has not been made yet. */
   offer?: PerkOffer | null;
+  /** The dare taken on for the mission being prepared. */
+  dare?: DareId | null;
+  /** Extra lessons earned with dares, and not yet learned. */
+  owed?: number;
   /** The help the player has asked for in the settings: easier shots, longer to save the downed. */
   help?: boolean;
 }
@@ -399,4 +422,6 @@ export interface AttackSummary {
   taken?: string[];
   /** Brought home from the nest in this mission. */
   freed?: string[];
+  /** The dare taken on, and whether it was kept. */
+  dare?: { id: DareId; kept: boolean; count: string } | null;
 }

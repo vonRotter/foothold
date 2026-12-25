@@ -5,7 +5,8 @@ import { CENTER, COLONY_RADIUS, MAP_SIZE, chebyshev, inBounds, tileAt } from '..
 import type { Building, Campaign, Creature, Vec } from '../sim/types';
 import type { Sky } from '../sim/data';
 import { hears, nestTiles } from '../sim/combat';
-import { PAL, lookOf } from './palette';
+import { PAL, SITE_GROUND, lookOf } from './palette';
+import { siteOf } from '../sim/sites';
 import { WORLD_TIME, instanced, modelObject, type Assets, type FileKey, type Model, type Treatment } from './assets';
 import { BEYOND, Beyond } from './beyond';
 import { SURFACE, groundMaterial, groundPicture, grassTufts, spores } from './look';
@@ -517,6 +518,7 @@ export class Scene3D {
     const banks: THREE.Matrix4[] = [];
     const corners: THREE.Matrix4[] = [];
     // Model placements, grouped per model so each becomes a few instanced meshes.
+    const ground = SITE_GROUND[siteOf(c).id];
     const buckets = new Map<Model, THREE.Matrix4[]>();
     const A = this.assets;
     const model = (k: FileKey, t: Treatment = 'none', v = 0) => A?.get(k, t, v) ?? null;
@@ -548,12 +550,12 @@ export class Scene3D {
         else if (t.burned) col.setHex(PAL.burned);
         else if (t.base === 'sand') col.setHex(PAL.sand);
         else if (t.base === 'pad') col.setHex(PAL.pad);
-        else col.setHex([PAL.ground, PAL.groundHigh, PAL.groundTop, PAL.groundPeak][t.elevation] ?? PAL.groundPeak);
+        else col.setHex(ground[t.elevation] ?? ground[3]);
         // Cliff edges read darker, like exposed stone.
         const drop = Math.max(lowerBy(x + 1, y, t.elevation), lowerBy(x - 1, y, t.elevation), lowerBy(x, y + 1, t.elevation), lowerBy(x, y - 1, t.elevation));
         if (drop >= 2 && t.base !== 'water' && t.base !== 'ford') col.lerp(new THREE.Color(PAL.cliff), 0.45);
         // The shader blends every kind of ground but the pad, which keeps its own edge.
-        colours[i] = t.base === 'pad' ? new THREE.Color(PAL.ground) : col.clone();
+        colours[i] = t.base === 'pad' ? new THREE.Color(ground[0]) : col.clone();
         tiles.setColorAt(i, t.base === 'pad' ? col : new THREE.Color(1, 1, 1));
         surf[i] = t.base === 'pad' ? SURFACE.pad : t.base === 'water' || t.base === 'ford' ? SURFACE.bed : SURFACE.natural;
         if (t.base === 'ground' && !t.structure && !t.buildingId && !t.growth && !t.burned && !t.rubble) {

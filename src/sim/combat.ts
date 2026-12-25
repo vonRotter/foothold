@@ -45,6 +45,8 @@ import {
   missionDef,
   type WaveDef,
 } from './data';
+import { withDare } from './dares';
+import { siteOf } from './sites';
 import { chooseIntent, goalTiles, nestSite, rankApproaches } from './mind';
 import {
   CENTER,
@@ -471,6 +473,8 @@ export function startBattle(c: Campaign): Battle {
     nest,
     taken: [],
     freed: [],
+    dare: c.dare ?? null,
+    lifted: false,
   };
   c.battle = b;
   return b;
@@ -481,7 +485,7 @@ export function startBattle(c: Campaign): Battle {
  * the result is shown to the player before the attack starts. Kills never change it.
  */
 export function waveSchedule(c: Campaign, attack = c.attack): WaveDef[] {
-  return missionDef(attack).waves.map((w, i) => {
+  return withDare(missionDef(attack).waves, attack === c.attack ? c.dare : null).map((w, i) => {
     let turn = w.turn;
     if (i > 0 && has(c, 'staggered')) turn += i;
     if (i > 0 && has(c, 'surge')) turn = Math.max(1, turn - 1);
@@ -647,7 +651,7 @@ export function moveProblem(c: Campaign, id: string, to: Vec): string | null {
   if (range.walk.some((p) => samePos(p, to)) || range.dash.some((p) => samePos(p, to))) return null;
   if (col.scars.includes('shell_shock') && liveCreatures(b).some((k) => !k.burrowed && adjacent(nearestBody(k, to), to))) return `Shell shock: ${who} will not stop next to a creature.`;
   // The river between: say so, and where to cross.
-  if (lineTiles(u.pos, to).some((p) => tileAt(c.map, p.x, p.y).base === 'water')) return `Out of reach: the river is in the way. ${fordAdvice(c, u.pos)}`;
+  if (lineTiles(u.pos, to).some((p) => tileAt(c.map, p.x, p.y).base === 'water')) return `Out of reach: the ${siteOf(c).water} is in the way. ${fordAdvice(c, u.pos)}`;
   if (u.actions === 1) return `Out of reach with one action left. ${who} can only use the blue tiles now.`;
   if (!unitStats(col).canDash) return `Out of reach. Burned lungs: ${who} cannot dash, so only the blue tiles are in reach.`;
   return 'Out of reach. Blue tiles cost one action; yellow tiles cost both.';
@@ -659,7 +663,7 @@ export function fordAdvice(c: Campaign, from: Vec): string {
   for (let y = 0; y < c.map.h; y++)
     for (let x = 0; x < c.map.w; x++)
       if (tileAt(c.map, x, y).base === 'ford' && (!best || dist(from, { x, y }) < dist(from, best))) best = { x, y };
-  if (!best) return '';
+  if (!best) return 'Go around it.';
   const dx = best.x - from.x;
   const dy = best.y - from.y;
   const ns = Math.abs(dy) >= Math.max(1, Math.abs(dx) / 2) ? (dy < 0 ? 'north' : 'south') : '';
@@ -905,7 +909,7 @@ function resolveShot(c: Campaign, out: Out, id: string, weapon: WeaponId, target
   out.log(`${who}${reaction ? ' (overwatch)' : ''} hits the ${what}'s ${PARTS[part].name.toLowerCase()}. ${bd.chance}% — rolled ${roll}.`, 'colony');
   noticeWeapon(c, out, weapon);
   if (part === 'torso' && has(c, 'torso_plates')) notice(c, out, 'torso_plates');
-  const source: KillSource = { colonistId: id, weapon: w.category, part, position: positionBucket(c, u.pos, nearestBody(k, u.pos)) };
+  const source: KillSource = { colonistId: id, weapon: w.category, part, position: positionBucket(c, u.pos, nearestBody(k, u.pos)), ...(reaction ? { watch: true } : {}) };
   const legs = part === 'legs' && !has(c, 'leg_plates');
   if (legs && k.species !== 'hill') k.slowed = true;
   if (part === 'sense' && !has(c, 'hooded_senses')) k.blinded = 2;
@@ -1203,6 +1207,7 @@ function damageCreature(c: Campaign, out: Out, k: Creature, amount: number, sour
     position: source.position,
     time: b.turn <= EARLY_TURNS ? 'early' : 'late',
     by: source.colonistId,
+    ...(source.watch ? { watch: true } : {}),
   });
   out.push({ t: 'death', id: k.id });
   out.log(k.species === 'hill' ? 'The Walking Hill lies down. It is only a hill again.' : `The ${SPECIES[k.species].name.toLowerCase()} dies.`, 'colony');
@@ -1925,6 +1930,7 @@ function actSkimmer(c: Campaign, out: Out, k: Creature) {
     const who = nameOf(c, prey.colonistId);
     if (!hit) return out.log(`A skimmer grabs for ${who} and misses. ${SNATCH_CHANCE}% — rolled ${roll}.`, 'world');
     k.carrying = prey.colonistId;
+    b.lifted = true;
     prey.carriedBy = k.id;
     prey.overwatch = false;
     prey.actions = 0;
@@ -2215,7 +2221,7 @@ function finish(c: Campaign, out: Out, outcome: NonNullable<Battle['outcome']>):
     outcome === 'held' && b.goal.kind === 'sunrise' && liveCreatures(b).length ? 'The sun comes up. They stop where they stand, turn, and walk away.'
     : outcome === 'held' && b.goal.kind === 'nest' ? 'The nest is ash. What was guarding it scatters.'
     : outcome === 'held' && b.goal.kind === 'ship' ? (hillDown ? 'With the hill down, the rest of them scatter. The ship comes down through the clouds.' : 'The ship comes down through the clouds. The hill stops, and looks up.')
-    : outcome === 'intent_reached' && b.goal.kind === 'nest' ? 'The nest bursts. Spores roll over the whole valley.'
+    : outcome === 'intent_reached' && b.goal.kind === 'nest' ? 'The nest bursts. Spores roll over everything.'
     : outcome === 'intent_reached' && b.goal.kind === 'people' ? 'They have what they came for. The rest fly off.'
     : outcome === 'intent_reached' && b.goal.kind === 'ship' ? 'The beacon goes dark. High above, the ship turns away.'
     : null;

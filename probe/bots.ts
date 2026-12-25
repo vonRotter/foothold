@@ -433,7 +433,10 @@ function play(c: Campaign, id: string, S: Sense) {
 
 // ---------------------------------------------------------------- between missions
 
-/** The beacon has to be put down before the last mission: near the middle, without much thought. */
+/**
+ * The beacon has to be put down before the last mission. Without much thought: near the middle.
+ * With an eye for what the dialog says (`clever`): where the Hill would start furthest away.
+ */
 export function putBeacon(c: Campaign, clever = false) {
   if (!beaconDue(c) || c.buildings.some((b) => b.kind === 'beacon')) return;
   const spots: Vec[] = [];
@@ -441,13 +444,13 @@ export function putBeacon(c: Campaign, clever = false) {
   spots.sort((p, q) => dist(p, CENTER) - dist(q, CENTER));
   let best = spots[0];
   if (clever) {
-    // Far from every way in, and with the habitat between it and the shortest one if there is a choice.
-    let score = -Infinity;
-    for (const p of spots) {
-      const ways = c.map.approaches.map((a) => dist(a.entry[Math.floor(a.entry.length / 2)], p)).sort((x, y) => x - y);
-      const s = ways[0] + ways[1] * 0.3 - dist(p, CENTER) * 0.2;
-      if (s > score) {
-        score = s;
+    let far = -Infinity;
+    for (const p of spots.filter((q) => dist(q, CENTER) <= 4)) {
+      const t = structuredClone(c);
+      if (!dropBuilding(t, 'beacon', p)) continue;
+      const d = dist(predictFirstWave(t).at, p);
+      if (d > far) {
+        far = d;
         best = p;
       }
     }

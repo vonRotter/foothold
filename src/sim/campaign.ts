@@ -1,21 +1,35 @@
-// The campaign: one map, the same colonists, six attacks. Nothing resets.
+// The campaign: one landing site, the same colonists, six attacks. Nothing resets.
 // The game starts in a build phase; each mission is followed by another one.
 
 import { battleOf, clearNest, gentleMission } from './combat';
-import { BUILDINGS, REBUILT_HP_SHARE, COSTS, PERKS, PODS, REPAIR_HP, ROLES, ROSTER, SCAR_ORDER, START_STORES, STARTING_BASE, TOTAL_ATTACKS } from './data';
+import { ADAPTATIONS, BUILDINGS, REBUILT_HP_SHARE, COSTS, PERKS, REPAIR_HP, ROLES, ROSTER, SCAR_ORDER, START_STORES, STARTING_BASE, TOTAL_ATTACKS } from './data';
+import { DARES, dareState } from './dares';
 import { chooseAdaptation } from './mind';
 import { CENTER, COLONY_RADIUS, canPlaceBuilding, chebyshev, dist, inBounds, inColony, parseMap, placeBuilding, samePos, tileAt } from './map';
 import { makeRng, next, pick } from './rng';
-import type { AttackSummary, Building, BuildingKind, BuildPhase, Campaign, Colonist, Job, PerkId, PerkOffer, Placement, ScarId, StructureKind, Vec } from './types';
+import { SITES } from './sites';
+import type { AttackSummary, Building, BuildingKind, BuildPhase, Campaign, Colonist, Job, PerkId, PerkOffer, Placement, ScarId, SiteId, StructureKind, Vec } from './types';
 
-export function newCampaign(seed: number): Campaign {
-  const map = parseMap();
+/**
+ * What a world that remembers has already grown before the first landing: two answers of different
+ * kinds. They come from the seed, not from the campaign's own dice.
+ */
+function remembered(seed: number): Campaign['adaptations'] {
+  const rng = makeRng(Math.imul(seed, 31337) + 17);
+  const a = pick(rng, ADAPTATIONS);
+  const b = pick(rng, ADAPTATIONS.filter((x) => x.category !== a.category));
+  return [a, b].map((d) => ({ id: d.id, category: d.category, value: d.value, after: 0 }));
+}
+
+export function newCampaign(seed: number, site: SiteId = 'valley', remembers = false): Campaign {
+  const ground = SITES[site];
+  const map = parseMap(ground);
   const h = STARTING_BASE.habitat;
   // A concrete apron around the habitat.
   for (let y = h.y - 2; y <= h.y + 4; y++) for (let x = h.x - 2; x <= h.x + 4; x++) tileAt(map, x, y).base = 'pad';
   const habitat: Building = { id: 'habitat', kind: 'habitat', pos: { ...h }, size: 3, hp: BUILDINGS.habitat.hp, maxHp: BUILDINGS.habitat.hp, destroyed: false, droppedAfter: 0 };
   placeBuilding(map, habitat);
-  for (const st of STARTING_BASE.structures) tileAt(map, st.x, st.y).structure = { kind: st.kind, overgrowth: 0 };
+  for (const st of ground.structures) tileAt(map, st.x, st.y).structure = { kind: st.kind, overgrowth: 0 };
   const colonists: Colonist[] = ROSTER.map((r, i) => ({
     id: r.id,
     name: r.name,
@@ -32,6 +46,8 @@ export function newCampaign(seed: number): Campaign {
   }));
   const c: Campaign = {
     seed,
+    site,
+    remembers,
     rng: makeRng(seed),
     map,
     buildings: [habitat],
@@ -40,14 +56,14 @@ export function newCampaign(seed: number): Campaign {
     salvage: 0,
     attack: 1,
     totalAttacks: TOTAL_ATTACKS,
-    adaptations: [],
+    adaptations: remembers ? remembered(seed) : [],
     kills: [],
     battle: null,
     nextIntent: null,
     build: null,
     history: [],
     lastGrowth: 0,
-    pods: startingPods(),
+    pods: startingPods(site),
     offer: null,
     help: false,
   };
@@ -56,8 +72,8 @@ export function newCampaign(seed: number): Campaign {
 }
 
 /** The cargo pods as they lie after landing, none taken yet. */
-export function startingPods(): Campaign['pods'] {
-  return PODS.map((p) => ({ ...p, pos: { ...p.pos }, taken: false }));
+export function startingPods(site: SiteId = 'valley'): Campaign['pods'] {
+  return SITES[site].pods.map((p) => ({ ...p, pos: { ...p.pos }, taken: false }));
 }
 
 // ---------------------------------------------------------------- after an attack
@@ -86,7 +102,16 @@ export function concludeAttack(c: Campaign): AttackSummary {
     storesLost: b.storesLost ?? 0,
     taken: [...b.taken],
     freed: [...b.freed],
+    dare: null,
   };
+  const dare = dareState(c, b);
+  if (dare && b.dare) {
+    const kept = dare.state === 'kept';
+    summary.dare = { id: b.dare, kept, count: dare.count };
+    const pay = DARES[b.dare].reward;
+    if (kept && pay.kind === 'stores') c.stores += pay.stores;
+    if (kept && pay.kind === 'lesson') c.owed = (c.owed ?? 0) + 1;
+  }
   const gentle = gentleMission(b.attack);
 
   // Everyone who died during the battle.
@@ -143,7 +168,7 @@ export function concludeAttack(c: Campaign): AttackSummary {
   c.history.push(summary);
   c.lastGrowth = growWorld(c);
   if (!campaignOver(c)) {
-    c.offer = nextOffer(c);
+    c.offer = nextOffer(c) ?? owedOffer(c);
     startBuildPhase(c);
   }
   return summary;
@@ -166,10 +191,35 @@ export function nextOffer(c: Campaign): PerkOffer | null {
   return c.colonists.some((x) => squad.some((p) => x.perks?.includes(p))) ? null : { colonistId: null, options: squad };
 }
 
+/**
+ * The extra lesson a kept dare has earned: what two colonists passed by the first time. Nothing if
+ * fewer than two of them have learned anything yet, or are still here (the lesson stays owed).
+ */
+export function owedOffer(c: Campaign): PerkOffer | null {
+  if (!c.owed) return null;
+  const open: { who: string; perk: PerkId }[] = [];
+  for (const col of c.colonists) {
+    if (col.status !== 'active' || col.retired || !col.perks?.length) continue;
+    const perk = Object.values(PERKS).find((p) => p.role === col.role && !col.perks?.includes(p.id));
+    if (perk) open.push({ who: col.id, perk: perk.id });
+  }
+  const first = open[0];
+  const second = open.find((x) => x.perk !== first.perk);
+  if (!second) return null;
+  c.owed -= 1;
+  return { colonistId: null, options: [first.perk, second.perk], to: [first.who, second.who] };
+}
+
 /** Take one of the two things on offer. False if it is not on offer. */
 export function learn(c: Campaign, perk: PerkId): boolean {
   const o = c.offer;
   if (!o || !o.options.includes(perk)) return false;
+  if (o.to) {
+    const col = c.colonists.find((x) => x.id === o.to![o.options.indexOf(perk)]);
+    if (col) col.perks = [...(col.perks ?? []), perk];
+    c.offer = owedOffer(c);
+    return true;
+  }
   for (const col of c.colonists) {
     if (o.colonistId ? col.id !== o.colonistId : col.status === 'dead') continue;
     col.perks = [...(col.perks ?? []), perk];
@@ -178,7 +228,7 @@ export function learn(c: Campaign, perk: PerkId): boolean {
       if (col.status === 'active') col.hp += 2;
     }
   }
-  c.offer = null;
+  c.offer = owedOffer(c);
   return true;
 }
 
@@ -275,6 +325,7 @@ export function startBuildPhase(c: Campaign): void {
   }
   c.build = { jobs, spent: 0, placed: [] };
   c.battle = null;
+  c.dare = null;
   // During the build phase, `attack` already names the mission being prepared for.
   c.attack = c.history.length + 1;
 }

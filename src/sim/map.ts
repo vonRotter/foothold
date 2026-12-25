@@ -1,6 +1,6 @@
 import type { Approach, Building, CoverLevel, GameMap, Tile, Vec } from './types';
 
-// The one map. Hand-built, 48×48, north at the top. Two layers of the same size.
+// The valley, the first landing site (the others are in sites.ts). Hand-built, 48×48, north at the top. Two layers of the same size.
 //
 // Height, 0–3. A step of 1 is a slope (costs a move); a step of 2 or more is a cliff
 // (cannot be crossed, and gives full cover against shots from below).
@@ -131,9 +131,11 @@ const APPROACHES: Approach[] = [
   { id: 'ford', name: 'the southern ford', entry: range(26, 30).map((x) => ({ x, y: 47 })) },
 ];
 
-export function parseMap(): GameMap {
-  const hRows = HEIGHT.trim().split('\n');
-  const fRows = FEATURES.trim().split('\n');
+export const VALLEY = { height: HEIGHT, features: FEATURES, approaches: APPROACHES };
+
+export function parseMap(from: { height: string; features: string; approaches: Approach[] } = VALLEY): GameMap {
+  const hRows = from.height.trim().split('\n');
+  const fRows = from.features.trim().split('\n');
   if (hRows.length !== MAP_SIZE || fRows.length !== MAP_SIZE) throw new Error('map layers must be 48 rows');
   const tiles: Tile[] = [];
   for (let y = 0; y < MAP_SIZE; y++) {
@@ -153,14 +155,14 @@ export function parseMap(): GameMap {
       tiles.push(t);
     }
   }
-  for (const ap of APPROACHES) {
+  for (const ap of from.approaches) {
     for (const p of ap.entry) {
       const t = tiles[p.y * MAP_SIZE + p.x];
       if (t.base !== 'sand') t.base = 'ground';
       t.growth = false;
     }
   }
-  return { w: MAP_SIZE, h: MAP_SIZE, tiles, approaches: APPROACHES.map((a) => ({ ...a, entry: a.entry.map((p) => ({ ...p })) })) };
+  return { w: MAP_SIZE, h: MAP_SIZE, tiles, approaches: from.approaches.map((a) => ({ ...a, entry: a.entry.map((p) => ({ ...p })) })) };
 }
 
 export function inBounds(map: GameMap, x: number, y: number): boolean {

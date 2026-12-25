@@ -4,16 +4,19 @@
 // SEEDS=20 npm run probe for a quicker look.
 import { describe, it } from 'vitest';
 import { campaignOver, concludeAttack, finishBuildPhase, newCampaign, nextOffer, repairBuilding } from '../src/sim/campaign';
-import type { Campaign } from '../src/sim/types';
+import type { Campaign, DareId, SiteId } from '../src/sim/types';
+import { DARES, dareState, rewardText } from '../src/sim/dares';
 import { average, built, carefulBuild, guard, pickPerk, putBeacon, resetBuilt, resetTally, sensible, stationary, tally, type Bot } from './bots';
 
 const ENV = (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env ?? {};
 const SEEDS = Number(ENV.SEEDS) || 50;
 /** MISSION=5 npm run probe -- -t habits: only that mission. */
 const ONLY = (n: number) => !ENV.MISSION || Number(ENV.MISSION) === n;
+/** SITE=island npm run probe: on that landing site. */
+const SITE = (ENV.SITE ?? 'valley') as SiteId;
 const MISSIONS = [1, 2, 3, 4, 5, 6];
 
-function run(name: string, bot: Bot, between: (c: Campaign) => void, perk: (seed: number, n: number) => 0 | 1 | null = (s, n) => (((s >> (n % 3)) & 1) as 0 | 1)) {
+function run(name: string, bot: Bot, between: (c: Campaign) => void, perk: (seed: number, n: number) => 0 | 1 | null = (s, n) => (((s >> (n % 3)) & 1) as 0 | 1), far = false) {
   const held: Record<number, number> = {};
   const played: Record<number, number> = {};
   const length: Record<number, number> = {};
@@ -23,12 +26,12 @@ function run(name: string, bot: Bot, between: (c: Campaign) => void, perk: (seed
   let taken = 0;
   let freed = 0;
   for (let s = 1; s <= SEEDS; s++) {
-    const c = newCampaign(s);
+    const c = newCampaign(s, SITE);
     while (!campaignOver(c)) {
       const p = perk(s, c.history.length);
       if (p !== null) pickPerk(c, p);
       c.offer = null;
-      putBeacon(c);
+      putBeacon(c, far);
       between(c);
       finishBuildPhase(c);
       bot(c);
@@ -61,15 +64,16 @@ const GROWN = [
 ] as const;
 
 /** One mission on its own, from a colony that has come this far without losses. */
-function mission(n: number, name: string, bot: Bot, learned = false, seeds = SEEDS) {
+function mission(n: number, name: string, bot: Bot, learned = false, seeds = SEEDS, dare: DareId | null = null) {
   let held = 0;
   let down = 0;
   let taken = 0;
   let hp = 0;
   let turnsN = 0;
   let left = 0;
+  let kept = 0;
   for (let s = 1; s <= seeds; s++) {
-    const c = newCampaign(s);
+    const c = newCampaign(s, SITE);
     // As if the missions before it had been held, with two walls' worth of stores each.
     for (let a = 1; a < n; a++) {
       c.history.push({ attack: a, outcome: 'held', intent: { kind: 'colonists', reason: '' }, kills: 0, creatures: 0, downed: [], died: [], newScars: [], adaptation: null });
@@ -84,9 +88,11 @@ function mission(n: number, name: string, bot: Bot, learned = false, seeds = SEE
     c.stores = 6 + 4 * (n - 1);
     putBeacon(c);
     carefulBuild(c);
+    c.dare = dare;
     finishBuildPhase(c);
     bot(c);
     const b = c.battle!;
+    if (dareState(c, b)?.state === 'kept') kept += 1;
     const start = b.startCount;
     turnsN += b.turn;
     if (b.outcome === 'held' || b.outcome === 'withdrew') held += 1;
@@ -99,7 +105,7 @@ function mission(n: number, name: string, bot: Bot, learned = false, seeds = SEE
     down += b.units.filter((u) => u.everDowned).length + (start - b.units.length - b.taken.length);
     hp += c.colonists.reduce((q, x) => q + (x.status === 'active' ? x.hp : 0), 0);
   }
-  console.log(`  ${name.padEnd(58)} held ${String(held).padStart(2)}/${seeds} · down or dead ${(down / seeds).toFixed(2)} · taken ${(taken / seeds).toFixed(2)} · health left ${(hp / seeds).toFixed(1)} of 22${left ? ` · building ${(left / seeds).toFixed(0)}%` : ''} · ${(turnsN / seeds).toFixed(1)} turns`);
+  console.log(`  ${name.padEnd(58)} ${dare ? `kept ${String(kept).padStart(2)} · ` : ''}held ${String(held).padStart(2)}/${seeds} · down or dead ${(down / seeds).toFixed(2)} · taken ${(taken / seeds).toFixed(2)} · health left ${(hp / seeds).toFixed(1)} of 22${left ? ` · building ${(left / seeds).toFixed(0)}%` : ''} · ${(turnsN / seeds).toFixed(1)} turns`);
 }
 
 describe('probe', () => {
@@ -110,7 +116,8 @@ describe('probe', () => {
       while (repairBuilding(c, 'habitat') === null);
     });
     resetBuilt();
-    run('plays with sense, builds, learns', sensible(), carefulBuild);
+    run('plays with sense, builds, learns, beacon near the middle', sensible(), carefulBuild);
+    run('the same, and the beacon where the Hill starts furthest away', sensible(), carefulBuild, undefined, true);
     const per = (xs: number[]) => xs.map((x) => (x / SEEDS).toFixed(1)).join(' / ');
     console.log(`  before missions 1 to 6: low walls built ${per(built.walls)} · stores left ${per(built.storesLeft)}`);
     // The same bot and builds, but every choice of what to learn is let go.
@@ -133,6 +140,12 @@ describe('probe', () => {
           ` · of all actions: shots at the body or head ${pct(t.shots - t.legs)}, at the legs ${pct(t.legs)}, thrown ${pct(t.thrown)}, overwatch ${pct(t.watch)}, nest fires ${pct(t.fires)}`,
       );
     }
+  }, 600000);
+
+  it('dares', () => {
+    console.log(`\nHow often a bot that does not know of the dare keeps it anyway (${SEEDS} seeds, one mission on its own)`);
+    for (const n of MISSIONS.filter(ONLY))
+      for (const d of Object.values(DARES).filter((x) => x.missions.includes(n))) mission(n, `mission ${n}, ${d.name} (${rewardText(d.reward)})`, sensible(), true, SEEDS, d.id);
   }, 600000);
 
   it('habits', () => {

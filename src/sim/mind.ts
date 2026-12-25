@@ -4,9 +4,10 @@
 // Every choice here is a fixed rule over data the player produced, so every choice
 // can be explained afterwards in one sentence.
 
-import { ADAPTATIONS, BUILDINGS, CATEGORY_ORDER, CATEGORY_VALUES, NEST_SITES, VALUE_LABEL, adaptationFor } from './data';
+import { ADAPTATIONS, BUILDINGS, CATEGORY_ORDER, CATEGORY_VALUES, VALUE_LABEL, adaptationFor } from './data';
 import { CENTER, buildingTiles, chebyshev, key, tileAt, touchesBuilding } from './map';
 import { canStand, reach } from './path';
+import { siteOf } from './sites';
 import type { Adaptation, ApproachId, Building, Campaign, Intent, KillCategory, KillRecord, Vec } from './types';
 
 export interface Tally {
@@ -176,8 +177,8 @@ export function goalTiles(c: Campaign, intent: Intent): Vec[] {
 
 /** Where the nest of mission 5 grows in this campaign, and which approach it lies on. */
 export function nestSite(c: Campaign): { pos: Vec; where: string; approach: ApproachId } {
-  const i = (Math.imul(c.seed, 2654435761) >>> 0) % NEST_SITES.length;
-  return { ...NEST_SITES[i], approach: (['ravine', 'ridge', 'ford'] as const)[i] };
+  const sites = siteOf(c).nests;
+  return { ...sites[(Math.imul(c.seed, 2654435761) >>> 0) % sites.length] };
 }
 
 /** Approaches ranked by how short the walk is from each to the intent. */

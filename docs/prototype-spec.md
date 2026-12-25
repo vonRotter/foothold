@@ -167,14 +167,50 @@ The settings have a **Help** choice, off unless the player turns it on: +15 on e
 
 ## 3. The map, the missions, and the build phase
 
-### 3.1 The map
+### 3.1 The valley
 
-48×48 tiles in two hand-authored layers (height 0–3 and features), in `src/sim/map.ts`.
+The first landing site. 48×48 tiles in two hand-authored layers (height 0–3 and features), in `src/sim/map.ts`.
 
 - **Height:** a step of 1 is a slope that costs an extra move. A step of 2 or more is a cliff: it cannot be crossed, it gives full cover to someone standing at its foot, and ground higher than both shooter and target blocks sight. A north plateau is cut by a ravine; an east plateau has a crest and one ramp down to the plain; south of the river are hills.
 - **River:** deep water blocks movement but not sight. It runs south down the west side and then east along the south, with two fords (shallow, +1 move, no cover). Rootcrawlers tunnel under it.
 - **Approaches:** the ravine (north), the ridge pass (east), the forest across the river (west, via the west ford), and the southern ford.
 - **The colony** may build and deploy within 10 tiles of the centre (a 21×21 area, shown as a dashed line). The starting base fills the middle: a 3×3 habitat on a concrete apron, three full walls, six low walls, and four cargo crates, which act as vaultable half cover. The rest of the area is room to grow.
+
+### 3.1b The other landing sites
+
+Same rules, same missions, same colony area and habitat; other ground (`src/sim/sites.ts`). Each has four ways in, three places a nest can grow, four cargo pods outside the colony (11 or 12 stores in all), and its own starting walls. The first time someone plays, *Land* goes to the valley, with the others one button away. After that the game asks where to land every time, and shows what has been done in each place.
+
+| Site | The ground | What it asks for |
+|---|---|---|
+| **The valley** | Open ground between a ravine, a ridge, and a river | You see them coming |
+| **The river island** | The river parts round the whole colony area. Four fords: north and south 6 tiles wide, east 4, west 3. Two knolls inside | Walkers have to wade; diggers and Skimmers do not. The way to the nest goes over a ford too |
+| **The thicket** | A clearing in dense thorn, four worn paths in, two knolls inside, a pool | Thorn blocks sight and slows colonists, not creatures, and it starts close. Cut or burn it, or hold the knolls |
+
+**The world remembers** is an option on that choice. Two adaptations of different categories, picked from the seed, are there from mission 1, and the player is told which. Nothing else changes.
+
+Where the beacon goes matters most before mission 6. On the island, six seeds each: held 6 of 6 with the Hill starting 15 tiles away, and 0 of 6 with it 12.6 tiles away. The dialog that drops the beacon therefore says which way the Hill would come from that spot, and how many tiles away it would start.
+
+### 3.1c Dares
+
+From mission 2 on, the briefing offers two dares, chosen by the campaign's seed and the mission. Taking neither is always fine. One can be taken, and changed until deployment. A dare is kept only if the mission is held as well. Not keeping one costs nothing.
+
+| Dare | Asks for | Missions | Pays |
+|---|---|---|---|
+| Between the eyes | 3 kills with shots to the head | 2, 4, 5 | 6 stores |
+| Let them come | 3 kills on Overwatch | 2, 4 | 6 stores |
+| Fire and thunder | 3 kills with grenades or the flamer | 2, 3, 5 | 6 stores |
+| Everyone on their feet | No one goes down or is taken | 2, 4, 5 | 6 stores |
+| Hardly a scratch | The target has 3/4 of its health at the end | 3 | 6 stores |
+| More of them | Three more Grazers with the first wave | 2, 3, 4 | A lesson |
+| All hands | Everyone kills at least one | 2, 4 | A lesson |
+| None see the sun | Every Thornback dead before sunrise | 3 | A lesson |
+| Feet on the ground | No Skimmer lifts anyone | 4 | A lesson |
+| Silence the choir | Every Sporecaster dead, and the nest burned | 5 | A lesson |
+| Burn it early | The nest is ash by the end of turn 5 | 5 | A lesson |
+| Bring down the hill | The Walking Hill dies | 6 | Told in the ending |
+| All aboard | No one goes down or is taken | 6 | Told in the ending |
+
+A **lesson** comes after the usual choice of what to learn: two colonists who have learned something are named, and one of them learns the thing they passed by. Many dares ask for one way of fighting, and that is what the world adapts to (1.1): the price of a dare is often paid in the next mission.
 
 ### 3.2 Missions and waves
 
@@ -338,6 +374,27 @@ One mission on its own, 50 seeds, from a colony that has lost nobody and has lea
 | | Its legs, then its heart | **21/50** | 0.00 | 0.00 | 23% |
 
 Missions 4 and 5 ask for opposite things on purpose: what keeps you safe from Skimmers feeds the spores. In mission 6 both are on the map.
+
+### The other landing sites
+
+Whole campaigns, 16 seeds each, the careful bot (`SITE=island SEEDS=16 npm run probe -- -t campaigns`). With 16 seeds, differences of a few campaigns are within what chance can do.
+
+| Site | Held / played, missions 1 to 6 | Won, beacon near the middle | Won, beacon where the Hill starts furthest away |
+|---|---|---|---|
+| The valley | 16/16 · 15/16 · 15/15 · 11/15 · 11/15 · 5/11 | 7 | 5 |
+| The river island | 16/16 · 15/16 · 16/16 · 13/16 · 9/16 · 6/9 | 0 | 6 |
+| The thicket | 16/16 · 13/16 · 12/13 · 12/13 · 10/13 · 4/10 | 4 | 4 |
+
+(Held / played is from the runs with the beacon far away.) The first island had fords 3 tiles wide, and the bot held mission 5 there in 3 of 19 when the nest was north or south; with wider fords, in 14 of 19.
+
+### Dares
+
+`npm run probe -- -t dares`: how often the careful bot keeps a dare it does not know about, one mission on its own, 20 seeds. So these show what happens without trying, not how hard a dare is.
+
+- Kept in 15 to 18 of 20: More of them (missions 2 and 4), None see the sun, Let them come (mission 2), Everyone on their feet (mission 2). In mission 3, More of them was kept in 20 of 20.
+- Kept in 10 to 14 of 20: All hands, Feet on the ground, Burn it early, Hardly a scratch, Everyone on their feet and Fire and thunder in mission 5.
+- Kept in 0 to 6 of 20: Between the eyes and Bring down the hill (0), Silence the choir (2), All aboard (6), Let them come in mission 4 (0), Fire and thunder in mission 3 (0) and 2 (5). The bot hardly aims at heads and saves its grenades; whether a person can bring down the Hill in time has not been shown.
+- Left out after measuring: More of them in mission 5 (held 3 of 20 instead of 15), and in the valley Everyone on their feet in mission 3 and Hardly a scratch in mission 2 (both 20 of 20 without trying).
 
 ### What the numbers do not show
 

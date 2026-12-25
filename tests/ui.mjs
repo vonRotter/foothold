@@ -573,8 +573,35 @@ for (let n = 1; n <= 6; n++) {
   const boxFits = await app(() => { const m = document.querySelector('#modal .mbox').getBoundingClientRect(); const go = document.querySelector('#modal [data-act="go"]').getBoundingClientRect(); return m.top >= 0 && go.bottom <= innerHeight; });
   check(ORDER[n].test(brief) && MEET[n].test(brief) && /What works:/.test(brief) && /Mission \d of 6/i.test(brief), `mission ${n}: the briefing gives the order, the new creature, and what works against it`, brief.slice(0, 90));
   check(boxFits, `mission ${n}: the briefing fits the window with its button visible`);
+  // Dares: none in the first mission, two after that. Taking one is a choice, and can be taken back.
+  const dares = await page.$$('#modal .dare');
+  check(dares.length === (n === 1 ? 0 : 2), `mission ${n}: ${n === 1 ? 'no dares yet' : 'two dares on offer, none of them taken'}`, `${dares.length}`);
+  if (n > 1) {
+    const taken = () => app(() => ({ on: [...document.querySelectorAll('#modal .dare.on b')].map((x) => x.textContent), dare: window.foothold.c.dare ?? null }));
+    check((await taken()).on.length === 0, `mission ${n}: no dare is taken for the player`);
+    if (n === 2) {
+      await page.locator('#modal .dare').nth(0).click();
+      const one = await taken();
+      await page.locator('#modal .dare').nth(0).click();
+      const none = await taken();
+      check(one.on.length === 1 && !!one.dare && none.on.length === 0 && none.dare === null, 'a dare is taken with a click, and let go again with another', JSON.stringify([one, none]));
+      // With the gamepad: up from Deploy to the dares, A to take one, and the pick stays where it was.
+      await app(() => document.querySelectorAll('#modal .padfocus').forEach((x) => x.classList.remove('padfocus')));
+      await press(12);
+      await press(12);
+      await press(12);
+      await press(0);
+      const pad = await taken();
+      check(pad.on.length === 1 && (await page.$$('#modal .dare.padfocus.on')).length === 1, 'the gamepad can take a dare', JSON.stringify(pad));
+      if (pad.on.length) await page.locator('#modal .dare.on').click();
+    }
+    await page.locator('#modal .dare').nth(1).click();
+    check((await taken()).on.length === 1, `mission ${n}: a dare can be taken`, (await taken()).on.join());
+    await page.screenshot({ path: `${SHOTS}ui-brief${n}.png` });
+  }
   await start();
   check(ORDER[n].test(await text('#objective')), `mission ${n}: the order stays on screen`, (await text('#objective')).slice(0, 80));
+  if (n > 1) check(/Dare · /.test(await text('#objective')), `mission ${n}: the dare stays on screen, with how it stands`, (await text('#objective .dare-row')));
   if (n === 2) {
     const id = await app(() => { const a = window.foothold; const x = a.c.colonists.find((q) => q.perks?.length); if (x) a.select(x.id); return x?.id; });
     check(!!id && (await page.$$('#squad .chip')).length > 0, 'what a colonist has learned shows on their card', id);
@@ -764,8 +791,11 @@ for (let n = 1; n <= 6; n++) {
     check(later.moved && second.length === 0, `mission ${n}: when the next turn begins with the squad spread out, no one is behind the interface`, second.join(', '));
   }
   await page.screenshot({ path: `${SHOTS}ui-mission${n}.png` });
+  // After mission 3, a dare that pays a lesson and is kept by holding; after the others, one that was not kept.
+  if (n > 1) await app((d) => { window.foothold.c.battle.dare = d; }, n === 3 ? 'pack' : 'heads');
   await hold();
   await wait(200);
+  if (n > 1) check(/Your dare/.test(await text('#modal')), `mission ${n}: the aftermath says how the dare went`, (await text('#modal')).match(/Your dare.{0,70}/)?.[0]);
   check(new RegExp(`Mission ${n} of 6`, 'i').test(await text('#modal')), `mission ${n}: the aftermath comes up`);
   const book = await app(() => Object.keys(JSON.parse(localStorage.getItem('p.six.island.from.foothold'))?.done ?? {}));
   check(book.includes(`held${n}`) && book.includes('campaign') === (n === 6), `mission ${n}: the island hears of it${n === 6 ? ', and that the campaign is won' : ', and not yet of a won campaign'}`, book.join());
@@ -794,6 +824,14 @@ for (let n = 1; n <= 6; n++) {
     await page.click('#modal .choice');
   }
   await wait(200);
+  if (n === 3) {
+    const before = await app(() => window.foothold.c.colonists.reduce((q, x) => q + (x.perks?.length ?? 0), 0));
+    check(/You kept your dare/.test(await text('#modal')) && (await page.$$('#modal .choice')).length === 2, 'a dare that pays a lesson gives one more choice after the usual one', await text('#modal h2'));
+    await page.screenshot({ path: `${SHOTS}ui-lesson.png` });
+    await page.click('#modal .choice');
+    await wait(200);
+    check((await app(() => window.foothold.c.colonists.reduce((q, x) => q + (x.perks?.length ?? 0), 0))) === before + 1, 'and one colonist learns one more thing');
+  }
   check(await app(() => window.foothold.mode === 'build' && document.getElementById('modal').hidden), `after mission ${n}: then the build phase`);
 }
 check(/campaign is won/.test(await text('#modal')) && /go home/.test(await text('#modal h2')), 'after six missions, the ending says that the campaign is won', await text('#modal h2'));
@@ -836,6 +874,46 @@ const past = await app(async () => {
 });
 check(past.out === null && past.on !== null, 'the land goes on past the map, but nothing there can be picked', JSON.stringify(past));
 check(past.spots > 200 && past.inWay === 0 && past.onMap === 0, 'rock and growth stand along the border, not on the map and not where creatures come in', JSON.stringify(past));
+
+// Where to land: the first time, straight to the valley or a choice of three; after that, always the choice.
+await page.goto(`${base}?profile=sites&seed=42&quality=low&instant=1`);
+await page.waitForSelector('#modal [data-act="sites"]');
+await page.click('#modal [data-act="sites"]');
+await wait(200);
+const picked = () => app(() => ({ on: [...document.querySelectorAll('#modal .site.on b')].map((x) => x.textContent).join(), hard: !!document.querySelector('#modal [data-act="remember"].on'), drawn: [...document.querySelectorAll('#modal canvas')].every((c) => c.width > 100) }));
+check((await page.$$('#modal .site')).length === 3 && (await picked()).on === 'The valley' && (await picked()).drawn, 'three places to land, each with its map, the valley picked', JSON.stringify(await picked()));
+const fits = await app(() => { const m = document.querySelector('#modal .mbox').getBoundingClientRect(); const go = document.querySelector('#modal [data-act="go"]').getBoundingClientRect(); return m.top >= 0 && go.bottom <= innerHeight; });
+check(fits, 'the choice fits the window with its button visible');
+await page.click('#modal [data-act="site-thicket"]');
+await page.click('#modal [data-act="remember"]');
+check((await picked()).on === 'The thicket' && (await picked()).hard, 'a place is picked with a click, and so is the harder world', JSON.stringify(await picked()));
+await page.screenshot({ path: `${SHOTS}ui-sites.png` });
+await page.click('#modal [data-act="go"]');
+await wait(500);
+const landed = await app(() => { const c = window.foothold.c; return { site: c.site, grown: c.adaptations.length, known: window.foothold.known.size, first: document.getElementById('objective').textContent, mode: window.foothold.mode }; });
+check(landed.mode === 'build' && landed.site === 'thicket' && landed.grown === 2 && landed.known === 2 && /path/.test(landed.first), 'the campaign begins there, with two answers grown and known', JSON.stringify(landed));
+await page.screenshot({ path: `${SHOTS}ui-thicket.png` });
+await page.reload();
+await page.waitForSelector('#modal [data-act="continue"]');
+check(/The thicket/.test(await text('#modal')), 'the saved campaign says where it is', (await text('#modal')).match(/Saved campaign.{0,60}/)?.[0]);
+await page.click('#modal [data-act="begin"]');
+await wait(200);
+check(/Landed here before/.test(await text('#modal')) && /will be replaced/.test(await text('#modal')), 'a new landing asks where, says what is known of each place, and warns about the saved campaign');
+await page.click('#modal [data-act="site-island"]');
+await page.click('#modal [data-act="go"]');
+await wait(300);
+check(await app(() => window.foothold.c.site === 'island' && window.foothold.c.adaptations.length === 0), 'the river island, and a world that does not remember');
+// The beacon's dialog says where the Hill would come from.
+await app(() => {
+  const a = window.foothold;
+  const c = a.c;
+  while (c.history.length < 5) c.history.push({ attack: c.history.length + 1, outcome: 'held', intent: { kind: 'colonists', reason: '' }, kills: 0, creatures: 0, downed: [], died: [], newScars: [], adaptation: null });
+  c.attack = 6;
+  a.tool = 'drop:beacon';
+  a.clickBuild({ x: 21, y: 21 });
+});
+await wait(200);
+check(/Walking Hill comes from the .+ starts \d+ tiles away/.test(await text('#modal')), 'dropping the beacon: the dialog says where the Hill would come from, and how far away it starts', (await text('#modal')).slice(0, 330));
 
 check(errors.length === 0, 'no console errors', errors.slice(0, 3).join(' | '));
 await browser.close();

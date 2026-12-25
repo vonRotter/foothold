@@ -1,14 +1,14 @@
 # Foothold
 
-Four colonists. One landing site. Six missions against a world that wants you gone, and a ship that will come if you last.
+Four colonists. Three places to land. Six missions against a world that wants you gone, and a ship that will come if you last.
 
-A turn-based squad tactics game in the browser, built with TypeScript, Vite, and three.js. The design is in [`docs/foothold-project.md`](docs/foothold-project.md). This repository holds a playable part of it: one hand-built map, four colonists, six missions with different goals, five species and the Walking Hill, and a world that adapts to how you fight. Every rule as built is in [`docs/prototype-spec.md`](docs/prototype-spec.md). Credits are in [`CREDITS.md`](CREDITS.md).
+A turn-based squad tactics game in the browser, built with TypeScript, Vite, and three.js. The design is in [`docs/foothold-project.md`](docs/foothold-project.md). This repository holds a playable part of it: three landing sites, four colonists, six missions with different goals, five species and the Walking Hill, and a world that adapts to how you fight. Every rule as built is in [`docs/prototype-spec.md`](docs/prototype-spec.md). Credits are in [`CREDITS.md`](CREDITS.md).
 
 ## How a campaign runs
 
-1. **Land.** You start in a build phase with a habitat module, a few walls, and some cargo, in the middle of the map. On landing everyone builds: the hint line above the tool bar walks you through placing a first wall and then pressing Next mission.
+1. **Land.** The first time in the valley, or in another place if you choose: a river island with four fords, or a thicket where thorn hides what is coming. After that the game asks where each time, and whether the world should remember (harder: two of its answers are there from the start). You start in a build phase with a habitat module, a few walls, and some cargo, in the middle of the map. On landing everyone builds: the hint line above the tool bar walks you through placing a first wall and then pressing Next mission.
 2. **Build.** Give each colonist a job for the phase (the jobs list appears once there is a real choice: after the first mission, or as soon as a lab or workshop is dropped). Builders supply build points, each their own. Spend them on walls, clearing thorn, and repairs, and spend stores on dropping buildings from orbit. Anything placed this phase can be undone; drops cannot. Taking a builder off Build takes back what their points paid for. The stores on landing buy one building and a couple of walls, not everything: the rest comes from kills and cargo pods.
-3. **Next mission.** A briefing gives the order, the creature you have not met yet and what works against it, and the fixed wave schedule.
+3. **Next mission.** A briefing gives the order, the creature you have not met yet and what works against it, and the fixed wave schedule. From mission 2 on it also offers two **dares**, something harder to do on the way: take one, or neither. A dare that is kept pays stores or one more thing to learn; one that is not costs nothing.
 4. **Deploy.** Place everyone inside the colony.
 5. **Fight.** Waves arrive on their scheduled turns. Each mission has its own goal: defend a building, hold until sunrise, do not be carried off, go out and burn a nest, and in the end keep a beacon standing until the ship lands. Out beyond the walls lie four cargo pods from the landing, one along each approach: a colonist who walks over one brings in its stores.
 6. **Learn.** After each mission survived, one colonist learns one of two things.
@@ -50,7 +50,7 @@ npm test           # unit tests for the rules
 npm run typecheck
 npm run build      # static build in dist/, runs from any folder
 npm run probe      # balance probe: 50 seeded campaigns with three scripted bots, and what each habit costs
-                   # (SEEDS=10 for a quicker look; -- -t habits for one part)
+                   # (SEEDS=10 for a quicker look; SITE=island or thicket; -- -t habits, or dares, for one part)
 npm run ui         # browser test of the interface (headless Chromium; CHROME=path if needed)
 ```
 
@@ -84,7 +84,9 @@ Red columns mark where waves will come in, with an arrow at the screen edge when
 ```
 src/sim/        The rules. No rendering code; deterministic from a seed.
   data.ts         All numbers: roles, weapons, species, scars, buildings, costs, wave schedules
-  map.ts          The hand-built map (two ASCII layers: height and features), cover, line of sight
+  map.ts          The valley (two ASCII layers: height and features), cover, line of sight
+  sites.ts        The three landing sites: ground, ways in, nests, cargo pods, starting walls
+  dares.ts        The dares: what each asks for, how it stands, and what it pays
   path.ts         Movement costs and Dijkstra reach
   combat.ts       Player actions, waves, the enemy phase, overwatch; returns events
   mind.ts         The adaptation rule, intent and approach selection, dissection reports
