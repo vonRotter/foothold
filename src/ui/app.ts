@@ -102,6 +102,8 @@ import { profileKey } from '../couch';
 import { doneIn, tellIsland } from '../island';
 import { logLanding, logWin, readLog } from './logbook';
 import { drawSite } from './sitemap';
+import { conduct, setMusic } from './music';
+import { moodOf } from './score';
 import { setVolume, sfx, unlockAudio } from './sound';
 import { Pad, type PadButton } from './pad';
 
@@ -195,6 +197,8 @@ export class App {
     this.scene = new Scene3D($('viewport'), { lowQuality: settings.quality === 'low' });
     this.applySpeed();
     setVolume(settings.volume);
+    setMusic(settings.music);
+    conduct(() => moodOf(this.c, this.mode, this.scene.weather, this.busy));
     // Browsers only allow sound after the player has pressed something.
     for (const ev of ['pointerdown', 'keydown'] as const) window.addEventListener(ev, () => unlockAudio(), { capture: true });
     // Any HUD button makes a small click.
@@ -277,6 +281,8 @@ export class App {
         <select id="set-models">${opt('on', 'Kenney models', s.models ? 'on' : 'off')}${opt('off', 'Simple shapes only', s.models ? 'on' : 'off')}</select>
         <label for="set-volume">Sound</label>
         <select id="set-volume">${[['0', 'Off'], ['0.35', 'Quiet'], ['0.7', 'Normal'], ['1', 'Loud']].map(([v, l]) => `<option value="${v}" ${Math.abs(Number(v) - s.volume) < 0.01 ? 'selected' : ''}>${l}</option>`).join('')}</select>
+        <label for="set-music">Music and weather</label>
+        <select id="set-music">${[['0', 'Off'], ['0.3', 'Quiet'], ['0.6', 'Normal'], ['1', 'Loud']].map(([v, l]) => `<option value="${v}" ${Math.abs(Number(v) - s.music) < 0.01 ? 'selected' : ''}>${l}</option>`).join('')}</select>
         <div class="note">Help gives every colonist +15 to hit, and a downed colonist two more turns. The creatures stay the same. Switch it whenever you like.</div>
         <div class="note">Graphics and models apply after a reload. The campaign is saved first, so nothing is lost.</div>
       </div>
@@ -295,6 +301,7 @@ export class App {
           models: ($('set-models') as HTMLSelectElement).value === 'on',
           help: ($('set-help') as HTMLSelectElement).value === 'on',
           volume: Number(($('set-volume') as HTMLSelectElement).value),
+          music: Number(($('set-music') as HTMLSelectElement).value),
         };
         const reload = next.quality !== s.quality || next.models !== s.models;
         this.settings = next;
@@ -302,6 +309,7 @@ export class App {
         saveSettings(next);
         this.applySpeed();
         setVolume(next.volume);
+        setMusic(next.music);
         this.closeModal();
         this.renderAll();
         if (reload) {

@@ -175,6 +175,11 @@ export class Scene3D {
     this.renderer.setAnimationLoop(() => this.frame());
   }
 
+  /** The sky as it is now. */
+  get weather(): Sky {
+    return this.sky;
+  }
+
   /** The hour and weather of a mission. Takes effect at once; `buildTerrain` adds the lamps and the wet. */
   setSky(sky: Sky) {
     this.sky = sky;

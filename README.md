@@ -41,7 +41,7 @@ URL options (they override the settings menu):
 | `?quality=low` | No shadows or antialiasing, for slow GPUs. |
 | `?instant=1` | Skip all animation. |
 | `?models=0` | Draw everything from primitives, without the Kenney models. |
-| `?sound=0` | No sound. |
+| `?sound=0` | No sound, music, or weather. |
 
 Other commands:
 
@@ -52,6 +52,7 @@ npm run build      # static build in dist/, runs from any folder
 npm run probe      # balance probe: 50 seeded campaigns with three scripted bots, and what each habit costs
                    # (SEEDS=10 for a quicker look; SITE=island or thicket; -- -t habits, or dares, for one part)
 npm run ui         # browser test of the interface (headless Chromium; CHROME=path if needed)
+npm run score      # listens to the music and the weather, mood by mood (headless Chromium)
 ```
 
 ## Controls

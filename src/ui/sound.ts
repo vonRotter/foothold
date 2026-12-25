@@ -23,6 +23,9 @@ export function getVolume() {
   return volume;
 }
 
+/** The audio context, once the player has pressed something. */
+export const audio = () => ctx;
+
 /** Start the audio context. Safe to call on every input; it only does work once. */
 export function unlockAudio() {
   if (ctx) {

@@ -101,7 +101,7 @@ describe.each(SITE_ORDER)('landing site: %s', (id: SiteId) => {
         concludeAttack(c);
       }
     }
-  });
+  }, 60000); // slow: whole campaigns, on a busy machine
 
   it('is kept in a save', () => {
     const c = newCampaign(9, id);

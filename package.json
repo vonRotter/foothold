@@ -10,7 +10,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "probe": "vitest run -c vitest.probe.config.ts",
-    "ui": "node tests/ui.mjs"
+    "ui": "node tests/ui.mjs",
+    "score": "node tests/score.mjs"
   },
   "devDependencies": {
     "@types/three": "0.186.0",

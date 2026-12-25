@@ -7,12 +7,14 @@ export interface Settings {
   models: boolean;
   /** Sound effects volume, 0 (off) to 1. */
   volume: number;
+  /** Music and weather, 0 (off) to 1. */
+  music: number;
   /** Help in battle, chosen by the player: easier shots, more time to save the downed. */
   help: boolean;
 }
 
 const KEY = 'foothold.settings';
-export const DEFAULTS: Settings = { quality: 'high', speed: 'normal', models: true, volume: 0.7, help: false };
+export const DEFAULTS: Settings = { quality: 'high', speed: 'normal', models: true, volume: 0.7, music: 0.6, help: false };
 
 export function loadSettings(): Settings {
   try {
@@ -23,6 +25,7 @@ export function loadSettings(): Settings {
       models: raw.models !== false,
       help: raw.help === true,
       volume: typeof raw.volume === 'number' && raw.volume >= 0 && raw.volume <= 1 ? raw.volume : DEFAULTS.volume,
+      music: typeof raw.music === 'number' && raw.music >= 0 && raw.music <= 1 ? raw.music : raw.volume === 0 ? 0 : DEFAULTS.music,
     };
   } catch {
     return { ...DEFAULTS };
@@ -43,6 +46,6 @@ export function effectiveSettings(params: URLSearchParams): Settings {
   if (params.get('quality') === 'low' || params.get('quality') === 'high') s.quality = params.get('quality') as Settings['quality'];
   if (params.get('instant') === '1') s.speed = 'instant';
   if (params.get('models') === '0') s.models = false;
-  if (params.get('sound') === '0') s.volume = 0;
+  if (params.get('sound') === '0') s.volume = s.music = 0;
   return s;
 }

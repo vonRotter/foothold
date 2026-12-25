@@ -313,6 +313,15 @@ Models come from four Kenney packs (CC0; see `CREDITS.md`), chosen to keep the t
 
 The HUD follows XCOM's layout so the map stays visible: an objective box top-left (target and its HP, turn, next wave), hostile markers top-right (click to aim), a three-line event feed that fades, the squad and the selected colonist bottom-left, abilities or build tools bottom-centre with number keys, and the commit button (End turn, Next mission, Start mission) bottom-right. The full log is a drawer (L). A context line above the ability bar always says what the selected colonist can do right now; every refused action (a move out of reach, a shot out of range or sight, an action with none left) says why; hovering an enemy shows the hit chance or the reason there is none. Clicking open ground always moves, even with a weapon chosen; right-click also moves. A how-to-play screen (H or ?) holds the full rules; it no longer opens by itself, because the hint line teaches one step at a time instead: in the first build phase, a low wall and then Next mission; in battle, what the selected colonist can do and why. On landing, the jobs list and the dissection panel stay hidden until there is something to choose or read. Hovering a tile you could move to shows the body-shot chance on each enemy you could then shoot (yellow when it would be flanked), or that the move leaves no action to shoot.
 
+**Music and weather.** Everything is made on the spot (`src/ui/score.ts`, played by `src/ui/music.ts`); there are no
+sound files. Between attacks it is warm: slow chords, and a lone voice now and then. In a mission the voice is gone and a
+pulse sets in. It tells the player something: it gathers the more creatures there are and the closer they come (those
+underground too), it runs while the world moves, a thin high note stays for as long as someone is down or in a Skimmer's
+claws, and the Walking Hill is a tone you feel more than hear. Under it lies the mission's weather: birds far off, rain
+and drops on tin, small voices at night, wind and grit, the choir of the nest, and thunder. It has a setting of its own,
+and it falls silent when the page is not in front. `npm run score` plays each mood into an offline audio context and
+measures it. No person has judged how it sounds yet.
+
 **Saving.** The campaign is a plain-data snapshot (the random generator's state included), saved to the browser's local storage at every settled point: each build change, deployment, the start of each player turn, and after each mission. A restored campaign continues exactly as the original would have (`tests/save.test.ts`). A finished campaign clears its save. Saves carry a version number; an incompatible save is ignored, not misread. A save from the three-mission version (version 1) is read and goes on to six missions; a mission that was under way is finished by the rules it began with.
 
 ---
