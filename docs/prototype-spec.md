@@ -85,6 +85,8 @@ chance = aim + range + body part + cover + height + adaptations (+ overwatch)
 | Torso / legs / sense organ / head | 0 / −5 / −20 / −30 |
 | Overwatch | −15 (−25 with a lost eye, −45 with a tremor) |
 
+- **A low wall in battle:** every colonist can put one up on a free, dry, clear tile right next to them, at most one level higher or lower, for 1 store and the rest of their turn. It is as loud as running (2). It is half cover, something to hold on to against a drag, and ends a Thornback's run. It is an ordinary low wall: it stays after the mission.
+- **A shout:** 1 action, once a turn for each colonist, louder than a shot (4). What digs hears it within 14 tiles like any noise. What it does to a Thornback is under *The run-up*. The button is only there in a mission with something that listens.
 - **Body parts:** torso +1 damage; legs −1 damage and slows (−3 move); sense organ −1 damage and blinds for 2 enemy turns (the creature wanders and only strikes what is adjacent); head kills outright.
 - **Leaning out:** a blocker of sight (wall, rock, building, thorn) diagonal to the shooter or the target is seen past. Someone standing right behind one (the blocker straight in front, on the line of fire) leans out to either side tile that is open and level, and sees from there. They stay on their tile, so they keep the blocker's cover, and the rule works the same for creatures, so whoever leans out can be shot back. One tile back from a wall there is no lean.
 - **Cover:** taken from the neighbouring tile on the attacker's side. Rock, buildings, walls, and higher ground give full cover. Low walls, trees, thorn, and rubble give half. A wall with 2 or more growth contacts loses one level.
@@ -114,7 +116,9 @@ Each species has one rule a player can learn and one habit it punishes. The rule
 | Sporecaster | 5 | 4 | Backs away from anyone within 5 tiles, walks up until someone is within 10, and every other turn throws a 3×3 cloud at the colonist with the most others around them. It needs no line of sight. | Bunching up, and waiting | Spreading out, stepping out, going to get it |
 | Walking Hill | 46 | 2 | See below. | Shooting it anywhere | Its legs, then its heart |
 
-**The run-up.** As soon as a Thornback has a straight line (one of the eight directions) of at most 8 tiles to the building it came for, it stops and paws the ground. Its lane is shown in red for the whole player turn. On its next turn it runs the lane: whoever stands in it takes 4 and is thrown aside, and the building takes 8. Three things stop it. A hit in the legs, or blinding it, breaks the run, and that Thornback never tries again (also with plated legs). A wall, low wall, or crate in the lane stops it too: the wall is gone, and the Thornback lies stunned, loses its next turn, and has no plates until then. It does not avoid walls, so a wall in its lane is a trap, and the lane shown ends there. Overwatch can kill it on the way.
+**The run-up.** As soon as a Thornback has a straight line (one of the eight directions) of at most 8 tiles to the building it came for, it stops and paws the ground. Its lane is shown in red for the whole player turn, and in orange already the turn before it lines up. On its next turn it runs the lane: whoever stands in it takes 4 and is thrown aside, out of the lane, and the building takes 8. Four things stop it. A hit in the legs, or blinding it, breaks the run, and that Thornback never tries again (also with plated legs). A wall, low wall, or crate in the lane stops it too: the wall is gone, and the Thornback lies stunned, loses its next turn, and has no plates until then. It does not avoid walls, so a wall in its lane is a trap, and the lane shown ends there. Overwatch can kill it on the way. And a shout from within 8 tiles turns it: it now runs at whoever shouted and on past them, 8 tiles in all, over anyone in between. If a rock, a tree, a cliff, or a wall stands in that way, it lies stunned as it does after a wall. If a building does, that building takes the 8. Otherwise it has only lost time: it looks for a new line and tries again. The shouter can use a second action to step aside.
+
+What is shown ahead (`comingRun`, `firstRuns`) is worked out by the same code that moves the creature, on the state as it stands, and changes nothing: tests compare it with what then happens. Whoever steps in the way, a slowed leg, or a new wall can still change it.
 
 **The drag.** A Skimmer that finds no one alone goes for the nearest colonist and drags them two tiles towards itself. A wall, a low wall, a crate, a building, water, higher ground, or a friend on that side holds them. Whoever has been dragged out is left alone until they have had a turn: the player always gets to answer.
 
@@ -326,9 +330,13 @@ measures it. No person has judged how it sounds yet.
 
 ---
 
+**A run is shown where it happens.** The camera also backs off to take in a Thornback that is about to run, and its lane: before, it could lie behind the squad's cards or off the screen in the one turn there was to answer it. Arrows light up along the lane; a frame marks the building; a sign says "−8 · when this turn ends" or "in 2 turns", and moves to the edge with an arrow when the building is out of view; the building's bar shows what it would lose. A wall or rock in the lane is marked "it crashes here". The line above the ability bar lists what the selected colonist can do, with the key for each. In the build phase the objective box names the building they come for, and the first wave's lanes are there to build in.
+
+**A closed shell is named.** A Rootcrawler above ground is labelled "shell closed", and the hint says that bullets do 1 damage to it and what gets under it. Until now this was only on its hover card.
+
 ## 5. Balance
 
-Measured with `npm run probe` (`SEEDS=50`, about six minutes) over 50 seeded campaigns with scripted bots. A bot only uses what a player can see and do. It does not walk to cargo pods, retrain anyone, or plan more than one turn ahead, so these are lower bounds, not predictions of how people play. **No person has played these six missions yet.**
+Measured with `npm run probe` (`SEEDS=50`, about fourteen minutes) over 50 seeded campaigns with scripted bots. A bot only uses what a player can see and do. It does not walk to cargo pods, retrain anyone, or plan more than one turn ahead, so these are lower bounds, not predictions of how people play. **No person has played these six missions yet.**
 
 ### Whole campaigns
 
@@ -336,13 +344,15 @@ Measured with `npm run probe` (`SEEDS=50`, about six minutes) over 50 seeded cam
 |---|---|---|---|---|---|
 | **Careless:** stands still, shoots the body, builds and learns nothing | 45/50 · 0/50 · 0/43 · 0/42 · 0/42 · 0/0 | 0 | 0 | 50 | 2.48 / 1.52 |
 | Guards the target, takes the best shot, repairs the habitat | 50/50 · 0/50 · 0/0 · 0/0 · 0/0 · 0/0 | 0 | 0 | 50 | 4.00 / 0.00 |
-| **Average:** builds and learns, but forgets the answer to the new creature every other time | 50/50 · 38/50 · 40/44 · 30/44 · 15/44 · 4/15 | 4 | 11 | 35 | 2.62 / 0.36 |
-| **Careful:** moves, answers each species, builds, and learns | 50/50 · 46/50 · 46/46 · 39/46 · 34/46 · 17/34 | 17 | 17 | 16 | 1.22 / 0.16 |
-| Careful, but learns nothing | 50/50 · 43/50 · 44/45 · 38/45 · 30/45 · 8/30 | 8 | 21 | 21 | 1.48 / 0.30 |
+| **Average:** builds and learns, but forgets the answer to the new creature every other time | 50/50 · 38/50 · 41/44 · 30/44 · 16/44 · 3/16 | 3 | 13 | 34 | 2.52 / 0.34 |
+| Average, but never uses walls or shouts in battle | 50/50 · 38/50 · 40/44 · 30/44 · 15/44 · 4/15 | 4 | 11 | 35 | 2.62 / 0.36 |
+| **Careful:** moves, answers each species, builds, and learns | 50/50 · 46/50 · 46/46 · 39/46 · 33/46 · 17/33 | 17 | 16 | 17 | 1.20 / 0.22 |
+| Careful, but never uses walls or shouts in battle | 50/50 · 46/50 · 46/46 · 39/46 · 34/46 · 17/34 | 17 | 17 | 16 | 1.22 / 0.16 |
+| Careful, but learns nothing | 50/50 · 43/50 · 44/45 · 37/45 · 30/45 · 9/30 | 9 | 20 | 21 | 1.44 / 0.32 |
 
 - Mission 1 is the gentle introduction: standing still holds it in 45 of 50 campaigns. From mission 2 on, standing still does not work.
-- What the squad learns helps, but these campaigns do not prove how much: 17 wins against 8, on the same 50 seeds, is near the edge of what chance can do.
-- Someone taken in mission 4 can now be rescued in mission 5, and seldom is by these bots: 1 of 8 taken came home for the careful one, 6 of 18 for the average one.
+- What the squad learns helps, but these campaigns do not prove how much: 17 wins against 9, on the same 50 seeds, is near the edge of what chance can do.
+- Someone taken in mission 4 can be rescued in mission 5, and seldom is by these bots: 0 of 11 taken came home for the careful one, 4 of 17 for the average one.
 
 ### What each mission asks for
 
@@ -352,10 +362,22 @@ Each mission on its own, 50 seeds, from a colony that has lost nobody and has le
 |---|---|---|---|---|---|
 | 1 First light | Take cover, shoot them on the way in | 42/50 | 50/50 | 50/50 | Stays put: 0.8 tiles a turn, half shots and half Overwatch |
 | 2 Under the walls | Hold fire, wait, and lead them with noise into a trap | 0/50 | 46/50 | 50/50 | 68% of its actions are Overwatch (48% in mission 1), and it stands 6.3 tiles from the middle |
-| 3 Until sunrise | Slow them by the legs, break their runs, get to their side, and play for time | 0/50 | 28/50 | 49/50 | 20% of its actions are leg shots (0% in missions 1 and 2) |
+| 3 Until sunrise | Slow them by the legs, break their runs, get to their side, and play for time | 0/50 | 37/50 | 50/50 | 20% of its actions are leg shots (0% in missions 1 and 2) |
 | 4 The takers | Nobody stands alone, or in the open on the side they come from | 0/50 | 42/50 | 50/50 | The nearest friend is 1.1 tiles away (2.2 in mission 1) |
 | 5 The nest | Leave the colony, spread out, and burn something down | 0/50 | 34/50 | 41/50 | 3.1 tiles a turn, 17.6 tiles from the middle, half its actions are fires |
-| 6 The walking hill | Bring it down by the legs, then shoot the heart; get out of the red | 0/50 | 10/50 | 35/50 | 21% of its actions are leg shots, and 20% are Overwatch |
+| 6 The walking hill | Bring it down by the legs, then shoot the heart; get out of the red | 0/50 | 11/50 | 37/50 | 22% of its actions are leg shots, and 19% are Overwatch |
+
+**Mission 3, and the answers added to it.** The average bot used to hold it in 28 of 50, and lost it to the run: in 20 of 22 lost games a Thornback had reached the building, against 2 of 28 held ones. There was one turn between the red lane and the impact. Someone could nearly always have shot the legs in that turn (in 511 of 512 cases); instead they shot at the plates. The same bot, on more seeds:
+
+| Average bot in mission 3 | Held |
+|---|---|
+| Never uses walls or shouts in battle (as before) | 127/200 |
+| Walls, no shouts | 142/200 |
+| Shouts, no walls | 164/200 |
+| Both, and forgets them as often as everything else | **160/200** |
+| Both, and heeds the red half the times it would have forgotten | 191/200 |
+
+(`MISSION=3 SEEDS=200 npm run probe -- -t missions`. The careless bot holds 0 of 200, the careful one 200 of 200.) The last row is an assumption, not a finding: it says what clearer warnings are worth *if* people act on them that often. Walls add little on their own because this bot has spent its stores before the mission starts; a wall is for those who keep one back. The bot does not use the forecast in the build phase or the orange lane at all.
 
 ### What each habit costs
 
@@ -369,8 +391,11 @@ One mission on its own, 50 seeds, from a colony that has lost nobody and has lea
 | | On Overwatch, and one makes noise | **50/50** | 0.52 | 0.00 | 92% |
 | 3, Thornbacks | Stands still, shoots the body | 0/50 | 0.00 | 0.00 | 0% |
 | | Plays with sense, but always shoots their body | 0/50 | 0.00 | 0.00 | 0% |
-| | Legs, sides, and grenades, but no eye for the run-up | 33/50 | 0.28 | 0.00 | 41% |
-| | All of that, and breaks their runs | **49/50** | 0.00 | 0.00 | 72% |
+| | Forgets everything, but shouts and puts up walls | 6/50 | 0.08 | 0.00 | 4% |
+| | Always shoots their body, but shouts and puts up walls | 16/50 | 0.00 | 0.00 | 14% |
+| | Legs, sides, and grenades, but no eye for the run-up | 37/50 | 0.02 | 0.00 | 43% |
+| | All of that, and breaks their runs | 49/50 | 0.00 | 0.00 | 72% |
+| | And walls and shouts too | **50/50** | 0.00 | 0.00 | 73% |
 | 4, Skimmers | Stands still, shoots the body | 0/50 | 0.00 | 2.00 | |
 | | Plays with sense, but spreads out | 1/50 | 0.42 | 1.54 | |
 | | Always next to someone | 48/50 | 0.02 | 0.14 | |
@@ -380,7 +405,7 @@ One mission on its own, 50 seeds, from a colony that has lost nobody and has lea
 | | Apart, and out of the clouds | **45/50** | 1.20 | 0.00 | |
 | 6, the Walking Hill | Stands still, shoots the body | 0/50 | 0.00 | 2.00 | 0% |
 | | Plays with sense, but shoots the Hill anywhere | 0/50 | 0.00 | 0.00 | 0% |
-| | Its legs, then its heart | **21/50** | 0.00 | 0.00 | 23% |
+| | Its legs, then its heart | **22/50** | 0.00 | 0.00 | 23% |
 
 Missions 4 and 5 ask for opposite things on purpose: what keeps you safe from Skimmers feeds the spores. In mission 6 both are on the map.
 
@@ -394,7 +419,7 @@ Whole campaigns, 16 seeds each, the careful bot (`SITE=island SEEDS=16 npm run p
 | The river island | 16/16 · 15/16 · 16/16 · 13/16 · 9/16 · 6/9 | 0 | 6 |
 | The thicket | 16/16 · 13/16 · 12/13 · 12/13 · 10/13 · 4/10 | 4 | 4 |
 
-(Held / played is from the runs with the beacon far away.) The first island had fords 3 tiles wide, and the bot held mission 5 there in 3 of 19 when the nest was north or south; with wider fords, in 14 of 19.
+(Held / played is from the runs with the beacon far away, from before walls and shouts in battle.) With and without those two, 30 seeds each, the average bot holds mission 3 in 23 against 21 of 27 on the island, and in 24 against 16 of 29 in the thicket; the careful one in 28 of 29 against 29 of 29, and 25 of 26 against 23 of 26. Later missions move by up to three campaigns either way, which is within what chance can do. The first island had fords 3 tiles wide, and the bot held mission 5 there in 3 of 19 when the nest was north or south; with wider fords, in 14 of 19.
 
 ### Dares
 
@@ -412,7 +437,10 @@ Whole campaigns, 16 seeds each, the careful bot (`SITE=island SEEDS=16 npm run p
 - Mission 6 became easier (35/50 against 22/50 for the careful bot): its one Rootcrawler now follows noise away from the beacon.
 - **Standing behind something in mission 4 does not show in what is held** (47 against 48 of 50). It halves how often someone is left alone (0.9 against 2.3 times a mission, 120 seeds, before the last waves grew), but the bot spends shots to get there. Getting back together at once is what the drag really asks for.
 - With what they have learned, the careful bot still holds missions 3 and 4 nearly every time when each is played on its own (49 and 50 of 50). In whole campaigns, with hurt and missing people, it holds mission 4 in 39 of 46, where it used to hold all 46.
-- In mission 3 the average bot now loses the building in 22 of 50. It forgets every other time and cannot read the warning about the run; a person who reads it may do better. Not known.
+- **Walls and shouts are no way round learning the creature.** With those alone, and nothing else, mission 3 is held in 6 of 50.
+- In whole campaigns they change little (41 of 44 against 40 of 44 in mission 3): there the building they come for has usually been standing for a while and has walls. They matter when something new and thin-walled is the target.
+- Whoever was run over used to be thrown further down the same lane at times, and hit twice. They are now thrown out of it. That is why the bot with no eye for the run-up holds 37 instead of 33, and loses fewer people (0.02 against 0.28).
+- Mission 2 is the weakest of the early ones for the average bot (38 of 50 in campaigns). It shoots at closed shells when it forgets. The game now says so on the spot; whether that helps people has not been shown, and a bot cannot show it.
 - Nothing was measured with the help setting on.
 
 Tuning when Rootcrawlers got ears: with their old slam damage of 3 the careful bot won 16 campaigns of 50 instead of 22, so it is 2. Waves of 2 and 3 Rootcrawlers let the bot without Overwatch hold 43 of 50, and waves of 3 and 4 cost the average bot 1.44 colonists a mission, so it is 3 and 3.
