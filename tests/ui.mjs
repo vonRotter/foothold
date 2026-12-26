@@ -603,6 +603,38 @@ for (let n = 1; n <= 6; n++) {
   check(ORDER[n].test(await text('#objective')), `mission ${n}: the order stays on screen`, (await text('#objective')).slice(0, 80));
   if (n > 1) check(/Dare · /.test(await text('#objective')), `mission ${n}: the dare stays on screen, with how it stands`, (await text('#objective .dare-row')));
   if (n === 2) {
+    // A building two tiles wide has its middle between tiles: a digger that hears no one, and goes for it, is drawn.
+    const r = await app(() => {
+      const a = window.foothold;
+      const b = a.c.battle;
+      const k = b.creatures.find((q) => q.species === 'rootcrawler');
+      const was = structuredClone({ intent: b.intent, arrived: k.arrived, burrowed: k.burrowed, buildings: a.c.buildings });
+      const lab = { id: 'test-lab', kind: 'lab', pos: { x: 20, y: 20 }, size: 2, hp: 5, maxHp: 12, destroyed: false };
+      a.c.buildings.push(lab);
+      b.intent = { kind: 'building', buildingId: lab.id, reason: '' };
+      k.arrived = true;
+      let digs = '';
+      let up = '';
+      try {
+        a.renderAll();
+        digs = document.getElementById('hint').textContent || 'drawn';
+        // Up, with its shell closed: said, with what gets under it.
+        k.burrowed = false;
+        a.scene.sync(a.c);
+        a.renderAll();
+        up = document.getElementById('hint').textContent;
+      } catch (e) { digs = `error: ${e.message}`; }
+      const tags = [...document.querySelectorAll('.tag')].map((x) => x.textContent).join('|');
+      a.c.buildings = was.buildings;
+      b.intent = was.intent;
+      k.arrived = was.arrived;
+      k.burrowed = was.burrowed;
+      a.scene.sync(a.c);
+      a.renderAll();
+      return { digs, up, tags };
+    });
+    check(!/^error|^$/.test(r.digs), 'a digger on its way to a building two tiles wide is drawn', r.digs.slice(0, 120));
+    check(/closed/.test(r.up) && /Grenades/i.test(r.up) && /shell closed/.test(r.tags), 'a closed shell is named, with what gets under it', `${r.up.slice(0, 160)} · ${r.tags}`);
     const id = await app(() => { const a = window.foothold; const x = a.c.colonists.find((q) => q.perks?.length); if (x) a.select(x.id); return x?.id; });
     check(!!id && (await page.$$('#squad .chip')).length > 0, 'what a colonist has learned shows on their card', id);
     // The help setting: a player's choice, off unless asked for, and shown in the numbers.
@@ -705,6 +737,16 @@ for (let n = 1; n <= 6; n++) {
       press('shout');
       out.aim = text('#hint');
       out.noise = u.noise ?? 0;
+      // Walking to a better place first leaves the shout ready.
+      const { moveRange } = await import('/src/sim/combat.ts');
+      const from = { ...u.pos };
+      const step = moveRange(a.c, u.colonistId).walk.filter((p) => Math.max(Math.abs(p.x - k.pos.x), Math.abs(p.y - k.pos.y)) <= 5 && !k.run.some((q) => q.x === p.x && q.y === p.y))[0];
+      a.clickTile(step);
+      await new Promise((r) => { const t = setInterval(() => { if (!a.busy) { clearInterval(t); r(); } }, 30); });
+      out.walked = u.pos.x === step.x && u.pos.y === step.y && u.actions === 1 && /shouts here/.test(text('#hint'));
+      Object.assign(u, { pos: from, actions: 2, noise: 0 });
+      a.scene.sync(a.c);
+      a.renderAll();
       press('shout');
       await new Promise((r) => { const t = setInterval(() => { if (!a.busy) { clearInterval(t); r(); } }, 30); });
       out.turned = k.lured?.by === u.colonistId;
@@ -730,6 +772,7 @@ for (let n = 1; n <= 6; n++) {
     check(answer.risk && answer.bar.includes(`${answer.hp} → ${Math.max(0, answer.hp - 8)}`), 'and its bar shows it before it happens', answer.bar.slice(0, 160));
     check(/can: /.test(answer.hint) && /low wall/.test(answer.hint) && /shout/.test(answer.hint), 'the hint lists what this colonist can do about it', answer.hint.slice(-140));
     check(/runs down the orange/.test(answer.aim) && answer.noise === 0, 'Shout first shows where it would run', answer.aim.slice(-160));
+    check(answer.walked, 'a walk to a better place to shout from leaves the shout ready');
     check(answer.turned && !/if they run/.test(answer.after), 'pressed again, it turns the run away from the building', answer.after.slice(0, 120));
     check(/green/.test(answer.wallAim) && answer.built && answer.left === 1 && /crashes here/.test(answer.good), 'a low wall in the red costs a store, and the map says it crashes there', JSON.stringify([answer.wallAim.slice(-90), answer.built, answer.left, answer.good]));
   }

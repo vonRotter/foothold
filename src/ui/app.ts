@@ -1335,12 +1335,13 @@ export class App {
       const more = bleeding.length > 1 ? ` (${bleeding.length - 1} more down)` : '';
       return `${who} is bleeding out: ${u.bleed} turn${u.bleed === 1 ? '' : 's'} left${more}. Move someone next to ${who} and press <b>Stabilise</b>, or ${then}.`;
     }
+    const shells = liveCreatures(b).filter(shelled).length;
     if (b.intent.kind === 'building') {
       const id = b.intent.buildingId;
       const bld = c.buildings.find((x) => x.id === id);
       if (bld && !bld.destroyed && (this.gnawed.has(id) || bld.hp * 2 < bld.maxHp)) {
         const name = capitalize(buildingName(c, id));
-        const then = b.attack === 1 || bld.kind === 'beacon' ? 'If it falls, the mission is lost.' : 'If it falls, it is gone for good.';
+        const then = (b.attack === 1 || bld.kind === 'beacon' ? 'If it falls, the mission is lost.' : 'If it falls, it is gone for good.') + (shells ? ' Bullets do 1 damage to a closed shell: use <b>grenades</b> and <b>fire</b>, or <b>Overwatch</b> for when it comes up again.' : '');
         if (b.goal.kind === 'defend' || this.gnawed.has(id)) return `${name} ${this.gnawed.has(id) ? 'is under attack' : 'is badly damaged'}: ${bld.hp}/${bld.maxHp}. ${then}`;
       }
     }
@@ -1387,7 +1388,10 @@ export class App {
       const bait = [...new Set(digging.map((k) => hears(c, k)?.colonistId).filter((x): x is string => !!x))].map(first);
       return bait.length
         ? `Something is digging towards <b>${andList(bait)}</b>, the loudest it can hear. Let the others wait in silence, on <b>Overwatch</b>: as it comes up, their shots do double damage.`
-        : 'Something is digging, and hears no one: it goes for what they came for. Waiting and <b>Overwatch</b> are silent. Walk, run, or shoot, and it follows you instead.';
+        : 'Something is digging, and hears no one: it goes for what they came for. Waiting and <b>Overwatch</b> are silent. Make noise, and it follows you instead: a <b>shout</b> is the loudest.';
+    }
+    if (shells) {
+      return `${shells > 1 ? `${shells} rootcrawlers are up, their shells` : 'A rootcrawler is up, its shell'} closed: a bullet does 1 damage. <b>Grenades</b> and <b>fire</b> get under it. Or wait on <b>Overwatch</b>: it digs in again, and shows its soft side as it comes up.`;
     }
     if ('until' in b.goal && b.turn === b.goal.until) return b.goal.kind === 'nest' ? 'Last turn: at the end of it the nest bursts.' : b.goal.kind === 'ship' ? 'Last turn: hold on, the ship is coming down.' : 'Last turn: hold on, the sun is coming up.';
     return '';
@@ -2492,8 +2496,10 @@ export class App {
       return `<div class="job"><canvas data-portrait="${col.id}"></canvas><div class="who">${esc(col.name.split(' ')[0])}<span>${ROLES[col.role].name} · ${col.hp}/${col.maxHp}${esc(scars)}${pts}</span></div><select data-col="${col.id}">${opts}</select></div>`;
     }).join('');
     el.innerHTML = `<h4>Jobs this phase</h4>${rows}`;
-    // Right under the objective, however many lines that has.
-    el.style.top = `${$('objective').getBoundingClientRect().bottom + 8}px`;
+    // Right under the objective, however many lines that has, and above the tools: on a low screen it scrolls.
+    const top = $('objective').getBoundingClientRect().bottom + 8;
+    el.style.top = `${top}px`;
+    el.style.maxHeight = `${Math.max(90, window.innerHeight - top - 88)}px`;
     el.querySelectorAll<HTMLCanvasElement>('canvas[data-portrait]').forEach((cv) => drawPortrait(cv, c.colonists.find((x) => x.id === cv.dataset.portrait)!));
     el.querySelectorAll<HTMLSelectElement>('select[data-col]').forEach((s) => (s.onchange = () => {
       const id = s.dataset.col!;

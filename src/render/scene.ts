@@ -4,7 +4,7 @@ import { ROLES, WEAPONS } from '../sim/data';
 import { CENTER, COLONY_RADIUS, MAP_SIZE, chebyshev, inBounds, tileAt } from '../sim/map';
 import type { Building, Campaign, Creature, Vec } from '../sim/types';
 import type { Sky } from '../sim/data';
-import { hears, nestTiles } from '../sim/combat';
+import { hears, nestTiles, shelled } from '../sim/combat';
 import { PAL, SITE_GROUND, lookOf } from './palette';
 import { siteOf } from '../sim/sites';
 import { WORLD_TIME, instanced, modelObject, type Assets, type FileKey, type Model, type Treatment } from './assets';
@@ -448,9 +448,12 @@ export class Scene3D {
 
   // ---------------------------------------------------------------- coordinates
 
+  /** How high the ground is there; between tiles (the middle of a building two tiles wide), the tile it falls in. */
   height(c: Campaign, p: Vec): number {
-    if (!inBounds(c.map, p.x, p.y)) return 0;
-    const t = tileAt(c.map, p.x, p.y);
+    const x = Math.floor(p.x);
+    const y = Math.floor(p.y);
+    if (!inBounds(c.map, x, y)) return 0;
+    const t = tileAt(c.map, x, y);
     if (t.base === 'water') return WATER_LEVEL;
     if (t.base === 'ford') return FORD_LEVEL;
     return t.elevation * ELEV;
@@ -1013,7 +1016,7 @@ export class Scene3D {
           l.el.innerHTML = `<span class="tag">${who ? `hears ${who}` : 'hears no one'}${k.slowed ? ' · slowed' : ''}</span>`;
           continue;
         }
-        const flags = [k.slowed ? 'slowed' : '', k.blinded > 0 ? 'blind' : '', k.burning ? 'burning' : '', k.marked ? 'pointed out' : '', k.kneeling ? 'heart open' : '', k.run ? 'about to run' : '', k.stunned ? 'stunned' : ''].filter(Boolean);
+        const flags = [k.slowed ? 'slowed' : '', k.blinded > 0 ? 'blind' : '', k.burning ? 'burning' : '', k.marked ? 'pointed out' : '', k.kneeling ? 'heart open' : '', shelled(k) ? 'shell closed' : '', k.run ? 'about to run' : '', k.stunned ? 'stunned' : ''].filter(Boolean);
         l.el.innerHTML = pips(k.hp, k.maxHp, 'world') + (flags.length ? `<span class="tag">${flags.join(' · ')}</span>` : '');
         continue;
       }
