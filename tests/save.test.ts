@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { campaignOver, concludeAttack, finishBuildPhase, newCampaign, placeWall } from '../src/sim/campaign';
-import { beginBattle, endTurn, overwatch, startBattle } from '../src/sim/combat';
+import { beginBattle, endTurn, overwatch, runHits, shout, startBattle } from '../src/sim/combat';
 import { SAVE_VERSION, describeSave, deserialize, serialize } from '../src/sim/save';
 import type { Campaign } from '../src/sim/types';
 
@@ -27,6 +27,31 @@ describe('save', () => {
     playTurns(b, 4);
     expect(b.battle!.log).toEqual(a.battle!.log);
     expect(b.rng.state).toBe(a.rng.state);
+  });
+
+  it('a save from before shouts and walls in battle still loads, with a run on the way', () => {
+    const a = newCampaign(7);
+    for (let i = 1; i < 3; i++) a.history.push({ attack: i, outcome: 'held', died: [], lost: [], downed: [], newScars: [] } as never);
+    a.attack = 3;
+    finishBuildPhase(a);
+    startBattle(a);
+    beginBattle(a);
+    a.battle!.units.forEach((u, i) => (u.pos = { x: 14 + i, y: 35 }));
+    for (let i = 0; i < 6 && !a.battle!.creatures.some((k) => runHits(a, k)); i++) endTurn(a);
+    const runner = a.battle!.creatures.find((k) => runHits(a, k))!;
+    const old = JSON.parse(serialize(a, []));
+    for (const k of old.campaign.battle.creatures) delete k.lured;
+    const c = deserialize(JSON.stringify(old))!.campaign;
+    const k = c.battle!.creatures.find((x) => x.id === runner.id)!;
+    expect(runHits(c, k)).toBeTruthy();
+    const id = c.battle!.units[0].colonistId;
+    c.battle!.units[0].pos = { x: k.pos.x + 2, y: k.pos.y };
+    expect(shout(c, id)).toBeTruthy();
+    expect(k.lured?.by).toBe(id);
+    const again = deserialize(serialize(c, []))!.campaign; // and what is new is saved
+    endTurn(c);
+    endTurn(again);
+    expect(again.battle!.log).toEqual(c.battle!.log);
   });
 
   it('rejects damaged or incompatible saves', () => {

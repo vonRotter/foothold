@@ -209,8 +209,8 @@ export const SPECIES: Record<SpeciesId, SpeciesDef> = {
     ranged: null,
     burrows: false,
     breaks: true,
-    blurb: 'Slow and very heavy, until it has a straight line to what it came for. Then it paws the ground, and on its next turn it runs: whoever is in the red is run over, and the building takes 8 damage. Shots at its front glance off its plates and do 1 damage.',
-    beat: 'Shoot its legs: that slows it, and breaks a run for good. A wall in its path stops a run too, and leaves it stunned with its plates open. For real damage, get to its side or behind it. Grenades and fire work from any side.',
+    blurb: 'Slow and very heavy, until it has a straight line to what it came for. Then it paws the ground, and on its next turn it runs down the red: 4 damage to whoever stands there, and 8 to the building at the end. Shots at its front glance off its plates and do 1 damage.',
+    beat: 'Shoot its legs: that slows it, and breaks a run for good. Or put a low wall in the red: it hits that, and lies stunned with its plates open. Or shout: it runs at you instead, so stand behind a rock or a wall. For real damage, shoot it from the side. Grenades and fire work from any side.',
   },
   skimmer: {
     id: 'skimmer',
@@ -256,8 +256,13 @@ export const SPECIES: Record<SpeciesId, SpeciesDef> = {
   },
 };
 
-/** How loud a colonist is in their own turn: the loudest thing they did counts. Waiting, and Overwatch, are silent. */
-export const NOISE = { step: 1, run: 2, shot: 3 } as const;
+/**
+ * How loud a colonist is in their own turn: the loudest thing they did counts. Waiting, and Overwatch, are silent.
+ * Hammering a low wall together is as loud as running.
+ */
+export const NOISE = { step: 1, run: 2, shot: 3, shout: 4 } as const;
+/** From how far away, in tiles, a shout makes a Thornback that is about to run turn on whoever shouted: as far as it runs. */
+export const SHOUT_TILES = 8;
 /** How far away a Rootcrawler underground hears, in tiles. */
 export const HEARING = 14;
 /** Turns a Rootcrawler can stay underground before it has to come up for air. */

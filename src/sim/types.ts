@@ -205,6 +205,8 @@ export interface Creature {
   hunts?: string | null;
   /** A Thornback about to run: the tiles of its run, up to the building. Shown to the player. */
   run?: Vec[] | null;
+  /** A shout has turned its run: who shouted, and the rock, cliff or building it will end against, if any. */
+  lured?: { by: string; into: Vec | null } | null;
   /** A Thornback whose run a hit in the legs has broken: it does not try again. */
   lame?: boolean;
   /** A Thornback that ran into a wall: it loses its next turn, and its plates hang open until then. */

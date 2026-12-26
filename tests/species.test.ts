@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { campaignOver, canDrop, concludeAttack, dropBuilding, finishBuildPhase, learn, newCampaign, nextOffer, notReady } from '../src/sim/campaign';
 import * as C from '../src/sim/combat';
-import { AIR, FALL_DAMAGE, HILL_KNEEL, MISSION_DEFS, NOISE, RUN_DAMAGE, RUN_TILES, SOFT_FACTOR, SPECIES, SPORE_DAMAGE, TOTAL_ATTACKS } from '../src/sim/data';
+import { AIR, FALL_DAMAGE, HILL_KNEEL, MISSION_DEFS, NOISE, RUN_DAMAGE, RUN_TILES, SHOUT_TILES, SOFT_FACTOR, SPECIES, SPORE_DAMAGE, TOTAL_ATTACKS } from '../src/sim/data';
 import { chebyshev, dist, tileAt } from '../src/sim/map';
 import { chooseIntent } from '../src/sim/mind';
 import type { AttackSummary, Campaign, Creature, SpeciesId, Vec } from '../src/sim/types';
@@ -159,6 +159,130 @@ describe('Thornbacks', () => {
     expect(u.pos).not.toEqual(spot);
   });
 
+  it('are shown a turn before they line up: the lane is the one they then take', () => {
+    let seen = 0;
+    for (const seed of [3, 5, 7, 11, 19]) {
+      const c = at(3, seed);
+      put(c, FAR);
+      for (let turn = 0; turn < 7 && c.battle!.phase === 'player'; turn++) {
+        const before = structuredClone(c);
+        const told = c.battle!.creatures.map((k) => ({ k, next: C.comingRun(c, k) })).filter((x) => x.next);
+        expect(c).toEqual(before); // looking ahead changes nothing
+        C.endTurn(c);
+        if (c.battle!.phase !== 'player') break; // the building fell before the others had moved
+        for (const { k, next } of told) {
+          seen += 1;
+          expect(k.pos).toEqual(next!.at);
+          expect(k.run).toEqual(next!.lane);
+        }
+      }
+    }
+    expect(seen).toBeGreaterThan(4);
+    // Not for one that is lame, stunned, or already about to run.
+    const { c, k } = lined(7);
+    expect(C.comingRun(c, k)!.lane).toHaveLength(6);
+    for (const more of [{ lame: true }, { stunned: true }, { blinded: 1 }, { run: [] }]) expect(C.comingRun(c, Object.assign(structuredClone(k), more))).toBeNull();
+  });
+
+  it('are shown before the mission too, so that a wall can be waiting', () => {
+    for (const seed of [3, 5, 7]) {
+      const c = newCampaign(seed);
+      for (let a = 1; a < 3; a++) c.history.push({ attack: a, outcome: 'held', died: [], lost: [], downed: [], newScars: [] } as unknown as AttackSummary);
+      c.attack = 3;
+      const before = structuredClone(c);
+      const told = C.firstRuns(c);
+      expect(c).toEqual(before);
+      expect(told.length).toBeGreaterThan(0);
+      finishBuildPhase(c);
+      C.startBattle(c);
+      C.beginBattle(c);
+      put(c, [{ x: 1, y: 46 }, { x: 2, y: 46 }, { x: 1, y: 45 }, { x: 2, y: 45 }]);
+      const lanes: Vec[][] = [];
+      for (let i = 0; i < 3; i++) {
+        C.endTurn(c);
+        for (const k of c.battle!.creatures) if (k.run) lanes.push(structuredClone(k.run));
+      }
+      expect(lanes).toContainEqual(told[0].lane);
+    }
+    expect(C.firstRuns(newCampaign(3))).toEqual([]); // no Thornbacks in mission 1
+  });
+
+  it('turn on whoever shouts, and leave the building alone', () => {
+    const { c, k, bld } = lined(7);
+    const u = c.battle!.units[0];
+    u.pos = { x: k.pos.x + 5, y: k.pos.y };
+    expect(C.shoutProblem(c, u.colonistId)).toMatch(/Nothing would follow/);
+    expect(C.shout(c, u.colonistId)).toBeNull();
+    C.endTurn(c);
+    expect(C.runHits(c, k)).toBe(bld);
+    const ev = C.shout(c, u.colonistId)!;
+    expect(ev.find((e) => e.t === 'shout')).toMatchObject({ from: u.colonistId, turned: ['k1'] });
+    expect(u.actions).toBe(1); // there is still a step to take
+    expect(u.noise).toBe(NOISE.shout);
+    expect(k.run).toHaveLength(RUN_TILES);
+    expect(k.run![4]).toEqual(u.pos);
+    expect(C.runHits(c, k)).toBeNull();
+    expect(C.shoutProblem(c, u.colonistId)).toMatch(/has shouted/);
+    const col = c.colonists.find((x) => x.id === u.colonistId)!;
+    const [was, hp] = [col.hp, bld.hp];
+    C.endTurn(c);
+    expect(was - col.hp).toBe(SPECIES.thornback.attackDamage); // who stays in the red is run over
+    expect(bld.hp).toBe(hp);
+    expect(k.stunned ?? false).toBe(false);
+    expect(k.lured ?? null).toBeNull();
+  });
+
+  it('that run at a shout end against a rock, a wall, or a building', () => {
+    const go = (prepare: (c: Campaign, k: Creature) => void) => {
+      const { c, k, bld } = lined(7);
+      const u = c.battle!.units[0];
+      u.pos = { x: k.pos.x + 5, y: k.pos.y };
+      C.endTurn(c);
+      prepare(c, k);
+      C.shout(c, u.colonistId);
+      const blocked = C.runBlocked(c, k);
+      const hits = C.runHits(c, k);
+      u.pos = FAR[0];
+      const hp = c.buildings.map((x) => x.hp);
+      C.endTurn(c);
+      return { c, k, bld, blocked, hits, lost: c.buildings.reduce((n, x, i) => n + hp[i] - x.hp, 0) };
+    };
+    const rock = go((c, k) => (tileAt(c.map, k.pos.x + 3, k.pos.y).base = 'rock'));
+    expect(rock.blocked).toBe(true);
+    expect(rock.k.stunned).toBe(true);
+    expect(rock.lost).toBe(0);
+    expect(C.plated(rock.k, { x: rock.k.pos.x + 2, y: rock.k.pos.y })).toBe(false);
+    const wall = go((c, k) => (tileAt(c.map, k.pos.x + 3, k.pos.y).structure = { kind: 'lowwall' } as never));
+    expect(wall.blocked && wall.k.stunned).toBe(true);
+    expect(wall.lost).toBe(0);
+    // A building in between is not a safe place to hide behind: it takes the run.
+    const house = go((c, k) => (tileAt(c.map, k.pos.x + 3, k.pos.y).buildingId = c.buildings[0].id));
+    expect(house.hits?.id).toBe(house.c.buildings[0].id);
+    expect(house.lost).toBe(RUN_DAMAGE);
+    // Too far away, it does not hear.
+    const { c, k } = lined(7);
+    C.endTurn(c);
+    const u = c.battle!.units[0];
+    u.pos = { x: k.pos.x + SHOUT_TILES + 1, y: k.pos.y };
+    expect(C.shoutProblem(c, u.colonistId)).toMatch(/Too far away/);
+  });
+
+  it('knock whoever stands in the red aside, and not further down it', () => {
+    const { c, k } = lined(7);
+    C.endTurn(c);
+    const lane = [...k.run!];
+    const u = c.battle!.units[0];
+    const col = c.colonists.find((x) => x.id === u.colonistId)!;
+    for (const p of [lane[1], lane[4]]) {
+      const d = structuredClone(c);
+      const v = d.battle!.units[0];
+      v.pos = { ...p };
+      C.endTurn(d);
+      expect(lane).not.toContainEqual(v.pos);
+      expect(col.hp - d.colonists.find((x) => x.id === v.colonistId)!.hp).toBe(SPECIES.thornback.attackDamage);
+    }
+  });
+
   it('stop at sunrise: mission 3 is held with creatures still alive', () => {
     const c = at(3);
     const k = alone(c, 'thornback', { x: 13, y: 13 }, { slowed: true });
@@ -171,7 +295,68 @@ describe('Thornbacks', () => {
   });
 });
 
+describe('A low wall, put up in battle', () => {
+  it('costs a store and the rest of the turn, is heard, and ends a run', () => {
+    const c = at(3);
+    const k = alone(c, 'thornback', { x: 16, y: 18 });
+    const bld = c.buildings.find((x) => x.id === (c.battle!.intent as { buildingId: string }).buildingId)!;
+    k.pos = { x: bld.pos.x + 1, y: bld.pos.y - 7 };
+    const u = put(c, FAR)[0];
+    C.endTurn(c);
+    const spot = k.run![3];
+    u.pos = { x: spot.x + 1, y: spot.y };
+    c.stores = 1;
+    expect(C.wallTiles(c, u.colonistId)).toContainEqual(spot);
+    const ev = C.raiseWall(c, u.colonistId, spot)!;
+    expect(ev.some((e) => e.t === 'wall')).toBe(true);
+    expect([c.stores, u.actions, u.noise]).toEqual([0, 0, NOISE.run]);
+    expect(C.runBlocked(c, k)).toBe(true);
+    const hp = bld.hp;
+    C.endTurn(c);
+    expect([bld.hp, k.stunned]).toEqual([hp, true]);
+    expect(tileAt(c.map, spot.x, spot.y).structure).toBeNull();
+    // No stores, no wall.
+    expect(C.wallProblem(c, u.colonistId)).toMatch(/No stores/);
+    expect(C.raiseWall(c, u.colonistId, spot)).toBeNull();
+  });
+
+  it('needs clear, dry, free ground right next to them', () => {
+    const c = at(3);
+    const k = alone(c, 'thornback', { x: 30, y: 13 });
+    const units = put(c, [{ x: 16, y: 20 }, { x: 17, y: 20 }, { x: 14, y: 34 }, { x: 15, y: 34 }]);
+    const u = units[0];
+    c.stores = 5;
+    const why = (x: number, y: number) => C.wallProblem(c, u.colonistId, { x, y });
+    expect(why(15, 20)).toBeNull();
+    expect(why(18, 20)).toMatch(/right next to/);
+    expect(why(17, 20)).toMatch(/standing there/);
+    tileAt(c.map, 15, 20).base = 'ford';
+    expect(why(15, 20)).toMatch(/clear, dry/);
+    tileAt(c.map, 15, 21).base = 'rock';
+    expect(why(15, 21)).toMatch(/clear, dry/);
+    tileAt(c.map, 16, 21).structure = { kind: 'lowwall' } as never;
+    expect(why(16, 21)).toMatch(/already a wall/);
+    tileAt(c.map, 17, 21).growth = true;
+    expect(why(17, 21)).toMatch(/Thorn/);
+    k.pos = { x: 15, y: 19 };
+    expect(why(15, 19)).toMatch(/standing there/);
+    u.actions = 0;
+    expect(why(16, 19)).toMatch(/no actions/);
+  });
+});
+
 describe('Rootcrawlers', () => {
+  it('follow a shout, which is louder than any shot', () => {
+    const c = at(2);
+    const k = alone(c, 'rootcrawler', { x: 22, y: 14 }, { burrowed: true });
+    const [u, v] = put(c, [{ x: 20, y: 20 }, { x: 23, y: 16 }, { x: 14, y: 34 }, { x: 15, y: 34 }]);
+    v.noise = NOISE.shot;
+    expect(C.hears(c, k)?.colonistId).toBe(v.colonistId);
+    expect(C.shout(c, u.colonistId)).toBeTruthy();
+    expect(u.actions).toBe(1);
+    expect(C.hears(c, k)?.colonistId).toBe(u.colonistId);
+  });
+
   it('show a soft underside to Overwatch as they surface, and only then', () => {
     let seen = 0;
     for (let seed = 1; seed <= 20; seed++) {

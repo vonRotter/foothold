@@ -22,6 +22,8 @@ import {
   SNATCH_CHANCE,
   FALL_DAMAGE,
   SOFT_FACTOR,
+  SHOUT_TILES,
+  COSTS,
   AIR,
   HEARING,
   HUNT_RANGE,
@@ -58,6 +60,8 @@ import {
   dist,
   hasLos,
   inBounds,
+  isSolid,
+  isWater,
   sightBlocker,
   type SightBlocker,
   key,
@@ -128,6 +132,9 @@ export type BattleEvent =
   | { t: 'burn'; from: string; left: number }
   | { t: 'nestgone'; burned: boolean }
   | { t: 'point'; from: string; to: string }
+  /** A colonist puts up a low wall, or shouts, and these creatures turn. */
+  | { t: 'wall'; from: string; at: Vec }
+  | { t: 'shout'; from: string; turned: string[] }
   | { t: 'patch'; from: string; building: string; hp: number }
   | { t: 'revive'; id: string }
   | { t: 'sunrise' }
@@ -583,9 +590,9 @@ export function waveRevealed(b: Battle, w: Wave): boolean {
   return !w.arrived && w.turn - b.turn <= 1;
 }
 
-function freeTileNear(c: Campaign, entry: Vec[], burrowed: boolean): Vec | null {
+function freeTileNear(c: Campaign, entry: Vec[], burrowed: boolean, not: Vec[] = []): Vec | null {
   const b = battleOf(c);
-  const taken = new Set([...unitTiles(b), ...liveCreatures(b).flatMap((k) => bodyTiles(k).map(key))]);
+  const taken = new Set([...unitTiles(b), ...liveCreatures(b).flatMap((k) => bodyTiles(k).map(key)), ...not.map(key)]);
   const queue = entry.map((p) => ({ ...p }));
   const seen = new Set(queue.map(key));
   while (queue.length) {
@@ -1185,6 +1192,125 @@ export function patchBuilding(c: Campaign, id: string): BattleEvent[] | null {
   return out.events;
 }
 
+/** Why this colonist cannot put up a low wall right now (on this tile, if one is given), or null if they can. */
+export function wallProblem(c: Campaign, id: string, at?: Vec): string | null {
+  const b = battleOf(c);
+  const u = unitOf(b, id);
+  const who = nameOf(c, id);
+  if (u.downed) return `${who} is down.`;
+  if (u.carriedBy) return CARRIED(who);
+  if (b.phase !== 'player' || u.actions < 1) return `${who} has no actions left this turn.`;
+  if (c.stores < COSTS.lowwall.stores) return 'No stores left. A low wall costs 1 store. Every creature you kill brings one in.';
+  if (!at) return wallTiles(c, id).length ? null : `There is no free ground next to ${who} for a wall.`;
+  if (!adjacent(u.pos, at)) return `${who} can only build on a tile right next to them.`;
+  const t = tileAt(c.map, at.x, at.y);
+  if (t.growth) return 'Thorn grows there. A wall needs clear ground.';
+  if (t.structure) return 'There is already a wall there.';
+  if (t.base === 'ford' || !canStand(c.map, at) || Math.abs(t.elevation - tileAt(c.map, u.pos.x, u.pos.y).elevation) > 1) return 'A wall needs clear, dry ground.';
+  if (occupiedAt(b, at)) return 'Someone is standing there.';
+  return null;
+}
+
+/** The tiles where this colonist could put up a low wall now. */
+export function wallTiles(c: Campaign, id: string): Vec[] {
+  const u = unitOf(battleOf(c), id);
+  return areaTiles(c, u.pos, 1).filter((p) => !samePos(p, u.pos) && !wallProblem(c, id, p));
+}
+
+/** Put up a low wall next to them, in the middle of a mission: 1 store, and it ends their turn. It is heard, too. */
+export function raiseWall(c: Campaign, id: string, at: Vec): BattleEvent[] | null {
+  if (wallProblem(c, id, at)) return null;
+  const b = battleOf(c);
+  const out = new Out(b);
+  const u = unitOf(b, id);
+  c.stores -= COSTS.lowwall.stores;
+  u.actions = 0;
+  makeNoise(u, NOISE.run);
+  const t = tileAt(c.map, at.x, at.y);
+  t.structure = { kind: 'lowwall', overgrowth: 0 };
+  t.rubble = false;
+  out.push({ t: 'wall', from: id, at: { ...at } });
+  out.push({ t: 'terrain' });
+  const caught = liveCreatures(b).some((k) => k.run?.some((p) => samePos(p, at)));
+  out.log(`${nameOf(c, id)} puts up a low wall${caught ? ', right in its way' : ''}.`, 'colony');
+  return out.events;
+}
+
+/** Who would answer a shout from here: Thornbacks about to run, near enough to reach whoever shouts. */
+export function shoutTurns(c: Campaign, at: Vec): Creature[] {
+  return liveCreatures(battleOf(c)).filter((k) => !!k.run && chebyshev(k.pos, at) <= SHOUT_TILES);
+}
+
+/** Why this colonist has no use for a shout right now, or null if someone would hear it. */
+export function shoutProblem(c: Campaign, id: string): string | null {
+  const b = battleOf(c);
+  const u = unitOf(b, id);
+  const who = nameOf(c, id);
+  if (u.downed) return `${who} is down.`;
+  if (u.carriedBy) return CARRIED(who);
+  if (b.phase !== 'player' || u.actions < 1) return `${who} has no actions left this turn.`;
+  if ((u.noise ?? 0) >= NOISE.shout) return `${who} has shouted this turn. Everything that listens has heard it.`;
+  if (shoutTurns(c, u.pos).length) return null;
+  if (liveCreatures(b).some((k) => k.burrowed && dist(k.pos, u.pos) <= HEARING)) return null;
+  if (liveCreatures(b).some((k) => k.run)) return `Too far away: a Thornback about to run hears a shout from ${SHOUT_TILES} tiles.`;
+  return 'Nothing would follow a shout now. A Rootcrawler underground does, and a Thornback that is about to run.';
+}
+
+/**
+ * The way a Thornback runs at someone standing at `at`: straight at them and on past them, as far as it runs.
+ * A rock, a cliff, a tree, or a building ends it (`into`); walls and crates it does not see coming, as always.
+ */
+export function lureLane(c: Campaign, k: Creature, at: Vec): { lane: Vec[]; into: Vec | null } {
+  const n = chebyshev(k.pos, at);
+  const lane: Vec[] = [];
+  if (!n) return { lane, into: null };
+  const opts: MoveOpts = { mover: 'breaker', blocked: new Set(), occupied: new Set() };
+  let from = { ...k.pos };
+  for (let i = 1; i <= RUN_TILES; i++) {
+    const p = { x: Math.round(k.pos.x + ((at.x - k.pos.x) * i) / n), y: Math.round(k.pos.y + ((at.y - k.pos.y) * i) / n) };
+    if (!inBounds(c.map, p.x, p.y)) return { lane, into: null };
+    if (!Number.isFinite(stepCost(c.map, from, p, opts))) {
+      const solid = (q: Vec) => isSolid(tileAt(c.map, q.x, q.y));
+      const hard = [p, { x: from.x, y: p.y }, { x: p.x, y: from.y }].find((q) => !samePos(q, from) && solid(q));
+      const cliff = !isWater(tileAt(c.map, p.x, p.y)) && tileAt(c.map, p.x, p.y).elevation > tileAt(c.map, from.x, from.y).elevation;
+      return { lane, into: hard ?? (cliff ? p : null) };
+    }
+    lane.push(p);
+    from = p;
+  }
+  return { lane, into: null };
+}
+
+/** The building at the end of a Thornback's run, as things stand, or null: a wall, a rock, or nothing. */
+export function runHits(c: Campaign, k: Creature): Building | null {
+  if (!k.run || runBlocked(c, k)) return null;
+  const b = battleOf(c);
+  const end = k.run[k.run.length - 1] ?? k.pos;
+  const id = k.lured ? k.lured.into && tileAt(c.map, k.lured.into.x, k.lured.into.y).buildingId : b.intent.kind === 'building' ? b.intent.buildingId : null;
+  const bld = c.buildings.find((x) => x.id === id && !x.destroyed) ?? null;
+  return bld && (k.lured || touchesBuilding(end, bld)) ? bld : null;
+}
+
+/** Shout: louder than a shot, so what digs follows it; and a Thornback about to run runs at whoever shouted instead. */
+export function shout(c: Campaign, id: string): BattleEvent[] | null {
+  if (shoutProblem(c, id)) return null;
+  const b = battleOf(c);
+  const out = new Out(b);
+  const u = unitOf(b, id);
+  u.actions -= 1;
+  makeNoise(u, NOISE.shout);
+  const turned = shoutTurns(c, u.pos);
+  for (const k of turned) {
+    const { lane, into } = lureLane(c, k, u.pos);
+    k.run = lane;
+    k.lured = { by: id, into };
+    face(k, u.pos);
+  }
+  out.push({ t: 'shout', from: id, turned: turned.map((k) => k.id) });
+  out.log(turned.length ? `${nameOf(c, id)} shouts. ${turned.length > 1 ? `${turned.length} thornbacks turn` : 'The thornback turns'}: now ${turned.length > 1 ? 'they run' : 'it runs'} at ${nameOf(c, id)}.` : `${nameOf(c, id)} shouts. Everything that digs has heard it.`, 'colony');
+  return out.events;
+}
+
 // ---------------------------------------------------------------- damage
 
 function damageCreature(c: Campaign, out: Out, k: Creature, amount: number, source: KillSource) {
@@ -1453,9 +1579,26 @@ function move(c: Campaign, out: Out, k: Creature) {
   if (sp.breaks && windUp(c, out, k, target)) return;
 
   // Move toward the goal.
+  const way = wayTo(c, k, target);
+  if (way) walk(c, out, k, way.path, creatureMobility(c, k), way.opts);
+  if (!k.alive) return;
+  if (strikeIfAble(c, out, k, target)) return;
+  if (sp.breaks && windUp(c, out, k, target)) return;
+  // Grazers flick quills at anyone close.
+  if (sp.ranged) {
+    const inRange = standingUnits(b)
+      .filter((u) => dist(u.pos, k.pos) <= sp.ranged!.range && hasLos(c.map, k.pos, u.pos, SIGHT))
+      .sort((p, q) => dist(p.pos, k.pos) - dist(q.pos, k.pos));
+    if (inRange.length) strike(c, out, k, inRange[0], 'quills');
+  }
+}
+
+/** The way a walking creature takes to what it goes for, or as near to it as it can get. */
+function wayTo(c: Campaign, k: Creature, target: Target): { path: Vec[]; opts: MoveOpts } | null {
+  const b = battleOf(c);
   const goals = target.goals;
   const opts: MoveOpts = {
-    mover: sp.breaks ? 'breaker' : 'creature',
+    mover: SPECIES[k.species].breaks ? 'breaker' : 'creature',
     blocked: unitTiles(b),
     occupied: creatureTiles(b, k.id),
     climbers: has(c, 'climbers'),
@@ -1485,20 +1628,7 @@ function move(c: Campaign, out: Out, k: Creature) {
       }
     }
   }
-  if (best) {
-    const full = pathTo(r, best);
-    walk(c, out, k, full, creatureMobility(c, k), opts);
-  }
-  if (!k.alive) return;
-  if (strikeIfAble(c, out, k, target)) return;
-  if (sp.breaks && windUp(c, out, k, target)) return;
-  // Grazers flick quills at anyone close.
-  if (sp.ranged) {
-    const inRange = standingUnits(b)
-      .filter((u) => dist(u.pos, k.pos) <= sp.ranged!.range && hasLos(c.map, k.pos, u.pos, SIGHT))
-      .sort((p, q) => dist(p.pos, k.pos) - dist(q.pos, k.pos));
-    if (inRange.length) strike(c, out, k, inRange[0], 'quills');
-  }
+  return best ? { path: pathTo(r, best), opts } : null;
 }
 
 /** The loudest thing they did this turn is what gives them away. */
@@ -1637,13 +1767,8 @@ function strike(c: Campaign, out: Out, k: Creature, u: UnitState, kind: 'bite' |
   if (hit) damageUnit(c, out, u, damage);
 }
 
-/**
- * Walk a creature along `path` as far as `budget` allows, stopping on a tile it can stand on.
- * Overwatch fires as it enters each tile.
- */
-function walk(c: Campaign, out: Out, k: Creature, path: Vec[], budget: number, opts: MoveOpts) {
-  const b = battleOf(c);
-  // Work out where it will stop first.
+/** How far along `path` a creature gets with `budget`: the step it stops on, and the wall it breaks instead of going on. */
+function stopOn(c: Campaign, path: Vec[], budget: number, opts: MoveOpts): { stopAt: number; wall: Vec | null } {
   let spent = 0;
   let stopAt = 0;
   let wall: Vec | null = null;
@@ -1660,6 +1785,16 @@ function walk(c: Campaign, out: Out, k: Creature, path: Vec[], budget: number, o
     const free = opts.mover === 'flyer' ? canHover(c.map, n) : canStand(c.map, n);
     if (free && !opts.occupied.has(key(n))) stopAt = i;
   }
+  return { stopAt, wall };
+}
+
+/**
+ * Walk a creature along `path` as far as `budget` allows, stopping on a tile it can stand on.
+ * Overwatch fires as it enters each tile.
+ */
+function walk(c: Campaign, out: Out, k: Creature, path: Vec[], budget: number, opts: MoveOpts) {
+  const b = battleOf(c);
+  const { stopAt, wall } = stopOn(c, path, budget, opts);
   if (stopAt === 0) {
     if (wall) smash(c, out, k, wall);
     return;
@@ -1691,14 +1826,14 @@ function walk(c: Campaign, out: Out, k: Creature, path: Vec[], budget: number, o
  * A straight run from here to the building, in one of the eight directions, or null. Walls and
  * crates do not put a Thornback off: it is not that clever.
  */
-function runFrom(c: Campaign, k: Creature, bld: Building): Vec[] | null {
+function runFrom(c: Campaign, from: Vec, bld: Building): Vec[] | null {
   const opts: MoveOpts = { mover: 'breaker', blocked: new Set(), occupied: new Set() };
   let best: Vec[] | null = null;
   for (let dy = -1; dy <= 1; dy++)
     for (let dx = -1; dx <= 1; dx++) {
       if (!dx && !dy) continue;
       const lane: Vec[] = [];
-      let at = k.pos;
+      let at = from;
       for (let i = 0; i < RUN_TILES; i++) {
         const n = { x: at.x + dx, y: at.y + dy };
         if (!inBounds(c.map, n.x, n.y) || !Number.isFinite(stepCost(c.map, at, n, opts))) break;
@@ -1715,7 +1850,8 @@ function runFrom(c: Campaign, k: Creature, bld: Building): Vec[] | null {
 /** Lined up with what it came for, a Thornback stops, paws the ground, and shows where it will run. */
 function windUp(c: Campaign, out: Out, k: Creature, target: Target): boolean {
   if (k.lame || !target.building || target.building.destroyed) return false;
-  k.run = runFrom(c, k, target.building);
+  k.run = runFrom(c, k.pos, target.building);
+  k.lured = null;
   if (!k.run) return false;
   face(k, k.run[k.run.length - 1]);
   out.push({ t: 'paw', id: k.id });
@@ -1723,11 +1859,67 @@ function windUp(c: Campaign, out: Out, k: Creature, target: Target): boolean {
   return true;
 }
 
+/**
+ * Where a Thornback that is still walking will line up in the world's next turn, and the lane it will then show:
+ * a warning one turn before the red. Null if it will not have lined up by then. As things stand: whoever steps
+ * in its way, slows it, or puts up a wall can change it.
+ */
+export function comingRun(c: Campaign, k: Creature): { at: Vec; lane: Vec[] } | null {
+  const step = nextStep(c, k);
+  return step?.lane ? { at: step.at, lane: step.lane } : null;
+}
+
+/** Where a Thornback's next walk ends, the wall it breaks on the way, and the lane it has from there. */
+function nextStep(c: Campaign, k: Creature): { at: Vec; wall: Vec | null; lane: Vec[] | null } | null {
+  if (!SPECIES[k.species].breaks || !k.alive || !k.arrived || k.lame || k.run || k.stunned || k.blinded > 0) return null;
+  const target = targetFor(c, k);
+  const bld = target.building;
+  if (!bld || bld.destroyed || touchesBuilding(k.pos, bld)) return null;
+  const now = runFrom(c, k.pos, bld);
+  if (now) return { at: { ...k.pos }, wall: null, lane: now };
+  const way = wayTo(c, k, target);
+  if (!way) return null;
+  const { stopAt, wall } = stopOn(c, way.path, creatureMobility(c, k), way.opts);
+  const at = way.path[stopAt];
+  // Once it has walked, whoever is next to it comes first.
+  const busy = touchesBuilding(at, bld) || standingUnits(battleOf(c)).some((u) => adjacent(u.pos, at));
+  return { at, wall, lane: busy ? null : runFrom(c, at, bld) };
+}
+
+/**
+ * Before the mission starts: where the Thornbacks of the first wave will line up if no one stops them, so that
+ * a wall can be waiting for them. Played out on a copy, for the first few turns; nothing in the campaign changes.
+ */
+export function firstRuns(c: Campaign): { at: Vec; lane: Vec[]; turn: number }[] {
+  if (!waveSchedule(c)[0].creatures.some((g) => SPECIES[g.species].breaks)) return [];
+  const t = structuredClone(c);
+  if (!t.battle || t.battle.phase === 'over') {
+    startBattle(t);
+    t.battle!.units = [];
+  }
+  if (t.battle!.phase === 'deploy') beginBattle(t);
+  const out: { at: Vec; lane: Vec[]; turn: number }[] = [];
+  for (const k of liveCreatures(t.battle!))
+    for (let turn = 1; turn <= 3; turn++) {
+      const step = nextStep(t, k);
+      if (!step) break;
+      k.pos = { ...step.at };
+      if (step.wall) tileAt(t.map, step.wall.x, step.wall.y).structure = null;
+      if (!step.lane) continue;
+      out.push({ at: step.at, lane: step.lane, turn: turn + 1 });
+      break;
+    }
+  return out;
+}
+
 /** The run itself: over whoever stands in the way, and into the building, or head first into a wall. */
 function charge(c: Campaign, out: Out, k: Creature) {
   const b = battleOf(c);
   const lane = k.run!;
+  const lured = k.lured;
   k.run = null;
+  k.lured = null;
+  let through = true;
   let seg: Vec[] = [{ ...k.pos }];
   const show = () => {
     if (seg.length > 1) out.push({ t: 'move', id: k.id, path: seg, fast: true });
@@ -1741,14 +1933,18 @@ function charge(c: Campaign, out: Out, k: Creature) {
       out.push({ t: 'stunned', id: k.id });
       return out.log('It ran head first into it! It lies stunned, and its plates hang open: shoot it now, from any side.', 'colony');
     }
-    if (liveCreatures(b).some((o) => o !== k && !o.burrowed && samePos(o.pos, p))) break;
+    if (liveCreatures(b).some((o) => o !== k && !o.burrowed && samePos(o.pos, p))) {
+      through = false;
+      break;
+    }
     const u = standingUnits(b).find((x) => samePos(x.pos, p)) ?? b.units.find((x) => x.downed && !x.carriedBy && samePos(x.pos, p));
     face(k, p);
     k.pos = { ...p };
     seg.push({ ...p });
     if (u) {
       show();
-      u.pos = freeTileNear(c, [p], false) ?? u.pos;
+      // Aside, not further down its way: it runs over each of them once.
+      u.pos = freeTileNear(c, [p], false, lane) ?? u.pos;
       out.push({ t: 'shove', id: u.colonistId, to: { ...u.pos } });
       if (!u.downed) {
         out.log(`${nameOf(c, u.colonistId)} stands in its way: ${SPECIES[k.species].attackDamage} damage.`, 'world');
@@ -1764,6 +1960,20 @@ function charge(c: Campaign, out: Out, k: Creature) {
     }
   }
   show();
+  if (lured) {
+    if (!through) return;
+    const hit = lured.into && c.buildings.find((x) => !x.destroyed && x.id === tileAt(c.map, lured.into!.x, lured.into!.y).buildingId);
+    if (hit) {
+      out.push({ t: 'ram', id: k.id, at: { ...k.pos } });
+      return gnaw(c, out, k, hit, RUN_DAMAGE, 'runs into');
+    }
+    if (!lured.into) return out.log('The thornback runs past, stops, and looks round.', 'world');
+    face(k, lured.into);
+    k.stunned = true;
+    out.push({ t: 'ram', id: k.id, at: { ...k.pos } });
+    out.push({ t: 'stunned', id: k.id });
+    return out.log('It ran head first into something harder than itself! It lies stunned, and its plates hang open: shoot it now, from any side.', 'colony');
+  }
   const bld = b.intent.kind === 'building' ? c.buildings.find((x) => x.id === (b.intent as { buildingId: string }).buildingId) : null;
   if (bld && !bld.destroyed && touchesBuilding(k.pos, bld)) {
     out.push({ t: 'ram', id: k.id, at: { ...k.pos } });
@@ -1771,19 +1981,23 @@ function charge(c: Campaign, out: Out, k: Creature) {
   }
 }
 
-/** Will this run end in a wall or a crate, and not in the building? */
+/** Will this run end in a wall, a crate, or (after a shout) a rock, and not in a building? */
 export function runBlocked(c: Campaign, k: Creature): boolean {
-  return !!k.run?.some((p) => tileAt(c.map, p.x, p.y).structure);
+  if (k.run?.some((p) => tileAt(c.map, p.x, p.y).structure)) return true;
+  const into = k.run && k.lured?.into;
+  return !!into && !tileAt(c.map, into.x, into.y).buildingId;
 }
 
 /** The tiles Thornbacks are about to run over: up to the building, or to the first wall in the way. */
 export function runLanes(c: Campaign): Vec[] {
   if (!c.battle) return [];
-  return liveCreatures(c.battle).flatMap((k) => {
-    const run = k.run ?? [];
-    const wall = run.findIndex((p) => tileAt(c.map, p.x, p.y).structure);
-    return wall < 0 ? run : run.slice(0, wall + 1);
-  });
+  return liveCreatures(c.battle).flatMap((k) => cutLane(c, k.run ?? []));
+}
+
+/** A lane up to and with the first wall or crate in it. */
+export function cutLane(c: Campaign, lane: Vec[]): Vec[] {
+  const wall = lane.findIndex((p) => tileAt(c.map, p.x, p.y).structure);
+  return wall < 0 ? lane : lane.slice(0, wall + 1);
 }
 
 /** A Thornback puts its head down and a wall is gone. */
