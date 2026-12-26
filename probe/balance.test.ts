@@ -6,7 +6,7 @@ import { describe, it } from 'vitest';
 import { campaignOver, concludeAttack, finishBuildPhase, newCampaign, nextOffer, repairBuilding } from '../src/sim/campaign';
 import type { Campaign, DareId, SiteId } from '../src/sim/types';
 import { DARES, dareState, rewardText } from '../src/sim/dares';
-import { average, built, carefulBuild, guard, pickPerk, putBeacon, resetBuilt, resetTally, sensible, stationary, tally, type Bot } from './bots';
+import { NONE, average, built, carefulBuild, forgetful, guard, pickPerk, putBeacon, resetBuilt, resetTally, sensible, stationary, tally, type Bot } from './bots';
 
 const ENV = (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env ?? {};
 const SEEDS = Number(ENV.SEEDS) || 50;
@@ -54,6 +54,10 @@ function run(name: string, bot: Bot, between: (c: Campaign) => void, perk: (seed
   console.log(`  per campaign: dead ${(dead / SEEDS).toFixed(2)} · taken ${(taken / SEEDS).toFixed(2)} · brought home ${(freed / SEEDS).toFixed(2)}`);
   console.log(`  adaptations: ${Object.entries(adaptations).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} ${v}`).join(', ')}`);
 }
+
+/** Without the answers that came later: low walls and shouts in battle. */
+const OLD = { wall: false, shout: false };
+const NEW = { wall: true, shout: true };
 
 const GROWN = [
   { id: 'resist_ballistic', category: 'weapon', value: 'ballistic' },
@@ -112,6 +116,7 @@ describe('probe', () => {
   it('campaigns', () => {
     run('stands still, shoots the body, builds nothing, learns nothing', stationary, () => {}, () => null);
     run('average: builds and learns, forgets the new creature every other time', average, carefulBuild);
+    run('average, but never uses walls or shouts in battle', forgetful(OLD), carefulBuild);
     run('guards the target, best shot, repairs the habitat', guard, (c) => {
       while (repairBuilding(c, 'habitat') === null);
     });
@@ -120,6 +125,7 @@ describe('probe', () => {
     run('the same, and the beacon where the Hill starts furthest away', sensible(), carefulBuild, undefined, true);
     const per = (xs: number[]) => xs.map((x) => (x / SEEDS).toFixed(1)).join(' / ');
     console.log(`  before missions 1 to 6: low walls built ${per(built.walls)} · stores left ${per(built.storesLeft)}`);
+    run('plays with sense, but never uses walls or shouts in battle', sensible(OLD), carefulBuild);
     // The same bot and builds, but every choice of what to learn is let go.
     run('plays with sense, builds, learns nothing', sensible(), carefulBuild, () => null);
   }, 600000);
@@ -130,14 +136,18 @@ describe('probe', () => {
       console.log(`Mission ${n}:`);
       mission(n, 'careless: stands still, shoots the body', stationary, true);
       mission(n, 'average: forgets the new creature every other time', average, true);
+      mission(n, '  the same, but never uses walls or shouts in battle', forgetful(OLD), true);
+      if (n === 3) mission(n, '  the same, with walls but no shouts', forgetful({ shout: false }), true);
+      if (n === 3) mission(n, '  the same, with shouts but no walls', forgetful({ wall: false }), true);
+      if (n === 3) mission(n, '  the same, but heeds the red half the times it forgets', forgetful({}, 0.5), true);
       resetTally();
       mission(n, 'careful: answers it', sensible(), true);
       const t = tally;
-      const acts = t.shots + t.thrown + t.watch + t.fires;
+      const acts = t.shots + t.thrown + t.watch + t.fires + t.walls + t.shouts;
       const pct = (x: number) => `${Math.round((100 * x) / Math.max(1, acts))}%`;
       console.log(
         `    what the careful one does: ${(t.steps / t.people).toFixed(1)} tiles walked per colonist per turn, ${(t.out / t.people).toFixed(1)} tiles from the middle, nearest friend ${(t.apart / t.people).toFixed(1)} tiles away` +
-          ` · of all actions: shots at the body or head ${pct(t.shots - t.legs)}, at the legs ${pct(t.legs)}, thrown ${pct(t.thrown)}, overwatch ${pct(t.watch)}, nest fires ${pct(t.fires)}`,
+          ` · of all actions: shots at the body or head ${pct(t.shots - t.legs)}, at the legs ${pct(t.legs)}, thrown ${pct(t.thrown)}, overwatch ${pct(t.watch)}, nest fires ${pct(t.fires)}, walls put up ${pct(t.walls)}, shouts ${pct(t.shouts)}`,
       );
     }
   }, 600000);
@@ -157,9 +167,12 @@ describe('probe', () => {
     if (ONLY(2)) mission(2, 'waits on Overwatch, and one makes noise', sensible());
     console.log('Mission 3, Thornbacks:');
     if (ONLY(3)) mission(3, 'stands still, shoots the body', stationary);
-    if (ONLY(3)) mission(3, 'plays with sense, but always shoots their body', sensible({ flank: false }));
-    if (ONLY(3)) mission(3, 'legs, sides, grenades, but no eye for the run-up', sensible({ runs: false }));
-    if (ONLY(3)) mission(3, 'plays with sense: legs, sides, grenades, run-ups', sensible());
+    if (ONLY(3)) mission(3, 'forgets everything, but shouts and puts up walls', forgetful({ ...NONE, ...NEW }));
+    if (ONLY(3)) mission(3, 'plays with sense, but always shoots their body', sensible({ flank: false, ...OLD }));
+    if (ONLY(3)) mission(3, 'plays with sense, but always shoots their body; walls and shouts', sensible({ flank: false }));
+    if (ONLY(3)) mission(3, 'legs, sides, grenades, but no eye for the run-up', sensible({ runs: false, ...OLD }));
+    if (ONLY(3)) mission(3, 'plays with sense: legs, sides, grenades, run-ups', sensible(OLD));
+    if (ONLY(3)) mission(3, 'plays with sense: legs, sides, grenades, run-ups, walls and shouts', sensible());
     console.log('Mission 4, Skimmers:');
     if (ONLY(4)) mission(4, 'stands still, shoots the body', stationary);
     if (ONLY(4)) mission(4, 'plays with sense, but spreads out', sensible({ pairs: false }));

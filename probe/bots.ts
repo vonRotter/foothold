@@ -28,6 +28,7 @@ import {
   isAlone,
   draggedAlone,
   liveCreatures,
+  lureLane,
   moveRange,
   moveUnit,
   nearestBody,
@@ -38,7 +39,12 @@ import {
   pointOut,
   pointProblem,
   predictFirstWave,
+  raiseWall,
+  runBlocked,
+  runHits,
   runLanes,
+  shout,
+  shoutProblem,
   shotBreakdown,
   sporeDamage,
   stabilize,
@@ -46,9 +52,10 @@ import {
   targetProblem,
   throwArea,
   unitStats,
+  wallProblem,
 } from '../src/sim/combat';
-import { HEARING, SPECIES, WEAPONS } from '../src/sim/data';
-import { CENTER, adjacent, chebyshev, coverAgainst, dist, samePos } from '../src/sim/map';
+import { HEARING, SHOUT_TILES, SPECIES, WEAPONS } from '../src/sim/data';
+import { CENTER, adjacent, chebyshev, coverAgainst, dist, samePos, tileAt } from '../src/sim/map';
 import { goalTiles, rankApproaches } from '../src/sim/mind';
 import { reach } from '../src/sim/path';
 import type { BodyPart, Campaign, Creature, UnitState, Vec, WeaponId } from '../src/sim/types';
@@ -56,7 +63,7 @@ import type { BodyPart, Campaign, Creature, UnitState, Vec, WeaponId } from '../
 export type Bot = (c: Campaign) => void;
 
 // What a player does in a mission, counted: the probe uses it to see whether missions ask for different play.
-export const tally = { shots: 0, legs: 0, sides: 0, thrown: 0, watch: 0, fires: 0, steps: 0, turns: 0, people: 0, apart: 0, out: 0 };
+export const tally = { shots: 0, legs: 0, sides: 0, thrown: 0, watch: 0, fires: 0, walls: 0, shouts: 0, steps: 0, turns: 0, people: 0, apart: 0, out: 0 };
 export function resetTally() {
   for (const k of Object.keys(tally) as (keyof typeof tally)[]) tally[k] = 0;
 }
@@ -169,27 +176,47 @@ export interface Sense {
   spread: boolean;
   /** Goes for the Hill's legs, then its heart. */
   kneel: boolean;
+  /** Puts a low wall in the way of a run that no one has stopped, if there is a store for it. */
+  wall: boolean;
+  /** Shouts to turn a run on themselves, from a spot where it ends in a rock or a wall, or runs past. */
+  shout: boolean;
   /** Moves at all, for a better shot or a safer place. */
   moves: boolean;
 }
-export const FULL: Sense = { watch: true, noise: 'one', flank: true, pairs: true, runs: true, braced: true, spread: true, kneel: true, moves: true };
+export const FULL: Sense = { watch: true, noise: 'one', flank: true, pairs: true, runs: true, braced: true, spread: true, kneel: true, wall: true, shout: true, moves: true };
 
 /**
  * An average player: knows the goal, moves, takes cover, and picks good shots, but remembers what
  * to do about the new creature only every other time a colonist acts.
  */
-export function average(c: Campaign) {
+export const average: Bot = (c) => forgetful()(c);
+
+/**
+ * The same, with some answers never learned (`never`), or with a better memory for runs while one is shown in
+ * red (`heeds`: how often, 0 to 1): what the clearer warnings are meant to do. How far they do it, only people can show.
+ */
+export function forgetful(never: Partial<Sense> = {}, heeds = 0): Bot {
+  return (c) => forgetfulTurns(c, { ...FULL, ...never }, heeds);
+}
+function forgetfulTurns(c: Campaign, KNOWS: Sense, heeds: number) {
   let n = c.seed * 7919 + c.attack;
   const remembers = () => {
     n = (Math.imul(n, 1103515245) + 12345) >>> 0;
     return ((n >>> 16) & 1) === 1;
   };
+  // A second coin, so that the first falls the same way whether it is used or not.
+  let m = c.seed * 104729 + c.attack;
+  const heeded = () => {
+    if (!heeds || !runLanes(c).length) return false;
+    m = (Math.imul(m, 1103515245) + 12345) >>> 0;
+    return ((m >>> 16) & 1023) / 1024 < heeds;
+  };
   startBattle(c);
-  deployWell(c, remembers() ? FULL : NONE);
+  deployWell(c, remembers() ? KNOWS : NONE);
   beginBattle(c);
-  turns(c, (id) => play(c, id, remembers() ? FULL : NONE));
+  turns(c, (id) => play(c, id, remembers() ? KNOWS : heeded() ? { ...NONE, flank: true, runs: true, wall: KNOWS.wall, shout: KNOWS.shout } : NONE));
 }
-const NONE: Sense = { watch: false, flank: false, pairs: false, runs: false, braced: false, spread: false, kneel: false, moves: true };
+export const NONE: Sense = { watch: false, flank: false, pairs: false, runs: false, braced: false, spread: false, kneel: false, wall: false, shout: false, moves: true };
 
 const WORTH: Record<Creature['species'], number> = { grazer: 1, rootcrawler: 1.5, thornback: 1.7, skimmer: 1.4, sporecaster: 1.4, hill: 3 };
 
@@ -347,6 +374,80 @@ function placeValue(c: Campaign, u: UnitState, p: Vec, S: Sense, walkTo: Map<num
   return s;
 }
 
+/**
+ * A run that will hit something of ours, and the certain ways to stop it: a low wall in the red, or a shout. Both
+ * cost something, so they wait until the friends who still have a shot at its legs have had it.
+ * True if this colonist has done one of them.
+ */
+function stopRun(c: Campaign, id: string, S: Sense): boolean {
+  if (!S.wall && !S.shout) return false;
+  const b = c.battle!;
+  const u = b.units.find((x) => x.colonistId === id)!;
+  const col = c.colonists.find((x) => x.id === id)!;
+  const runs = liveCreatures(b).filter((k) => k.run && !runBlocked(c, k) && runHits(c, k));
+  if (!runs.length) return false;
+  const later = b.units.filter((x) => x !== u && !x.downed && !x.carriedBy && x.actions > 0).length;
+  if (later >= 2 * runs.length) return false;
+  // A good shot at the legs is worth more than a wall: it stops the run for good.
+  const legs = (at?: Vec) => Math.max(0, ...runs.flatMap((k) => unitStats(col).weapons.filter((w) => !WEAPONS[w].area && !targetProblem(c, id, w, k.id, at)).map((w) => shotBreakdown(c, id, w, k.id, 'legs', false, at).chance)));
+  if (later > 0 && legs() >= 65) return false;
+  const spots = [u.pos, ...(u.actions === 2 ? moveRange(c, id).walk : [])];
+  const near = (p: Vec) => dist(p, u.pos);
+  if (S.wall && (c.stores ?? 0) > 0) {
+    let best: { to: Vec; at: Vec; v: number } | null = null;
+    for (const to of spots)
+      for (const k of runs)
+        for (const at of k.run!) {
+          const t = tileAt(c.map, at.x, at.y);
+          if (!adjacent(to, at) || t.growth || t.structure || t.base === 'ford' || b.units.some((x) => x !== u && samePos(x.pos, at)) || (samePos(at, u.pos) && samePos(to, u.pos))) continue;
+          if (runs.some((q) => q.run!.some((p) => samePos(p, to)))) continue;
+          const v = runs.filter((q) => q.run!.some((p) => samePos(p, at))).length * 5 - near(to) * 0.1 - (dist(to, k.pos) < 2 ? 1 : 0);
+          if (!best || v > best.v) best = { to, at, v };
+        }
+    if (best) {
+      if (!samePos(best.to, u.pos)) do_moveUnit(c, id, best.to);
+      if (!wallProblem(c, id, best.at)) {
+        tally.walls += 1;
+        raiseWall(c, id, best.at);
+        return true;
+      }
+      return false;
+    }
+  }
+  if (S.shout) {
+    let best: { to: Vec; v: number } | null = null;
+    for (const to of spots) {
+      let v = -near(to) * 0.05;
+      for (const k of liveCreatures(b).filter((x) => x.run && chebyshev(x.pos, to) <= SHOUT_TILES)) {
+        const { lane, into } = lureLane(c, k, to);
+        const wall = lane.findIndex((p) => tileAt(c.map, p.x, p.y).structure);
+        const me = lane.findIndex((p) => samePos(p, to));
+        const building = wall < 0 && !!into && !!tileAt(c.map, into.x, into.y).buildingId;
+        const stuns = wall >= 0 || (!!into && !building);
+        const reached = me >= 0 && (wall < 0 || wall > me);
+        // Whoever shouts from where they stand can still step aside.
+        const hurt = reached && !samePos(to, u.pos);
+        v += building ? -5 : (stuns ? 3 : 2) - (hurt ? (col.hp > 4 ? 1.5 : 6) : 0) - 3 * b.units.filter((x) => x !== u && lane.some((p) => samePos(p, x.pos))).length;
+      }
+      if (!best || v > best.v) best = { to, v };
+    }
+    if (best && best.v > 0.8) {
+      if (!samePos(best.to, u.pos)) do_moveUnit(c, id, best.to);
+      if (!shoutProblem(c, id)) {
+        tally.shouts += 1;
+        shout(c, id);
+        // Out of the way, if there is still a step to take.
+        if (u.actions > 0 && runLanes(c).some((p) => samePos(p, u.pos))) {
+          const d = moveRange(c, id).walk.filter((p) => !runLanes(c).some((q) => samePos(p, q))).sort((p, q) => near(p) - near(q))[0];
+          if (d) do_moveUnit(c, id, d);
+        }
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function play(c: Campaign, id: string, S: Sense) {
   const b = c.battle!;
   const u = b.units.find((x) => x.colonistId === id)!;
@@ -382,6 +483,8 @@ function play(c: Campaign, id: string, S: Sense) {
     const k = liveCreatures(b).filter((q) => !pointProblem(c, id, q.id)).sort((p, q) => WORTH[q.species] * Math.min(8, q.hp) - WORTH[p.species] * Math.min(8, p.hp))[0];
     if (k && k.hp > 3) pointOut(c, id, k.id);
   }
+  if (stopRun(c, id, S) && !isUp()) return;
+  if (!isUp()) return;
   // Move and shoot, or shoot from here: whichever is worth most.
   const here = placeValue(c, u, u.pos, S, walkTo);
   let plan: { to: Vec | null; v: number } = { to: null, v: here + Math.max(bestShot(c, id, S)?.v ?? 0, bestThrow(c, id, S)?.v ?? 0) };
