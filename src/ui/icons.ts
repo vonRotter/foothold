@@ -30,6 +30,7 @@ const P: Record<string, string> = {
   point_out: 'M3 10h11v4H3zM14 9l7 3-7 3M3 14l3 6h3l-1-6',
   tough: 'M12 2l8 3v7c0 5-4 8-8 10-4-2-8-5-8-10V5zM8 12h8M12 8v8',
   swift: 'M3 6h8M3 12h6M3 18h8M13 5l7 7-7 7',
+  shout: 'M3 9h4l7-5v16l-7-5H3zM17 9v6M20 6v12',
   undo: 'M9 6L4 11l5 5M4 11h11a5 5 0 0 1 0 10h-3',
   log: 'M5 4h14v16H5zM8 8h8M8 12h8M8 16h5',
   next: 'M4 5h10v14H4zM14 12h7M18 9l3 3-3 3',

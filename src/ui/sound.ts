@@ -6,7 +6,7 @@
 export type Sfx =
   | 'click' | 'select' | 'deny' | 'move' | 'shot' | 'shotHeavy' | 'knife' | 'throw' | 'blast'
   | 'hit' | 'miss' | 'kill' | 'hurt' | 'downed' | 'bite' | 'gnaw' | 'arrive' | 'surface'
-  | 'turn' | 'world' | 'place' | 'remove' | 'drop' | 'win' | 'lose' | 'aim' | 'cursor' | 'cargo';
+  | 'turn' | 'world' | 'place' | 'remove' | 'drop' | 'win' | 'lose' | 'aim' | 'cursor' | 'cargo' | 'shout' | 'charge';
 
 let ctx: AudioContext | null = null;
 let master: GainNode | null = null;
@@ -115,6 +115,9 @@ export function sfx(name: Sfx) {
     case 'remove': tone('square', 260, 200, 0.05, 0.05); break;
     case 'drop': tone('sine', 1200, 200, 0.6, 0.06); noise(0.5, 0.5, 700, 30, 0.6); tone('sine', 70, 35, 0.5, 0.35, 0.6); break;
     case 'cargo': [660, 880].forEach((f, i) => tone('triangle', f, f, 0.12, 0.07, i * 0.09)); break;
+    case 'shout': tone('sawtooth', 300, 520, 0.16, 0.12); tone('sawtooth', 520, 380, 0.26, 0.13, 0.14); break;
+    // Hooves: three heavy beats, quickening.
+    case 'charge': [0, 0.3, 0.52].forEach((d, i) => { tone('sine', 95, 42, 0.2, 0.26 + i * 0.05, d); noise(0.12, 0.16, 500, 40, d); }); break;
     case 'win': [523, 659, 784].forEach((f, i) => tone('square', f, f, 0.16, 0.05, i * 0.13)); break;
     case 'lose': [392, 330, 262].forEach((f, i) => tone('triangle', f, f * 0.98, 0.3, 0.07, i * 0.22)); break;
   }

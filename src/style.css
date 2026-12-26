@@ -56,6 +56,8 @@ kbd { font: 12px var(--mono); color: var(--muted); }
 #objective .row { display: flex; justify-content: space-between; gap: 12px; color: var(--muted); font-size: 14px; }
 #objective .row b { color: var(--text); font-weight: 600; }
 #objective .wave { color: var(--world); }
+#objective .meter { position: relative; }
+#objective .meter .risk { position: absolute; top: 0; height: 100%; background: repeating-linear-gradient(-45deg, #e0443a 0 4px, #5a1712 4px 8px); }
 #objective .meter { height: 8px; background: rgba(255,255,255,0.1); margin: 4px 0 2px; }
 #objective .meter.low > div, #objective .meter.hit > div { background: var(--danger); }
 #objective .meter.hit { animation: hitpulse 1s ease-in-out 3; }
@@ -79,10 +81,17 @@ kbd { font: 12px var(--mono); color: var(--muted); }
 #helpbtn:hover { color: var(--text); border-color: var(--line-strong); }
 #hint { left: 50%; bottom: 92px; transform: translateX(-50%); max-width: min(780px, 62vw); background: rgba(10, 13, 16, 0.84); border-left: 3px solid var(--tac); padding: 6px 14px; font-size: 16px; text-align: center; pointer-events: none; }
 #hint b { color: var(--tac); font-weight: 600; }
+#hint b.soon, .help b.soon { color: #ff9a3d; }
 #hint .warn { color: var(--dash); }
 #hint .cargo { color: #ffc070; }
 .wave-label { position: absolute; left: 0; top: 0; display: flex; align-items: center; gap: 6px; white-space: nowrap; background: rgba(40, 12, 12, 0.85); border: 1px solid #b0503a; color: #ffd0c4; font: 600 13px var(--sans); letter-spacing: 0.06em; padding: 2px 8px; }
 .wave-label.imminent { border-color: var(--danger); color: #ffb4ae; }
+.run-sign { font-size: 15px; font-weight: 700; letter-spacing: 0.02em; padding: 3px 10px; }
+.run-sign.now { background: #a3221a; border-color: #ffb4ae; color: #fff; }
+.run-sign.soon { background: rgba(58, 38, 4, 0.92); border-color: #ff9a3d; color: #ffc48a; }
+.run-sign.good { background: rgba(12, 40, 20, 0.92); border-color: var(--good); color: #b9f2c4; }
+.run-sign .arrow { color: inherit; }
+.floater.shout { color: #ffd166; font-size: 24px; }
 .wave-label .arrow { display: inline-block; color: var(--danger); font-size: 12px; }
 .help { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 20px; font-size: 15px; }
 .mbox.helpbox { width: min(940px, calc(100vw - 32px)); padding: 14px 22px; }

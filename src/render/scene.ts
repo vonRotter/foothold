@@ -42,6 +42,28 @@ export interface OverlaySpec {
   digs?: { from: Vec; to: Vec; heard: boolean }[];
   /** Where ending the turn will hurt: under the Walking Hill's next step. */
   danger?: Vec[];
+  /** The lanes Thornbacks run down: when the turn ends (red), or the turn after that (amber, from where they will line up). */
+  runs?: RunLane[];
+}
+
+export interface RunLane {
+  /** Where it starts from, and the tiles it runs over. */
+  at: Vec;
+  lane: Vec[];
+  next: boolean;
+  /** Where it stands now, if it still has to walk to the start of its lane. */
+  from?: Vec;
+  /** What it will hit: a building's corner tiles, or the wall or rock that stops it. */
+  hits?: { pos: Vec; size: number } | null;
+  stops?: Vec | null;
+}
+
+/** A sign on the map; when what it is about is out of view, it slides to the screen's edge with an arrow. */
+export interface Sign {
+  at: Vec;
+  lift: number;
+  text: string;
+  kind: 'now' | 'soon' | 'good';
 }
 
 interface Tween {
@@ -65,9 +87,17 @@ function hash(n: number): number {
 }
 
 /** A colonist's label while something underground is listening: silent, a walk, a run, a shot. */
-const NOISE_NAME = ['', '♪ heard', '♪♪ loud', '♪♪♪ very loud'];
+const NOISE_NAME = ['', '♪ heard', '♪♪ loud', '♪♪♪ very loud', '♪♪♪♪ shouting'];
 
 const COLONY_ORANGE = 0xe07a2e;
+/** What comes in two turns, not at the end of this one. */
+const AMBER = 0xff8a1e;
+
+/** An arrow head lying on the ground, pointing along +z. */
+function chevronGeometry(): THREE.BufferGeometry {
+  const s = new THREE.Shape([[-0.3, -0.2], [0, 0.1], [0.3, -0.2], [0.3, 0], [0, 0.3], [-0.3, 0]].map(([x, y]) => new THREE.Vector2(x, y)));
+  return new THREE.ShapeGeometry(s).rotateX(Math.PI / 2);
+}
 /** What comes out of each species when it is hit. */
 const BLOOD: Record<Creature['species'], [number, number]> = {
   grazer: [0xe25a9c, 0x7a1e52], rootcrawler: [0xc08a50, 0x6e3456], thornback: [0xe8b98c, 0x3c4a34],
@@ -100,6 +130,7 @@ export class Scene3D {
   private goal = new THREE.Vector3(24, 0, 26);
   private markers = new THREE.Group();
   private markerLabels: { el: HTMLDivElement; pos: THREE.Vector3 }[] = [];
+  private signs: { el: HTMLDivElement; pos: THREE.Vector3 }[] = [];
   private previewLabels: { el: HTMLDivElement; pos: THREE.Vector3 }[] = [];
   private yaw = 0;
   private yawGoal = 0;
@@ -251,7 +282,7 @@ export class Scene3D {
    * camera starts from the zoom the player chose and only backs off when the squad does not fit.
    * Returns how many of `must` it could not keep in view.
    */
-  frameClear(c: Campaign, main: Vec, must: Vec[], want: { pos: Vec; big: boolean }[], blocked: ScreenBox[], snap = false): number {
+  frameClear(c: Campaign, main: Vec, must: Vec[], want: { pos: Vec; big: boolean; cost?: number }[], blocked: ScreenBox[], snap = false): number {
     const view = this.renderer.domElement.getBoundingClientRect();
     const cam = this.camera.clone();
     const yaw = this.yawGoal;
@@ -263,7 +294,7 @@ export class Scene3D {
       const foot = this.world(c, p, 0);
       return [-wide, wide].flatMap((side) => [0, tall].map((up) => foot.clone().addScaledVector(right, side).add(new THREE.Vector3(0, up, 0))));
     };
-    const figures = [...must.map((p) => ({ at: corners(p), cost: 200 })), ...want.map((k) => ({ at: k.big ? corners(k.pos, 1.5, 3.4) : corners(k.pos), cost: k.big ? 20 : 2 }))];
+    const figures = [...must.map((p) => ({ at: corners(p), cost: 200 })), ...want.map((k) => ({ at: k.big ? corners(k.pos, 1.5, 3.4) : corners(k.pos), cost: k.cost ?? (k.big ? 20 : 2) }))];
     const v = new THREE.Vector3();
     const gap = 8;
     const hidden = (at: THREE.Vector3[]) => {
@@ -1032,6 +1063,18 @@ export class Scene3D {
     }
   }
 
+  /** Signs for what the next turns bring: which building is about to be run into, and what it will cost. */
+  setSigns(c: Campaign, list: Sign[]) {
+    for (const l of this.signs) l.el.remove();
+    this.signs = list.map((m) => {
+      const el = document.createElement('div');
+      el.className = `wave-label run-sign ${m.kind}`;
+      el.innerHTML = `<span class="arrow">▲</span><span class="txt">${m.text}</span>`;
+      this.labelLayer.appendChild(el);
+      return { el, pos: this.world(c, m.at, m.lift) };
+    });
+  }
+
   /** Small labels over enemies: what the selected colonist could do to them from a hovered tile. */
   setPreviewLabels(c: Campaign, list: { at: Vec; text: string; good: boolean }[]) {
     for (const l of this.previewLabels) l.el.remove();
@@ -1071,11 +1114,14 @@ export class Scene3D {
         ch.position.y = ch.userData.bob + 0.08 * Math.sin(this.time * 4);
         ch.rotation.y = this.time * 1.5;
       }
+      // Arrows that light up one after the other, the way it will run.
+      if (ch.userData.march !== undefined) ((ch as THREE.Mesh).material as THREE.MeshBasicMaterial).opacity = ch.userData.bright * (0.35 + 0.65 * Math.max(0, Math.sin(this.time * 5 - ch.userData.march * 0.8)));
+      if (ch.userData.throb) ((ch as THREE.Mesh).material as THREE.MeshBasicMaterial).opacity = 0.65 + 0.35 * Math.sin(this.time * 5);
     }
     for (const ch of this.markers.children) {
       if (ch.userData.pulse) ((ch as THREE.Mesh).material as THREE.MeshBasicMaterial).opacity = 0.16 + 0.1 * Math.sin(this.time * 4);
     }
-    if (!this.markerLabels.length) return;
+    if (!this.markerLabels.length && !this.signs.length) return;
     // Where the interface and the figures are on the screen: a sign goes beside them.
     const taken: ScreenBox[] = [...(this.labelAvoid?.() ?? [])];
     const foot = new THREE.Vector3();
@@ -1092,7 +1138,7 @@ export class Scene3D {
       const y0 = ((1 - top.y) / 2) * h;
       taken.push({ x0: cx - (y1 - y0) * 0.45, x1: cx + (y1 - y0) * 0.45, y0, y1: y1 + 8 });
     }
-    for (const m of this.markerLabels) {
+    for (const m of [...this.signs, ...this.markerLabels]) {
       const p = m.pos.clone().project(this.camera);
       const behind = p.z > 1;
       let x = behind ? -p.x : p.x;
@@ -1225,6 +1271,54 @@ export class Scene3D {
     addTiles(o.marks, PAL.buildingTrim, 0.35, 0.05);
     if (o.preview) addTiles(o.preview.tiles, o.preview.valid ? PAL.zone : PAL.danger, 0.55, 0.06);
     addTiles(o.incoming, PAL.danger, 0.3, 0.04);
+    for (const r of o.runs ?? []) {
+      const color = r.next ? PAL.danger : AMBER;
+      addArea(r.lane, color, r.next ? 0.5 : 0.16, 1, 0.06, r.next);
+      const tiles = [r.at, ...r.lane];
+      r.lane.forEach((p, i) => {
+        const back = tiles[i];
+        const arrow = new THREE.Mesh(chevronGeometry(), new THREE.MeshBasicMaterial({ color: r.next ? 0xffe3d6 : AMBER, transparent: true, depthWrite: false, side: THREE.DoubleSide }));
+        arrow.position.copy(this.world(c, p, 0.1));
+        arrow.rotation.y = Math.atan2(p.x - back.x, p.y - back.y);
+        arrow.userData.march = i;
+        arrow.userData.bright = r.next ? 1 : 0.85;
+        arrow.renderOrder = 4;
+        this.overlay.add(arrow);
+      });
+      if (r.from && (r.from.x !== r.at.x || r.from.y !== r.at.y)) {
+        // Still on its way: dots to where it will line up, and a ring where it will stand.
+        const a = this.world(c, r.from, 0.12);
+        const z = this.world(c, r.at, 0.12);
+        const n = Math.max(2, Math.round(a.distanceTo(z) / 0.5));
+        const dots = new THREE.InstancedMesh(new THREE.CircleGeometry(0.09, 10).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.9, depthWrite: false }), n);
+        for (let i = 0; i < n; i++) dots.setMatrixAt(i, new THREE.Matrix4().setPosition(a.clone().lerp(z, (i + 1) / (n + 1))));
+        dots.renderOrder = 4;
+        this.overlay.add(dots);
+        const ring = new THREE.Mesh(new THREE.RingGeometry(0.36, 0.46, 28).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.9, depthWrite: false }));
+        ring.position.copy(z);
+        ring.renderOrder = 4;
+        this.overlay.add(ring);
+      }
+      if (r.hits) {
+        // A thick frame on the ground round what it will hit.
+        const s = r.hits.size;
+        const mid = this.world(c, r.hits.pos, 0.1).add(new THREE.Vector3((s - 1) / 2, 0, (s - 1) / 2));
+        const half = s / 2 + 0.12;
+        for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          const bar = new THREE.Mesh(new THREE.PlaneGeometry(dx ? 0.16 : half * 2 + 0.16, dx ? half * 2 + 0.16 : 0.16).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color, transparent: true, depthWrite: false }));
+          bar.position.copy(mid).add(new THREE.Vector3(dx * half, 0, dz * half));
+          bar.userData.throb = r.next;
+          bar.renderOrder = 4;
+          this.overlay.add(bar);
+        }
+      }
+      if (r.stops) {
+        const cross = new THREE.Mesh(new THREE.RingGeometry(0.5, 0.66, 4, 1).rotateX(-Math.PI / 2).rotateY(Math.PI / 4), new THREE.MeshBasicMaterial({ color: PAL.zone, depthTest: false, transparent: true }));
+        cross.position.copy(this.world(c, r.stops, 0.12));
+        cross.renderOrder = 6;
+        this.overlay.add(cross);
+      }
+    }
     for (const d of o.digs ?? []) {
       // It digs in a straight line under everything, so the line is drawn over everything.
       const color = d.heard ? 0xffd166 : 0xff8a7a;
@@ -1582,6 +1676,40 @@ export class Scene3D {
         case 'terrain':
           this.buildTerrain(c);
           break;
+        case 'wall': {
+          const g = this.units.get(e.from);
+          const at = this.world(c, e.at, 0.3);
+          if (g) g.rotation.y = Math.atan2(at.x - g.position.x, at.z - g.position.z);
+          this.puff(at, 0.6, 0xb0a898);
+          this.float('low wall', at.clone().add(new THREE.Vector3(0, 0.9, 0)), 'cargo');
+          await this.wait(0.2);
+          break;
+        }
+        case 'shout': {
+          const g = this.units.get(e.from);
+          if (!g) break;
+          this.float('HEY!', g.position.clone().add(new THREE.Vector3(0, 1.8, 0)), 'shout');
+          const rings = [0, 1, 2].map(() => {
+            const m = new THREE.Mesh(new THREE.RingGeometry(0.94, 1, 40).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xffd166, transparent: true, depthTest: false }));
+            m.position.copy(g.position).add(new THREE.Vector3(0, 0.12, 0));
+            this.fx.add(m);
+            return m;
+          });
+          const turned = e.turned.map((id) => this.units.get(id)).filter((x): x is THREE.Group => !!x);
+          await this.tween(0.7, (q) => {
+            rings.forEach((m, i) => {
+              const k = Math.max(0, Math.min(1, q * 1.5 - i * 0.22));
+              m.scale.setScalar(0.4 + k * 5);
+              (m.material as THREE.MeshBasicMaterial).opacity = k > 0 ? 0.9 * (1 - k) : 0;
+            });
+            if (q > 0.45) for (const t of turned) t.rotation.y = Math.atan2(g.position.x - t.position.x, g.position.z - t.position.z);
+          });
+          for (const m of rings) {
+            this.fx.remove(m);
+            m.geometry.dispose();
+          }
+          break;
+        }
         case 'smash':
           if (!this.instant) {
             const at = this.world(c, e.at, 0.4);

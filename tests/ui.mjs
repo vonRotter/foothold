@@ -685,6 +685,53 @@ for (let n = 1; n <= 6; n++) {
     check(/about to run/.test(r.labels), 'its label says so too', r.labels);
     await wait(300);
     await page.screenshot({ path: `${SHOTS}run.png` });
+    // The signs on the map and the bar say what it will cost; a shout or a wall changes them.
+    const answer = await app(async () => {
+      const a = window.foothold;
+      const b = a.c.battle;
+      const [u, v] = b.units;
+      const k = b.creatures.find((q) => q.run);
+      const bld = a.c.buildings.find((x) => x.id === b.intent.buildingId);
+      const was = structuredClone({ run: k.run, stores: a.c.stores, noise: u.noise, u: u.pos, v: v.pos });
+      const text = (q) => document.querySelector(q)?.textContent ?? '';
+      const press = (icon) => a.useAbility(a.abilities().find((x) => x.icon === icon));
+      a.c.stores = 2;
+      v.pos = { x: k.pos.x + 3, y: k.pos.y + 1 };
+      u.pos = { x: k.pos.x + 1, y: k.pos.y + 3 };
+      a.scene.sync(a.c);
+      a.select(u.colonistId);
+      a.renderAll();
+      const out = { hp: bld.hp, sign: text('.run-sign.now'), bar: text('#objective'), risk: !!document.querySelector('#objective .risk'), hint: text('#hint') };
+      press('shout');
+      out.aim = text('#hint');
+      out.noise = u.noise ?? 0;
+      press('shout');
+      await new Promise((r) => { const t = setInterval(() => { if (!a.busy) { clearInterval(t); r(); } }, 30); });
+      out.turned = k.lured?.by === u.colonistId;
+      out.after = text('#objective');
+      // and back, for a wall
+      Object.assign(k, { run: was.run, lured: null });
+      Object.assign(u, { actions: 2, noise: 0 });
+      a.renderAll();
+      press('lowwall');
+      out.wallAim = text('#hint');
+      a.clickTile(k.run[2]);
+      await new Promise((r) => { const t = setInterval(() => { if (!a.busy) { clearInterval(t); r(); } }, 30); });
+      const wall = a.c.map.tiles[k.run[2].y * a.c.map.w + k.run[2].x];
+      out.built = wall.structure?.kind === 'lowwall';
+      out.left = a.c.stores;
+      a.renderAll();
+      out.good = text('.run-sign.good');
+      wall.structure = null;
+      a.c.stores = was.stores;
+      return out;
+    });
+    check(/−8/.test(answer.sign) && /this turn ends/.test(answer.sign), 'a sign over the building says what the run will cost, and when', answer.sign);
+    check(answer.risk && answer.bar.includes(`${answer.hp} → ${Math.max(0, answer.hp - 8)}`), 'and its bar shows it before it happens', answer.bar.slice(0, 160));
+    check(/can: /.test(answer.hint) && /low wall/.test(answer.hint) && /shout/.test(answer.hint), 'the hint lists what this colonist can do about it', answer.hint.slice(-140));
+    check(/runs down the orange/.test(answer.aim) && answer.noise === 0, 'Shout first shows where it would run', answer.aim.slice(-160));
+    check(answer.turned && !/if they run/.test(answer.after), 'pressed again, it turns the run away from the building', answer.after.slice(0, 120));
+    check(/green/.test(answer.wallAim) && answer.built && answer.left === 1 && /crashes here/.test(answer.good), 'a low wall in the red costs a store, and the map says it crashes there', JSON.stringify([answer.wallAim.slice(-90), answer.built, answer.left, answer.good]));
   }
   if (n === 4) {
     // Someone is carried off: the hint leads with it, and hitting the legs brings them down.
