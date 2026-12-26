@@ -1229,8 +1229,9 @@ export class Scene3D {
     el.textContent = text;
     this.labelLayer.appendChild(el);
     // Several numbers on the same spot in quick succession (overwatch, then a shot) stack upward
-    // instead of printing over each other.
-    const near = this.floaters.filter((f) => f.t < 0.9 && Math.hypot(f.pos.x - pos.x, f.pos.z - pos.z) < 0.9).length;
+    // instead of printing over each other. So do words, which are wider, over two that stand side by side.
+    const wide = text.length > 8 ? 2.6 : 0.9;
+    const near = this.floaters.filter((f) => f.t < 0.9 && Math.hypot(f.pos.x - pos.x, f.pos.z - pos.z) < wide).length;
     this.floaters.push({ el, pos: pos.clone().add(new THREE.Vector3(0, 0.45 + near * 0.42, 0)), t: 0 });
   }
 

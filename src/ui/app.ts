@@ -1909,7 +1909,15 @@ export class App {
   private feed(text: string, tone: string = 'neutral') {
     this.log(text, tone);
     const box = $('feed');
+    // the same thing twice in a row is one line with a count
+    const last = box.lastElementChild as HTMLElement | null;
+    if (last && last.dataset.text === text && !last.classList.contains('fade')) {
+      last.dataset.n = String(Number(last.dataset.n) + 1);
+      last.textContent = `${text} ×${last.dataset.n}`;
+      return;
+    }
     const el = document.createElement('div');
+    Object.assign(el.dataset, { text, n: '1' });
     el.className = tone;
     el.textContent = text;
     box.appendChild(el);
