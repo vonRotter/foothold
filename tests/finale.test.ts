@@ -114,12 +114,12 @@ describe('turning back', () => {
     const c = at(5);
     const b = c.battle!;
     const home = b.units.map((u) => ({ ...u.pos }));
+    Object.assign(b.units[1], { downed: true, everDowned: true });
     b.units[0].pos = { x: b.nest!.pos.x - 1, y: b.nest!.pos.y };
     expect(inColony(b.units[0].pos)).toBe(false);
     expect(C.turnBackProblem(c)).toMatch(new RegExp(`Still outside: ${C.nameOf(c, b.units[0].colonistId)}`));
     expect(C.turnBack(c)).toBeNull();
     b.units[0].pos = home[0];
-    Object.assign(b.units[1], { downed: true, everDowned: true });
     expect(C.turnBack(c)).not.toBeNull();
     expect(b.outcome).toBe('intent_reached');
     const s = concludeAttack(c);
@@ -129,6 +129,18 @@ describe('turning back', () => {
     expect(s.lesson!.why).toMatch(/gave the nest up/);
     expect(campaignOver(c)).toBeNull();
     expect(C.missionGoal(c, 6)).toEqual({ kind: 'ship', until: (MISSION_DEFS[6].goal as { until: number }).until + SHIP_DELAY });
+  });
+
+  it('is not a way round the mission: something has to have been tried, or gone wrong', () => {
+    const c = at(5);
+    const b = c.battle!;
+    expect(C.turnBackProblem(c)).toMatch(/Go and try/);
+    expect(C.turnBack(c)).toBeNull();
+    b.nest!.hp -= 1;
+    expect(C.turnBackProblem(c)).toBeNull();
+    b.nest!.hp += 1;
+    b.units[0].everDowned = true;
+    expect(C.turnBackProblem(c)).toBeNull();
   });
 
   it('is only for the nest', () => {

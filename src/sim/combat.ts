@@ -2746,6 +2746,8 @@ export function turnBackProblem(c: Campaign): string | null {
   const b = battleOf(c);
   if (b.goal.kind !== 'nest' || !b.nest || b.nest.hp <= 0) return 'There is no nest to turn back from.';
   if (b.phase !== 'player') return 'Wait: the world is moving.';
+  // Giving up is for when it goes badly, not a way round the mission.
+  if (b.nest.hp >= b.nest.maxHp && b.units.length >= b.startCount && !b.units.some((u) => u.everDowned)) return 'Not yet: no one is hurt badly, and the nest has not burned once. Go and try.';
   const out = b.units.filter((u) => !inColony(u.pos));
   if (!out.length) return null;
   const names = listNames(out.map((u) => nameOf(c, u.colonistId)));
