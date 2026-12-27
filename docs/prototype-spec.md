@@ -366,6 +366,7 @@ Measured with `npm run probe` (`SEEDS=50`, about an hour on a shared four-core m
 - What the squad learns helps: 32 wins against 17 on the same 50 seeds.
 - **Missions 5 and 6 before and after.** Before their new answers, the careful bot held 33 of 46 and 17 of 33 and won 17 campaigns; the average one 16 of 44 and 3 of 16, and won 3. No creature was made weaker for this; the Hill breaks buildings in its way a little faster than before (6 a turn, not 5), and the squad now has to climb on board as well. Bots that ignore the new answers do as they did before (14 and 6 campaigns).
 - **What the bots are assumed to do.** The careful one always reads the signs. The average one uses the new answers in half its turns, like everything else it has learned. Nothing shows that people will do either.
+- **On 50 campaigns that nothing was tuned on** (seeds 201 to 250) the gain is there, but smaller: the careful bot wins 34, and 23 without the new answers; the average one 16, and 9 without. Mission 5: 39 of 48 against 36, and 30 of 46 against 24. Mission 6: 34 of 45 against 23 of 37, and 16 of 32 against 9 of 24.
 - The rule for when the careful bot carries the beacon was tuned on these measurements. Its first version carried too eagerly and held mission 6 on its own in 2 of 50 without learned skills; the forecast did not count Grazers at the beacon then. Carrying at the wrong time still loses the mission.
 - Someone taken in mission 4 can be rescued in mission 5, and seldom is by these bots: 2 of the careful bot's 6 came home, and 6 of the average one's 21.
 
