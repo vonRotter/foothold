@@ -53,9 +53,22 @@ import {
   throwArea,
   unitStats,
   wallProblem,
+  beaconOf,
+  board,
+  carry,
+  carrySpots,
+  comingBites,
+  hillRace,
+  loads,
+  nestHeat,
+  raceIfCarried,
+  reachesNest,
+  turnBack,
+  turnBackProblem,
+  type BattleEvent,
 } from '../src/sim/combat';
-import { HEARING, SHOUT_TILES, SPECIES, WEAPONS } from '../src/sim/data';
-import { CENTER, adjacent, chebyshev, coverAgainst, dist, samePos, tileAt } from '../src/sim/map';
+import { CARRY_DELAY, CARRY_WEAR, HEARING, SHOUT_TILES, SPECIES, WEAPONS } from '../src/sim/data';
+import { CENTER, adjacent, chebyshev, coverAgainst, dist, inColony, samePos, tileAt, touchesBuilding } from '../src/sim/map';
 import { goalTiles, rankApproaches } from '../src/sim/mind';
 import { reach } from '../src/sim/path';
 import type { BodyPart, Campaign, Creature, UnitState, Vec, WeaponId } from '../src/sim/types';
@@ -63,21 +76,30 @@ import type { BodyPart, Campaign, Creature, UnitState, Vec, WeaponId } from '../
 export type Bot = (c: Campaign) => void;
 
 // What a player does in a mission, counted: the probe uses it to see whether missions ask for different play.
-export const tally = { shots: 0, legs: 0, sides: 0, thrown: 0, watch: 0, fires: 0, walls: 0, shouts: 0, steps: 0, turns: 0, people: 0, apart: 0, out: 0 };
+export const tally = { shots: 0, legs: 0, sides: 0, thrown: 0, watch: 0, fires: 0, walls: 0, shouts: 0, carried: 0, beacon: 0, steps: 0, turns: 0, people: 0, apart: 0, out: 0 };
 export function resetTally() {
   for (const k of Object.keys(tally) as (keyof typeof tally)[]) tally[k] = 0;
 }
+/** Who would be bitten with someone on a tile: asked for the same tile again and again, so kept until something changes. */
+const bitten = new Map<string, ReturnType<typeof comingBites>[number] | undefined>();
+function bitesAt(c: Campaign, u: UnitState, pos: Vec) {
+  const k = `${u.colonistId} ${pos.x} ${pos.y}`;
+  if (!bitten.has(k)) bitten.set(k, comingBites(c, { id: u.colonistId, pos }).find((x) => x.id === u.colonistId));
+  return bitten.get(k);
+}
 const do_fire: typeof fire = (c, id, w, k, part) => {
+  bitten.clear();
   tally.shots += 1;
   if (part === 'legs') tally.legs += 1;
   const q = c.battle!.creatures.find((x) => x.id === k)!;
   if (q.species === 'thornback' && !plated(q, c.battle!.units.find((u) => u.colonistId === id)!.pos)) tally.sides += 1;
   return fire(c, id, w, k, part);
 };
-const do_throwArea: typeof throwArea = (...a) => ((tally.thrown += 1), throwArea(...a));
+const do_throwArea: typeof throwArea = (...a) => (bitten.clear(), (tally.thrown += 1), throwArea(...a));
 const do_overwatch: typeof overwatch = (...a) => ((tally.watch += 1), overwatch(...a));
 const do_burnNest: typeof burnNest = (...a) => ((tally.fires += 1), burnNest(...a));
 const do_moveUnit: typeof moveUnit = (c, id, to) => {
+  bitten.clear();
   tally.steps += dist(c.battle!.units.find((u) => u.colonistId === id)!.pos, to);
   return moveUnit(c, id, to);
 };
@@ -92,6 +114,9 @@ function noteTurn(c: Campaign) {
   }
 }
 
+/** Whoever wants to look over the players' shoulders: called with what happened in each of the world's turns. */
+export const onlooker: { turn: ((c: Campaign, events: BattleEvent[]) => void) | null } = { turn: null };
+
 export function turns(c: Campaign, act: (colonistId: string) => void, before?: () => void) {
   let guardN = 0;
   while (c.battle!.phase !== 'over' && guardN++ < 200) {
@@ -102,7 +127,8 @@ export function turns(c: Campaign, act: (colonistId: string) => void, before?: (
     }
     if (c.battle!.phase === 'player') {
       noteTurn(c);
-      endTurn(c);
+      const events = endTurn(c);
+      onlooker.turn?.(c, events);
     }
   }
 }
@@ -174,6 +200,14 @@ export interface Sense {
   braced: boolean;
   /** Steps out of spores, keeps apart, and walks up to Sporecasters; otherwise the squad sticks together and stays put in them. */
   spread: boolean;
+  /** Reads who will be bitten next turn, and does not stand where it would put them down. */
+  prey: boolean;
+  /** Uses the flamer and grenades on the nest, too. */
+  scorch: boolean;
+  /** Gives the nest up, and goes back inside, when it cannot be done any more. */
+  back: boolean;
+  /** Carries the beacon out of the Hill's way. */
+  carry: boolean;
   /** Goes for the Hill's legs, then its heart. */
   kneel: boolean;
   /** Puts a low wall in the way of a run that no one has stopped, if there is a store for it. */
@@ -183,7 +217,7 @@ export interface Sense {
   /** Moves at all, for a better shot or a safer place. */
   moves: boolean;
 }
-export const FULL: Sense = { watch: true, noise: 'one', flank: true, pairs: true, runs: true, braced: true, spread: true, kneel: true, wall: true, shout: true, moves: true };
+export const FULL: Sense = { watch: true, noise: 'one', flank: true, pairs: true, runs: true, braced: true, spread: true, prey: true, scorch: true, back: true, carry: true, kneel: true, wall: true, shout: true, moves: true };
 
 /**
  * An average player: knows the goal, moves, takes cover, and picks good shots, but remembers what
@@ -216,7 +250,7 @@ function forgetfulTurns(c: Campaign, KNOWS: Sense, heeds: number) {
   beginBattle(c);
   turns(c, (id) => play(c, id, remembers() ? KNOWS : heeded() ? { ...NONE, flank: true, runs: true, wall: KNOWS.wall, shout: KNOWS.shout } : NONE));
 }
-export const NONE: Sense = { watch: false, flank: false, pairs: false, runs: false, braced: false, spread: false, kneel: false, wall: false, shout: false, moves: true };
+export const NONE: Sense = { watch: false, flank: false, pairs: false, runs: false, braced: false, spread: false, prey: false, scorch: false, back: false, carry: false, kneel: false, wall: false, shout: false, moves: true };
 
 const WORTH: Record<Creature['species'], number> = { grazer: 1, rootcrawler: 1.5, thornback: 1.7, skimmer: 1.4, sporecaster: 1.4, hill: 3 };
 
@@ -326,9 +360,16 @@ function bestThrow(c: Campaign, id: string, S: Sense) {
           const dmg = WEAPONS[w].damage + (w === 'flamer' ? 1 : 0);
           v += q.species === 'hill' ? (S.kneel ? 1.6 : 0.3) : (Math.min(dmg, q.hp) / q.hp) * WORTH[q.species] + (dmg >= q.hp ? 0.4 : 0);
         }
+        if (S.scorch && reachesNest(c, w, t)) v += 0.75 * nestHeat(w);
         if (v > 0 && (!best || v > best.v)) best = { w, at: t, v };
       }
     }
+    if (S.scorch && b.nest)
+      for (const t of nestTiles(b.nest)) {
+        if (!canThrow(c, id, w, t) || b.units.some((u) => chebyshev(u.pos, t) <= 1)) continue;
+        const v = 0.75 * nestHeat(w) - 0.3;
+        if (v > 0 && (!best || v > best.v)) best = { w, at: t, v };
+      }
   }
   return best;
 }
@@ -342,12 +383,35 @@ function flyersFrom(c: Campaign): Vec[] {
   return w ? [w.at] : [];
 }
 
+const PORTER = 2.5;
+/** Turns that carrying it has to win, after the one the ship loses. */
+const GAIN = 1.5;
+/** Within how many turns of the Hill's first blow someone goes to stand by the beacon. */
+const SOON = 2;
+/** Who stays beside the beacon to carry it: whoever shoots worst. */
+function porter(c: Campaign): string | null {
+  const b = c.battle!;
+  if (b.goal.kind !== 'ship' || b.ship || (beaconOf(c)?.hp ?? 0) <= CARRY_WEAR) return null;
+  // Only when it is close, and would be there too soon: until then everyone is better used elsewhere.
+  const race = hillRace(c);
+  if (!race || race.falls > b.goal.until || race.strikes > b.turn + SOON) return null;
+  const order = ['xenobiologist', 'engineer', 'rifleman', 'marksman'];
+  const rank = (id: string) => order.indexOf(c.colonists.find((x) => x.id === id)!.role);
+  return b.units.filter((u) => !u.downed && !u.carriedBy).sort((p, q) => rank(p.colonistId) - rank(q.colonistId))[0]?.colonistId ?? null;
+}
+
 /** How good a tile is to end the turn on. */
 function placeValue(c: Campaign, u: UnitState, p: Vec, S: Sense, walkTo: Map<number, number> | null): number {
   const b = c.battle!;
   let s = 0;
   if (S.spread && inCloud(b, p)) s -= 0.3 + 0.6 * sporeDamage(b, u, p);
   if (hillDanger(c).some((q) => samePos(p, q))) s -= 2;
+  if (S.carry && u.colonistId === porter(c)) s += touchesBuilding(p, beaconOf(c)!) ? PORTER : -0.25 * dist(p, targetCentre(c));
+  if (S.prey) {
+    const bites = bitesAt(c, u, p);
+    const hp = c.colonists.find((x) => x.id === u.colonistId)!.hp;
+    if (bites && bites.damage >= hp) s -= 0.7;
+  }
   const live = liveCreatures(b);
   for (const k of live) {
     if (k.burrowed || k.species === 'hill') continue;
@@ -448,14 +512,84 @@ function stopRun(c: Campaign, id: string, S: Sense): boolean {
   return false;
 }
 
+/** Mission 5: is it past saving? Half of them are down or gone, and there is more left to burn than they can. */
+function gaveUp(c: Campaign, S: Sense): boolean {
+  const b = c.battle!;
+  if (!S.back || !b.nest) return false;
+  const up = b.units.filter((u) => !u.downed && !u.carriedBy);
+  return up.length <= b.startCount / 2 && b.nest.hp > 2 * up.length;
+}
+
+/** Back inside, with whoever lies next to them. True if there is nothing else to do for this colonist. */
+function goHome(c: Campaign, id: string) {
+  const b = c.battle!;
+  const u = b.units.find((x) => x.colonistId === id)!;
+  if (!turnBackProblem(c)) return void turnBack(c);
+  if (inColony(u.pos) && dist(u.pos, CENTER) < 8) return;
+  const home = (p: Vec) => dist(p, CENTER);
+  const load = loads(c, id).find((x) => x.kind === 'person');
+  const spots = load ? carrySpots(c, id, load).map((x) => x.at) : [];
+  if (load && spots.length) {
+    tally.carried += 1;
+    carry(c, id, load, spots.sort((p, q) => home(p) - home(q))[0]);
+  } else {
+    const r = moveRange(c, id);
+    const d = [...r.walk, ...r.dash].sort((p, q) => home(p) - home(q))[0];
+    if (d && home(d) < home(u.pos)) do_moveUnit(c, id, d);
+  }
+  if (!turnBackProblem(c)) turnBack(c);
+}
+
+/** The ship is down: to the beacon, and on board, taking along whoever is down. */
+function goBoard(c: Campaign, id: string) {
+  const b = c.battle!;
+  const u = b.units.find((x) => x.colonistId === id)!;
+  const beacon = beaconOf(c)!;
+  const to = (p: Vec) => dist(p, { x: beacon.pos.x + 0.5, y: beacon.pos.y + 0.5 });
+  const load = loads(c, id).find((x) => x.kind === 'person');
+  // Bring someone who is down closer first, if there is no danger of losing everyone.
+  if (load && touchesBuilding(u.pos, beacon)) return void board(c, id);
+  if (load && u.actions === 2) {
+    const s = carrySpots(c, id, load).sort((p, q) => to(p.at) - to(q.at))[0];
+    if (s && to(s.at) < to(u.pos)) return void ((tally.carried += 1), carry(c, id, load, s.at));
+  }
+  if (board(c, id)) return;
+  const r = moveRange(c, id);
+  const near = r.walk.filter((p) => touchesBuilding(p, beacon))[0] ?? [...r.walk, ...r.dash].sort((p, q) => to(p) - to(q))[0];
+  if (near && to(near) < to(u.pos)) do_moveUnit(c, id, near);
+  if (b.phase === 'player' && u.actions > 0) board(c, id);
+}
+
+/** Carry the beacon out of the Hill's way, if it is about to get there too soon and this wins time. */
+function moveBeacon(c: Campaign, id: string): boolean {
+  const b = c.battle!;
+  const race = hillRace(c);
+  if (!race || b.goal.kind !== 'ship' || race.falls > b.goal.until + 1 || race.strikes > b.turn + 1) return false;
+  const spots = carrySpots(c, id, { kind: 'beacon' });
+  if (!spots.length) return false;
+  let best: { at: Vec; v: number } | null = null;
+  for (const s of spots) {
+    const v = (raceIfCarried(c, s.at)?.falls ?? 99) - CARRY_DELAY - 0.02 * dist(s.at, CENTER);
+    if (!best || v > best.v) best = { at: s.at, v };
+  }
+  if (!best || best.v < race.falls + GAIN) return false;
+  tally.beacon += 1;
+  return !!carry(c, id, { kind: 'beacon' }, best.at);
+}
+
 function play(c: Campaign, id: string, S: Sense) {
+  bitten.clear();
   const b = c.battle!;
   const u = b.units.find((x) => x.colonistId === id)!;
   const col = c.colonists.find((x) => x.id === id)!;
   const isUp = () => b.phase === 'player' && b.units.includes(u) && !u.downed && !u.carriedBy && u.actions > 0;
+  if (b.ship) return goBoard(c, id);
+  if (gaveUp(c, S)) goHome(c, id);
+  if (!isUp()) return;
+  if (S.carry && b.goal.kind === 'ship' && u.actions === 2 && moveBeacon(c, id)) return;
   // The way to the nest, once per call.
   let walkTo: Map<number, number> | null = null;
-  if (b.nest && b.nest.hp > 0) {
+  if (b.nest && b.nest.hp > 0 && !gaveUp(c, S)) {
     walkTo = new Map();
     for (const t of nestTiles(b.nest)) {
       const r = reach(c.map, t, 40, { mover: 'creature', blocked: new Set(), occupied: new Set() });
@@ -479,7 +613,7 @@ function play(c: Campaign, id: string, S: Sense) {
   }
   if (typeof patchBuilding === 'function' && b.intent.kind === 'building') patchBuilding(c, id);
   if (!isUp()) return;
-  if (col.perks?.includes('point_out') && u.actions === 2) {
+  if (col.perks?.includes('point_out') && u.actions === 2 && !(S.carry && id === porter(c) && !touchesBuilding(u.pos, beaconOf(c)!))) {
     const k = liveCreatures(b).filter((q) => !pointProblem(c, id, q.id)).sort((p, q) => WORTH[q.species] * Math.min(8, q.hp) - WORTH[p.species] * Math.min(8, p.hp))[0];
     if (k && k.hp > 3) pointOut(c, id, k.id);
   }

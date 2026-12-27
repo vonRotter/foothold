@@ -22,6 +22,10 @@ function run(name: string, bot: Bot, between: (c: Campaign) => void, perk: (seed
   const length: Record<number, number> = {};
   const adaptations: Record<string, number> = {};
   const end = { won: 0, stranded: 0, fallen: 0 };
+  let aboard = 0;
+  let leftOut = 0;
+  let turnedBack = 0;
+  tally.beacon = 0;
   let dead = 0;
   let taken = 0;
   let freed = 0;
@@ -42,6 +46,9 @@ function run(name: string, bot: Bot, between: (c: Campaign) => void, perk: (seed
       if (sm.outcome === 'held' || sm.outcome === 'withdrew') held[sm.attack] = (held[sm.attack] ?? 0) + 1;
       taken += sm.taken?.length ?? 0;
       freed += sm.freed?.length ?? 0;
+      aboard += sm.aboard?.length ?? 0;
+      leftOut += sm.left?.length ?? 0;
+      turnedBack += sm.turnedBack ? 1 : 0;
       if (sm.adaptation) adaptations[sm.adaptation.id] = (adaptations[sm.adaptation.id] ?? 0) + 1;
     }
     dead += c.colonists.filter((x) => x.status === 'dead').length;
@@ -52,12 +59,15 @@ function run(name: string, bot: Bot, between: (c: Campaign) => void, perk: (seed
   console.log(`  turns on average: ${MISSIONS.map((m) => (played[m] ? (length[m] / played[m]).toFixed(1) : '-')).join('  ')}`);
   console.log(`  campaigns: won ${end.won}, lost at the last mission ${end.stranded}, no one left ${end.fallen}`);
   console.log(`  per campaign: dead ${(dead / SEEDS).toFixed(2)} · taken ${(taken / SEEDS).toFixed(2)} · brought home ${(freed / SEEDS).toFixed(2)}`);
+  console.log(`  at the end: on board ${aboard} · still outside when the ship left ${leftOut} · missions 5 turned back from ${turnedBack} · times the beacon was carried ${tally.beacon}`);
   console.log(`  adaptations: ${Object.entries(adaptations).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} ${v}`).join(', ')}`);
 }
 
 /** Without the answers that came later: low walls and shouts in battle. */
 const OLD = { wall: false, shout: false };
 const NEW = { wall: true, shout: true };
+/** Without the answers of the last two missions: the bites told ahead, weapons on the nest, turning back, carrying the beacon. */
+const NO_END = { prey: false, scorch: false, back: false, carry: false };
 
 const GROWN = [
   { id: 'resist_ballistic', category: 'weapon', value: 'ballistic' },
@@ -106,7 +116,7 @@ function mission(n: number, name: string, bot: Bot, learned = false, seeds = SEE
       left += x.destroyed ? 0 : (100 * x.hp) / x.maxHp;
     }
     taken += b.taken.length;
-    down += b.units.filter((u) => u.everDowned).length + (start - b.units.length - b.taken.length);
+    down += b.units.filter((u) => u.everDowned).length + (start - b.units.length - (b.ship?.aboard.length ?? 0) - b.taken.length);
     hp += c.colonists.reduce((q, x) => q + (x.status === 'active' ? x.hp : 0), 0);
   }
   console.log(`  ${name.padEnd(58)} ${dare ? `kept ${String(kept).padStart(2)} · ` : ''}held ${String(held).padStart(2)}/${seeds} · down or dead ${(down / seeds).toFixed(2)} · taken ${(taken / seeds).toFixed(2)} · health left ${(hp / seeds).toFixed(1)} of 22${left ? ` · building ${(left / seeds).toFixed(0)}%` : ''} · ${(turnsN / seeds).toFixed(1)} turns`);
@@ -117,6 +127,7 @@ describe('probe', () => {
     run('stands still, shoots the body, builds nothing, learns nothing', stationary, () => {}, () => null);
     run('average: builds and learns, forgets the new creature every other time', average, carefulBuild);
     run('average, but never uses walls or shouts in battle', forgetful(OLD), carefulBuild);
+    run('average, but none of the new answers of missions 5 and 6', forgetful(NO_END), carefulBuild);
     run('guards the target, best shot, repairs the habitat', guard, (c) => {
       while (repairBuilding(c, 'habitat') === null);
     });
@@ -126,9 +137,11 @@ describe('probe', () => {
     const per = (xs: number[]) => xs.map((x) => (x / SEEDS).toFixed(1)).join(' / ');
     console.log(`  before missions 1 to 6: low walls built ${per(built.walls)} · stores left ${per(built.storesLeft)}`);
     run('plays with sense, but never uses walls or shouts in battle', sensible(OLD), carefulBuild);
+    run('plays with sense, but none of the new answers of missions 5 and 6', sensible(NO_END), carefulBuild);
+    run('plays with sense, but never carries the beacon', sensible({ carry: false }), carefulBuild);
     // The same bot and builds, but every choice of what to learn is let go.
     run('plays with sense, builds, learns nothing', sensible(), carefulBuild, () => null);
-  }, 600000);
+  }, 3600000);
 
   it('missions', () => {
     console.log(`\nEach mission on its own, played three ways (${SEEDS} seeds; a colony without losses, that has learned one thing after each mission before)`);
@@ -137,6 +150,7 @@ describe('probe', () => {
       mission(n, 'careless: stands still, shoots the body', stationary, true);
       mission(n, 'average: forgets the new creature every other time', average, true);
       mission(n, '  the same, but never uses walls or shouts in battle', forgetful(OLD), true);
+      if (n >= 5) mission(n, '  the same, but none of the new answers of missions 5 and 6', forgetful(NO_END), true);
       if (n === 3) mission(n, '  the same, with walls but no shouts', forgetful({ shout: false }), true);
       if (n === 3) mission(n, '  the same, with shouts but no walls', forgetful({ wall: false }), true);
       if (n === 3) mission(n, '  the same, but heeds the red half the times it forgets', forgetful({}, 0.5), true);
@@ -150,13 +164,13 @@ describe('probe', () => {
           ` · of all actions: shots at the body or head ${pct(t.shots - t.legs)}, at the legs ${pct(t.legs)}, thrown ${pct(t.thrown)}, overwatch ${pct(t.watch)}, nest fires ${pct(t.fires)}, walls put up ${pct(t.walls)}, shouts ${pct(t.shouts)}`,
       );
     }
-  }, 600000);
+  }, 3600000);
 
   it('dares', () => {
     console.log(`\nHow often a bot that does not know of the dare keeps it anyway (${SEEDS} seeds, one mission on its own)`);
     for (const n of MISSIONS.filter(ONLY))
       for (const d of Object.values(DARES).filter((x) => x.missions.includes(n))) mission(n, `mission ${n}, ${d.name} (${rewardText(d.reward)})`, sensible(), true, SEEDS, d.id);
-  }, 600000);
+  }, 3600000);
 
   it('habits', () => {
     console.log(`\nWhat each habit costs, in the mission that meets it (${SEEDS} seeds; a colony without losses, nothing learned)`);
@@ -181,10 +195,15 @@ describe('probe', () => {
     console.log('Mission 5, Sporecasters:');
     if (ONLY(5)) mission(5, 'stands still, shoots the body', stationary);
     if (ONLY(5)) mission(5, 'plays with sense, but sticks together, clouds or not', sensible({ spread: false }));
+    if (ONLY(5)) mission(5, 'apart, out of the clouds, but none of the new answers', sensible(NO_END));
+    if (ONLY(5)) mission(5, 'plays with sense, but no eye for who is bitten next', sensible({ prey: false }));
+    if (ONLY(5)) mission(5, 'plays with sense, but never flamer or grenade on the nest', sensible({ scorch: false }));
     if (ONLY(5)) mission(5, 'plays with sense: apart, out of the clouds', sensible());
     console.log('Mission 6, the Walking Hill:');
     if (ONLY(6)) mission(6, 'stands still, shoots the body', stationary);
     if (ONLY(6)) mission(6, 'plays with sense, but shoots the Hill anywhere', sensible({ kneel: false }));
+    if (ONLY(6)) mission(6, 'legs, then the heart, but never carries the beacon', sensible({ carry: false }));
+    if (ONLY(6)) mission(6, 'carries the beacon, and nothing else', forgetful({ ...NONE, carry: true }));
     if (ONLY(6)) mission(6, 'plays with sense: legs, then the heart', sensible());
-  }, 600000);
+  }, 3600000);
 });
