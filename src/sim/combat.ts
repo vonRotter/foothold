@@ -9,12 +9,17 @@ import {
   HELP_AIM,
   HELP_BLEED,
   HIGH_VS_FLYER,
+  HILL_CLEARS,
   HILL_KNEEL,
   DRAG,
   RUN_DAMAGE,
   RUN_TILES,
   HILL_KNEEL_PLATED,
   NEST_FIRES,
+  NEST_FLAMER,
+  NEST_GRENADE,
+  CARRY_DELAY,
+  CARRY_WEAR,
   PATCH_HP,
   PATCH_USES,
   POINT_OUT_AIM,
@@ -64,6 +69,10 @@ import {
   isWater,
   sightBlocker,
   type SightBlocker,
+  buildingTiles,
+  canPlaceBuilding,
+  inColony,
+  placeBuilding,
   key,
   lineTiles,
   samePos,
@@ -83,6 +92,7 @@ import type {
   Colonist,
   Creature,
   Goal,
+  Hurt,
   KillSource,
   PerkId,
   PositionBucket,
@@ -138,13 +148,20 @@ export type BattleEvent =
   | { t: 'patch'; from: string; building: string; hp: number }
   | { t: 'revive'; id: string }
   | { t: 'sunrise' }
+  /** The ship is down: whoever gets to the beacon can go on board. */
   | { t: 'ship' }
+  | { t: 'boarded'; id: string }
+  | { t: 'liftoff'; left: string[] }
+  /** A colonist walks `path` with someone who is down, or with the beacon, and sets them down at `at`. */
+  | { t: 'carry'; from: string; what: string; path: Vec[]; at: Vec }
   | { t: 'log'; text: string; tone?: 'world' | 'colony' | 'neutral' }
   | { t: 'phase'; phase: Battle['phase']; turn: number }
   | { t: 'end'; outcome: NonNullable<Battle['outcome']> };
 
 class Out {
   events: BattleEvent[] = [];
+  /** What is doing the hurting right now, for the record (see Battle.hurts). */
+  cause: Hurt['by'] = 'own';
   constructor(private b: Battle) {}
   push(e: BattleEvent) {
     this.events.push(e);
@@ -152,6 +169,9 @@ class Out {
   }
   log(text: string, tone: 'world' | 'colony' | 'neutral' = 'neutral') {
     this.push({ t: 'log', text, tone });
+  }
+  note(h: Omit<Hurt, 'turn' | 'by'>) {
+    (this.b.hurts ??= []).push({ turn: this.b.turn, by: this.cause, ...h });
   }
 }
 
@@ -1006,6 +1026,7 @@ export function throwArea(c: Campaign, id: string, weapon: WeaponId, at: Vec): B
     out.log(`${nameOf(c, other.colonistId)} is caught in it.`, 'colony');
     damageUnit(c, out, other, dmg);
   }
+  if (b.nest && b.nest.hp > 0 && nestTiles(b.nest).some(inArea)) scorchNest(c, out, id, nestHeat(weapon));
   // Battle damage stays.
   for (const p of tiles) {
     const t = tileAt(c.map, p.x, p.y);
@@ -1082,7 +1103,7 @@ export function burnProblem(c: Campaign, id: string): string | null {
   if (u.carriedBy) return CARRIED(who);
   if (b.phase !== 'player' || u.actions < 1) return `${who} has no actions left this turn.`;
   if (u.lit) return `${who} has set it alight once this turn. Someone else can, or ${who} again next turn.`;
-  if (!nestTiles(b.nest).some((p) => adjacent(p, u.pos))) return 'Stand right next to the nest to burn it. Bullets do nothing to it.';
+  if (!nestTiles(b.nest).some((p) => adjacent(p, u.pos))) return 'Stand right next to the nest to burn it. Bullets do nothing to it; a flamer or a grenade reaches it from further off.';
   return null;
 }
 
@@ -1091,12 +1112,31 @@ export function burnNest(c: Campaign, id: string): BattleEvent[] | null {
   if (burnProblem(c, id)) return null;
   const b = battleOf(c);
   const out = new Out(b);
-  const nest = b.nest!;
   unitOf(b, id).actions -= 1;
   unitOf(b, id).lit = true;
-  nest.hp -= 1;
+  scorchNest(c, out, id, 1);
+  checkEnd(c, out);
+  return out.events;
+}
+
+/** How many fires one use of an area weapon counts for on the nest. */
+export function nestHeat(weapon: WeaponId): number {
+  return weapon === 'flamer' ? NEST_FLAMER : weapon === 'grenade' ? NEST_GRENADE : 0;
+}
+
+/** Would this burst or blast reach the nest? */
+export function reachesNest(c: Campaign, weapon: WeaponId, at: Vec): boolean {
+  const n = c.battle?.nest;
+  return !!n && n.hp > 0 && nestTiles(n).some((p) => chebyshev(p, at) <= WEAPONS[weapon].radius);
+}
+
+/** So many fires on the nest. After the last one it is gone, and whoever was held inside is free. */
+function scorchNest(c: Campaign, out: Out, id: string, fires: number) {
+  const b = battleOf(c);
+  const nest = b.nest!;
+  nest.hp = Math.max(0, nest.hp - fires);
   out.push({ t: 'burn', from: id, left: nest.hp });
-  out.log(nest.hp > 0 ? `${nameOf(c, id)} sets the nest alight. ${nest.hp} more and it is gone.` : `${nameOf(c, id)} burns the nest to the ground.`, 'colony');
+  out.log(nest.hp > 0 ? `${nameOf(c, id)} sets the nest alight${fires > 1 ? `: ${fires} fires at once` : ''}. ${nest.hp} more and it is gone.` : `${nameOf(c, id)} burns the nest to the ground.`, 'colony');
   if (nest.hp <= 0) {
     clearNest(c, true);
     out.push({ t: 'nestgone', burned: true });
@@ -1109,8 +1149,6 @@ export function burnNest(c: Campaign, id: string): BattleEvent[] | null {
     }
     if (held.length) out.log(`${listNames(held.map((x) => x.name))} ${held.length > 1 ? 'were' : 'was'} inside. Alive.`, 'colony');
   }
-  checkEnd(c, out);
-  return out.events;
 }
 
 /** Take the nest off the map. Where it burned, nothing grows again. */
@@ -1355,7 +1393,10 @@ function letGo(c: Campaign, out: Out, k: Creature, fall = false) {
   const col = colonistOf(c, u.colonistId);
   const hurt = fall ? Math.min(FALL_DAMAGE, Math.max(0, col.hp - 1)) : 0;
   out.log(`The skimmer ${fall ? 'drops' : 'sets down'} ${nameOf(c, u.colonistId)}${hurt ? `: ${hurt} damage` : ''}.`, 'colony');
-  if (hurt) damageUnit(c, out, u, hurt);
+  if (hurt) {
+    out.cause = 'fall';
+    damageUnit(c, out, u, hurt);
+  }
 }
 
 /** Damage to the Walking Hill's legs adds up until it kneels: it loses its next turn, and its heart opens. */
@@ -1365,6 +1406,7 @@ function hurtHillLegs(c: Campaign, out: Out, k: Creature, amount: number) {
   if (k.legHurt < kneelAt(c)) return;
   k.legHurt = 0;
   k.kneeling = true;
+  battleOf(c).knelt = (battleOf(c).knelt ?? 0) + 1;
   k.next = null;
   out.push({ t: 'kneel', id: k.id });
   out.log('The Walking Hill goes down on its knees! It loses its next turn, and its heart is open: aim at the head.', 'colony');
@@ -1376,6 +1418,7 @@ function damageUnit(c: Campaign, out: Out, u: UnitState, amount: number) {
   const dealt = Math.min(amount, col.hp);
   col.hp -= dealt;
   out.push({ t: 'damage', id: u.colonistId, amount: dealt });
+  out.note({ who: u.colonistId, amount: dealt, ...(col.hp <= 0 && !u.downed ? { last: true } : {}) });
   if (col.hp > 0 || u.downed) return;
   // Down in a Skimmer's claws: it has no use for them, and lets go.
   const holder = u.carriedBy ? b.creatures.find((k) => k.id === u.carriedBy) : null;
@@ -1440,6 +1483,7 @@ export function endTurn(c: Campaign): BattleEvent[] {
   // Spores: whoever is still standing in a cloud breathes it in. Then the oldest clouds thin out.
   if (b.clouds.length) {
     // Everyone breathes at the same moment, so count before anyone goes down.
+    out.cause = 'spores';
     for (const [u, dmg] of standingUnits(b).map((x) => [x, sporeDamage(b, x)] as const)) {
       if (!dmg) continue;
       out.log(`${nameOf(c, u.colonistId)} breathes in spores: ${dmg} damage.`, 'world');
@@ -1474,11 +1518,19 @@ export function endTurn(c: Campaign): BattleEvent[] {
       out.push({ t: 'nestgone', burned: false });
       out.push({ t: 'terrain' });
       finish(c, out, 'intent_reached');
-    } else {
-      out.push({ t: b.goal.kind === 'ship' ? 'ship' : 'sunrise' });
-      finish(c, out, 'held');
+      return out.events;
     }
-    return out.events;
+    if (b.goal.kind === 'sunrise') {
+      out.push({ t: 'sunrise' });
+      finish(c, out, 'held');
+      return out.events;
+    }
+    // The ship comes down over the beacon. Now everyone has to get to it.
+    if (!b.ship) {
+      b.ship = { aboard: [] };
+      out.push({ t: 'ship' });
+      out.log('The ship comes down over the beacon and lets down its ladder. Get everyone to the beacon, and on board!', 'colony');
+    }
   }
 
   b.turn += 1;
@@ -1603,7 +1655,10 @@ function wayTo(c: Campaign, k: Creature, target: Target): { path: Vec[]; opts: M
     occupied: creatureTiles(b, k.id),
     climbers: has(c, 'climbers'),
   };
-  const r = reach(c.map, k.pos, 400, opts);
+  const free = (g: Vec) => !opts.occupied.has(key(g)) && !opts.blocked.has(key(g));
+  // Look close by first: whatever is found there is also the nearest of all.
+  let r = reach(c.map, k.pos, 20, opts);
+  if (!goals.some((g) => free(g) && r.cost.has(key(g)))) r = reach(c.map, k.pos, 400, opts);
   let best: Vec | null = null;
   let bestCost = Infinity;
   for (const g of goals) {
@@ -1719,6 +1774,8 @@ function gnaw(c: Campaign, out: Out, k: Creature, bld: Building, bite = SPECIES[
   const dmg = Math.min(bite, bld.hp);
   face(k, { x: bld.pos.x + (bld.size - 1) / 2, y: bld.pos.y + (bld.size - 1) / 2 });
   bld.hp -= dmg;
+  out.cause = k.species;
+  out.note({ building: bld.id, amount: dmg, ...(bld.hp <= 0 ? { last: true } : {}) });
   out.push({ t: 'gnaw', from: k.id, building: bld.id, damage: dmg });
   out.log(`A ${SPECIES[k.species].name.toLowerCase()} ${how} ${buildingName(c, bld.id)} (${bld.hp}/${bld.maxHp}).`, 'world');
   if (bld.hp <= 0) {
@@ -1744,6 +1801,7 @@ function capitalise(s: string): string {
 
 function strike(c: Campaign, out: Out, k: Creature, u: UnitState, kind: 'bite' | 'quills' | 'slam') {
   const sp = SPECIES[k.species];
+  out.cause = k.species;
   face(k, u.pos);
   let chance: number;
   let damage: number;
@@ -1948,6 +2006,7 @@ function charge(c: Campaign, out: Out, k: Creature) {
       out.push({ t: 'shove', id: u.colonistId, to: { ...u.pos } });
       if (!u.downed) {
         out.log(`${nameOf(c, u.colonistId)} stands in its way: ${SPECIES[k.species].attackDamage} damage.`, 'world');
+        out.cause = k.species;
         damageUnit(c, out, u, SPECIES[k.species].attackDamage);
       }
     }
@@ -2311,20 +2370,25 @@ function hillStart(c: Campaign, at: Vec): Vec {
 }
 
 /** The first building a body with its middle at `p` would touch or overlap. */
-function hillMeets(c: Campaign, p: Vec): Building | null {
-  return c.buildings.find((x) => !x.destroyed && p.x >= x.pos.x - HILL_REACH && p.x <= x.pos.x + x.size - 1 + HILL_REACH && p.y >= x.pos.y - HILL_REACH && p.y <= x.pos.y + x.size - 1 + HILL_REACH) ?? null;
+function hillMeets(c: Campaign, p: Vec, stands = (x: Building) => !x.destroyed): Building | null {
+  return c.buildings.find((x) => stands(x) && p.x >= x.pos.x - HILL_REACH && p.x <= x.pos.x + x.size - 1 + HILL_REACH && p.y >= x.pos.y - HILL_REACH && p.y <= x.pos.y + x.size - 1 + HILL_REACH) ?? null;
 }
 
 function planHill(c: Campaign, k: Creature) {
   const b = battleOf(c);
   const goal = b.intent.kind === 'building' ? c.buildings.find((x) => x.id === (b.intent as { buildingId: string }).buildingId) : null;
+  k.next = hillStep(c, k, k.pos, goal ?? null);
+}
+
+/** One turn's walk of the Hill from `from`, up to the first building it meets. */
+function hillStep(c: Campaign, k: Creature, from: Vec, goal: Building | null, stands?: (x: Building) => boolean): Vec {
   const to = goal ? { x: goal.pos.x + (goal.size - 1) / 2, y: goal.pos.y + (goal.size - 1) / 2 } : CENTER;
-  let p = { ...k.pos };
+  let p = { ...from };
   for (let i = 0; i < creatureMobility(c, k); i++) {
-    if (hillMeets(c, p)) break;
+    if (hillMeets(c, p, stands)) break;
     p = hillStart(c, { x: p.x + Math.sign(Math.round(to.x) - p.x), y: p.y + Math.sign(Math.round(to.y) - p.y) });
   }
-  k.next = p;
+  return p;
 }
 
 /** The tiles where ending the player's turn hurts: where the Hill steps, and what its slam reaches. */
@@ -2374,6 +2438,7 @@ function actHill(c: Campaign, out: Out, k: Creature) {
   for (const u of [...standingUnits(b)]) {
     if (!danger.some((p) => samePos(p, u.pos))) continue;
     out.log(`${nameOf(c, u.colonistId)} is under it when it comes down: ${SPECIES.hill.attackDamage + (has(c, 'lunge') ? 1 : 0)} damage.`, 'world');
+    out.cause = 'hill';
     damageUnit(c, out, u, SPECIES.hill.attackDamage + (has(c, 'lunge') ? 1 : 0));
   }
   // Whoever was standing where it stands now is thrown clear.
@@ -2389,8 +2454,315 @@ function actHill(c: Campaign, out: Out, k: Creature) {
     out.push({ t: 'shove', id: o.id, to: { ...o.pos } });
   }
   const bld = hillMeets(c, k.pos);
-  if (bld) gnaw(c, out, k, bld);
+  if (bld) gnaw(c, out, k, bld, b.intent.kind === 'building' && b.intent.buildingId === bld.id ? SPECIES.hill.gnaw : HILL_CLEARS, 'pounds');
   planHill(c, k);
+}
+
+// ---------------------------------------------------------------- what is coming, worked out for the player
+
+/** What can reach a colonist in the world's next turn, if everything hits. */
+export interface Coming {
+  id: string;
+  by: string[];
+  damage: number;
+}
+
+/**
+ * Which walking creatures bite whom when the player ends the turn as things stand, worked out with the same
+ * steps they will take. `move` asks what it would be with one colonist somewhere else. Overwatch, a miss, or
+ * someone going down earlier can only make it less, or send the last of them to someone else.
+ */
+export function comingBites(c: Campaign, move?: { id: string; pos: Vec }): Coming[] {
+  const b = battleOf(c);
+  const walkers = liveCreatures(b).filter((k) => !k.burrowed && !k.stunned && !k.run && !k.blinded && (k.species === 'grazer' || k.species === 'thornback') && !(k.burning && k.hp <= 1));
+  if (!walkers.length) return [];
+  const mover = move && b.units.find((u) => u.colonistId === move.id);
+  const was = mover?.pos;
+  if (mover) mover.pos = move.pos;
+  const from = walkers.map((k) => k.pos);
+  const found = new Map<string, Coming>();
+  for (const k of walkers) {
+    const sp = SPECIES[k.species];
+    // No one near enough to be reached, whichever way it goes.
+    if (!standingUnits(b).some((u) => chebyshev(u.pos, k.pos) <= creatureMobility(c, k) + 1)) continue;
+    const target = targetFor(c, k);
+    const bld = target.building && !target.building.destroyed ? target.building : null;
+    const beside = () => standingUnits(b).filter((u) => adjacent(u.pos, k.pos)).sort((p, q) => (p === target.unit ? -1 : q === target.unit ? 1 : 0))[0];
+    if (bld && touchesBuilding(k.pos, bld)) continue;
+    let hit = sp.breaks ? undefined : beside();
+    if (!hit) {
+      if (sp.breaks && bld && !k.lame && runFrom(c, k.pos, bld)) continue;
+      const way = wayTo(c, k, target);
+      if (way) k.pos = { ...way.path[stopOn(c, way.path, creatureMobility(c, k), way.opts).stopAt] };
+      if (bld && touchesBuilding(k.pos, bld)) continue;
+      hit = beside();
+    }
+    if (!hit) continue;
+    const one = found.get(hit.colonistId) ?? { id: hit.colonistId, by: [], damage: 0 };
+    one.by.push(k.id);
+    one.damage += sp.attackDamage + (has(c, 'lunge') ? 1 : 0);
+    found.set(hit.colonistId, one);
+  }
+  walkers.forEach((k, i) => (k.pos = from[i]));
+  if (mover) mover.pos = was!;
+  return [...found.values()];
+}
+
+export interface HillRace {
+  /** The turn at whose end the Hill first strikes the beacon, and the one at whose end it falls. */
+  strikes: number;
+  falls: number;
+  /** What it stops to break on its way, and for how many turns. */
+  stops: { building: string; turns: number }[];
+  /** What the others take off the beacon every turn from now on: those who are at it, or get there this turn. */
+  others: number;
+}
+
+/** What Grazers and Thornbacks will bite off this building in the world's next turn, and in each one after it if they are let. */
+function biters(c: Campaign, bld: Building): number {
+  const b = battleOf(c);
+  let sum = 0;
+  for (const k of liveCreatures(b)) {
+    if ((k.species !== 'grazer' && k.species !== 'thornback') || k.burrowed || k.blinded || k.run || (k.burning && k.hp <= 1)) continue;
+    const target = targetFor(c, k);
+    if (target.building !== bld) continue;
+    let at = k.pos;
+    if (!touchesBuilding(at, bld)) {
+      if (k.stunned || chebyshev(at, bld.pos) > creatureMobility(c, k) + 2) continue;
+      if (SPECIES[k.species].breaks && !k.lame && runFrom(c, at, bld)) continue;
+      const way = wayTo(c, k, target);
+      if (way) at = way.path[stopOn(c, way.path, creatureMobility(c, k), way.opts).stopAt];
+    }
+    if (touchesBuilding(at, bld)) sum += SPECIES[k.species].gnaw;
+  }
+  return sum;
+}
+
+/**
+ * The Hill's way to the beacon if no one does anything about it: when it gets there, and when the beacon falls.
+ * Counted with it is whoever bites the beacon by then already; not those who are still on their way, and no run-ups.
+ */
+export function hillRace(c: Campaign): HillRace | null {
+  const b = c.battle;
+  if (!b || b.goal.kind !== 'ship' || b.intent.kind !== 'building') return null;
+  const k = liveCreatures(b).find((x) => x.species === 'hill');
+  const goal = c.buildings.find((x) => x.id === (b.intent as { buildingId: string }).buildingId);
+  if (!k || !goal || goal.destroyed) return null;
+  const hp = new Map(c.buildings.filter((x) => !x.destroyed).map((x) => [x.id, x.hp]));
+  const now = b.turn;
+  const stops: HillRace['stops'] = [];
+  let strikes = 0;
+  let falls = 0;
+  let p = { ...k.pos };
+  const others = biters(c, goal);
+  for (let i = 0; i < 40 && !falls; i++) {
+    b.turn = now + i;
+    hp.set(goal.id, hp.get(goal.id)! - others);
+    if (hp.get(goal.id)! <= 0) falls = now + i;
+    if (falls || (i === 0 && k.kneeling)) continue;
+    p = i === 0 && k.next ? { ...k.next } : hillStep(c, k, p, goal, (x) => (hp.get(x.id) ?? 0) > 0);
+    const met = hillMeets(c, p, (x) => (hp.get(x.id) ?? 0) > 0);
+    if (!met) continue;
+    hp.set(met.id, hp.get(met.id)! - (met.id === goal.id ? SPECIES.hill.gnaw : HILL_CLEARS));
+    if (met.id !== goal.id) {
+      const s = stops.find((x) => x.building === met.id);
+      if (s) s.turns += 1;
+      else stops.push({ building: met.id, turns: 1 });
+      continue;
+    }
+    strikes ||= now + i;
+    if (hp.get(met.id)! <= 0) falls = now + i;
+  }
+  b.turn = now;
+  return falls ? { strikes: strikes || falls + 1, falls, stops, others } : null;
+}
+
+// ---------------------------------------------------------------- player: carrying
+
+/** What a colonist can pick up: someone who is down, or the beacon. */
+export type Load = { kind: 'person'; id: string } | { kind: 'beacon' };
+
+/** What this colonist stands next to and could carry. */
+export function loads(c: Campaign, id: string): Load[] {
+  const b = battleOf(c);
+  const u = unitOf(b, id);
+  const out: Load[] = b.units.filter((x) => x !== u && x.downed && !x.carriedBy && adjacent(x.pos, u.pos)).map((x) => ({ kind: 'person', id: x.colonistId }));
+  const beacon = beaconOf(c);
+  if (beacon && b.goal.kind === 'ship' && touchesBuilding(u.pos, beacon)) out.push({ kind: 'beacon' });
+  return out;
+}
+
+export function beaconOf(c: Campaign): Building | null {
+  return c.buildings.find((x) => x.kind === 'beacon' && !x.destroyed) ?? null;
+}
+
+/** Why this colonist cannot carry this right now, or null if they can. */
+export function carryProblem(c: Campaign, id: string, what: Load): string | null {
+  const b = battleOf(c);
+  const u = unitOf(b, id);
+  const who = nameOf(c, id);
+  if (u.downed) return `${who} is down.`;
+  if (u.carriedBy) return CARRIED(who);
+  if (b.phase !== 'player' || u.actions < 2) return `Carrying takes both actions, and ${who} has ${u.actions ? 'only one' : 'none'} left.`;
+  if (what.kind === 'person') return loads(c, id).some((x) => x.kind === 'person' && x.id === what.id) ? null : `${who} has to stand next to whoever is down.`;
+  const beacon = beaconOf(c);
+  if (!beacon || b.goal.kind !== 'ship') return 'There is no beacon to carry.';
+  if (b.ship) return 'The ship is tied to the beacon now. It stays where it is.';
+  if (!touchesBuilding(u.pos, beacon)) return `${who} has to stand next to the beacon.`;
+  if (beacon.hp <= CARRY_WEAR) return `The beacon would not survive it: every move costs it ${CARRY_WEAR} health.`;
+  return null;
+}
+
+/** Where a load can go: for a person, the tiles the carrier can walk to; for the beacon, its new corner, and who stands where. */
+export function carrySpots(c: Campaign, id: string, what: Load): { at: Vec; stand: Vec }[] {
+  if (carryProblem(c, id, what)) return [];
+  const b = battleOf(c);
+  const u = unitOf(b, id);
+  if (what.kind === 'person') return moveRange(c, id).walk.map((p) => ({ at: p, stand: p }));
+  const beacon = beaconOf(c)!;
+  return lifted(c, beacon, () => {
+    const opts = colonistMoveOpts(b);
+    const r = reach(c.map, u.pos, unitStats(colonistOf(c, id)).mobility, opts);
+    const stands = destinations(c.map, r, opts).concat([{ ...u.pos }]);
+    const full = new Set([...opts.occupied, ...opts.blocked]);
+    full.delete(key(u.pos));
+    const out: { at: Vec; stand: Vec }[] = [];
+    for (const at of areaTiles(c, beacon.pos, 9)) {
+      if (samePos(at, beacon.pos) || !canPlaceBuilding(c.map, at, beacon.size)) continue;
+      const there = { ...beacon, pos: at };
+      const tiles = buildingTiles(there);
+      if (tiles.some((p) => full.has(key(p)))) continue;
+      let stand: Vec | null = null;
+      for (const p of stands) if (touchesBuilding(p, there) && !tiles.some((q) => samePos(p, q)) && (!stand || (r.cost.get(key(p)) ?? 0) < (r.cost.get(key(stand)) ?? 0))) stand = p;
+      if (stand) out.push({ at, stand });
+    }
+    return out;
+  });
+}
+
+/** The Hill's race for the beacon as it would be with the beacon carried to `at`. */
+export function raceIfCarried(c: Campaign, at: Vec): HillRace | null {
+  const beacon = beaconOf(c);
+  const hill = c.battle && liveCreatures(c.battle).find((k) => k.species === 'hill');
+  if (!beacon || !hill) return null;
+  const was = { pos: beacon.pos, hp: beacon.hp, next: hill.next };
+  beacon.pos = { ...at };
+  beacon.hp -= CARRY_WEAR;
+  if (!hill.kneeling) hill.next = null;
+  const race = hillRace(c);
+  beacon.pos = was.pos;
+  beacon.hp = was.hp;
+  hill.next = was.next;
+  return race;
+}
+
+/** Do something with the beacon off the map. */
+function lifted<T>(c: Campaign, beacon: Building, what: () => T): T {
+  for (const p of buildingTiles(beacon)) tileAt(c.map, p.x, p.y).buildingId = null;
+  try {
+    return what();
+  } finally {
+    for (const p of buildingTiles(beacon)) tileAt(c.map, p.x, p.y).buildingId = beacon.id;
+  }
+}
+
+/** Pick someone or something up, walk as far as one action goes, and set them down: both actions, all in one go. */
+export function carry(c: Campaign, id: string, what: Load, to: Vec): BattleEvent[] | null {
+  const spot = carrySpots(c, id, what).find((s) => samePos(s.at, to));
+  if (!spot) return null;
+  const b = battleOf(c);
+  const u = unitOf(b, id);
+  const out = new Out(b);
+  const walk = () => pathTo(reach(c.map, u.pos, unitStats(colonistOf(c, id)).mobility, colonistMoveOpts(b)), spot.stand);
+  const beacon = beaconOf(c);
+  const path = what.kind === 'beacon' ? lifted(c, beacon!, walk) : walk();
+  u.actions = 0;
+  u.moved = true;
+  makeNoise(u, NOISE.run);
+  if (what.kind === 'person') {
+    const t = unitOf(b, what.id);
+    // They are set down one step behind whoever carries them.
+    const behind = path.length > 1 ? path[path.length - 2] : u.pos;
+    u.pos = { ...spot.stand };
+    t.pos = canStand(c.map, behind) && !occupiedAt(b, behind) ? { ...behind } : (freeTileNear(c, [spot.stand], false) ?? t.pos);
+    out.push({ t: 'carry', from: id, what: what.id, path, at: { ...t.pos } });
+    out.log(`${nameOf(c, id)} carries ${nameOf(c, what.id)}.`, 'colony');
+    return out.events;
+  }
+  u.pos = { ...spot.stand };
+  for (const p of buildingTiles(beacon!)) tileAt(c.map, p.x, p.y).buildingId = null;
+  beacon!.pos = { ...spot.at };
+  placeBuilding(c.map, beacon!);
+  beacon!.hp -= CARRY_WEAR;
+  out.cause = 'move';
+  out.note({ building: beacon!.id, amount: CARRY_WEAR });
+  b.carries = (b.carries ?? 0) + 1;
+  if ('until' in b.goal) b.goal.until += CARRY_DELAY;
+  out.push({ t: 'carry', from: id, what: beacon!.id, path, at: { ...spot.at } });
+  out.push({ t: 'terrain' });
+  // The Hill sees where the light goes, and turns.
+  for (const k of liveCreatures(b)) if (k.species === 'hill' && !k.kneeling) planHill(c, k);
+  out.log(`${nameOf(c, id)} carries the beacon somewhere else. The ship has to find it again: it lands a turn later.`, 'colony');
+  return out.events;
+}
+
+// ---------------------------------------------------------------- player: going home
+
+/** Why this colonist cannot go on board right now, or null if they can. */
+export function boardProblem(c: Campaign, id: string): string | null {
+  const b = battleOf(c);
+  const u = unitOf(b, id);
+  const who = nameOf(c, id);
+  if (!b.ship) return b.goal.kind === 'ship' ? `The ship is not down yet: it lands at the end of turn ${b.goal.until}.` : 'There is no ship.';
+  if (u.downed) return `${who} is down. Someone next to ${who} can take them along.`;
+  if (u.carriedBy) return CARRIED(who);
+  if (b.phase !== 'player' || u.actions < 1) return `${who} has no actions left this turn.`;
+  const beacon = beaconOf(c);
+  if (!beacon || !touchesBuilding(u.pos, beacon)) return `${who} has to stand next to the beacon: the ladder comes down there.`;
+  return null;
+}
+
+/** Up the ladder, with whoever lies right beside them. Once everyone is on board, the ship takes off. */
+export function board(c: Campaign, id: string): BattleEvent[] | null {
+  if (boardProblem(c, id)) return null;
+  const b = battleOf(c);
+  const out = new Out(b);
+  const u = unitOf(b, id);
+  const along = b.units.find((x) => x.downed && !x.carriedBy && adjacent(x.pos, u.pos));
+  for (const x of along ? [along, u] : [u]) {
+    x.actions = 0;
+    x.overwatch = false;
+    b.units = b.units.filter((y) => y !== x);
+    b.ship!.aboard.push(x);
+    out.push({ t: 'boarded', id: x.colonistId });
+  }
+  out.log(along ? `${nameOf(c, id)} is on board, with ${nameOf(c, along.colonistId)}.` : `${nameOf(c, id)} is on board.`, 'colony');
+  checkEnd(c, out);
+  return out.events;
+}
+
+/** Why the squad cannot give up the nest and stay inside, or null if it can. */
+export function turnBackProblem(c: Campaign): string | null {
+  const b = battleOf(c);
+  if (b.goal.kind !== 'nest' || !b.nest || b.nest.hp <= 0) return 'There is no nest to turn back from.';
+  if (b.phase !== 'player') return 'Wait: the world is moving.';
+  const out = b.units.filter((u) => !inColony(u.pos));
+  if (!out.length) return null;
+  const names = listNames(out.map((u) => nameOf(c, u.colonistId)));
+  return `Everyone has to be back inside the dashed line first. Still outside: ${names}.`;
+}
+
+/** Give the nest up: the mission is lost and the ship comes later, but everyone inside lives. */
+export function turnBack(c: Campaign): BattleEvent[] | null {
+  if (turnBackProblem(c)) return null;
+  const b = battleOf(c);
+  const out = new Out(b);
+  b.turnedBack = true;
+  clearNest(c, false);
+  out.push({ t: 'nestgone', burned: false });
+  out.push({ t: 'terrain' });
+  finish(c, out, 'intent_reached');
+  return out.events;
 }
 
 // ---------------------------------------------------------------- ending
@@ -2398,6 +2770,10 @@ function actHill(c: Campaign, out: Out, k: Creature) {
 function checkEnd(c: Campaign, out: Out): boolean {
   const b = battleOf(c);
   if (b.outcome) return true;
+  // The ship is down: it leaves when everyone who can is on board, or when the beacon that holds it falls.
+  if (b.ship) {
+    if (!b.units.length || (b.ship.aboard.length && (!standingUnits(b).length || !beaconOf(c)))) return finish(c, out, 'held');
+  }
   // Everyone left is in the air: the Skimmers have what they came for, and that is half of you, not all (see finish).
   if (standingUnits(b).length === 0) return finish(c, out, b.goal.kind === 'people' && b.units.some((u) => u.carriedBy) ? 'intent_reached' : 'fallen');
   if (b.goal.kind === 'nest') return b.nest && b.nest.hp <= 0 ? finish(c, out, 'held') : false;
@@ -2431,13 +2807,29 @@ function finish(c: Campaign, out: Out, outcome: NonNullable<Battle['outcome']>):
   }
   b.phase = 'over';
   const hillDown = b.creatures.some((k) => k.species === 'hill' && !k.alive);
+  const won = outcome === 'held' || outcome === 'withdrew';
+  let left: UnitState[] = [];
+  if (b.goal.kind === 'ship' && won) {
+    // With the Hill down there is all the time in the world: everyone walks on board.
+    if (hillDown && !b.ship) out.push({ t: 'ship' });
+    b.ship ??= { aboard: [] };
+    if (hillDown || outcome === 'withdrew') {
+      for (const u of b.units) out.push({ t: 'boarded', id: u.colonistId });
+      b.ship.aboard.push(...b.units);
+    } else left = b.units;
+    b.units = [];
+    for (const u of left) colonistOf(c, u.colonistId).status = 'left';
+    b.left = left.map((u) => u.colonistId);
+    out.push({ t: 'liftoff', left: b.left });
+  }
   const special =
-    outcome === 'held' && b.goal.kind === 'sunrise' && liveCreatures(b).length ? 'The sun comes up. They stop where they stand, turn, and walk away.'
+    b.turnedBack ? 'They turn back, and bar the way in. That night the nest bursts, far out, and the sky turns purple.'
+    : outcome === 'held' && b.goal.kind === 'sunrise' && liveCreatures(b).length ? 'The sun comes up. They stop where they stand, turn, and walk away.'
     : outcome === 'held' && b.goal.kind === 'nest' ? 'The nest is ash. What was guarding it scatters.'
-    : outcome === 'held' && b.goal.kind === 'ship' ? (hillDown ? 'With the hill down, the rest of them scatter. The ship comes down through the clouds.' : 'The ship comes down through the clouds. The hill stops, and looks up.')
+    : outcome === 'held' && b.goal.kind === 'ship' ? (hillDown ? 'With the hill down, the rest of them scatter. The ship comes down through the clouds, and everyone goes on board.' : left.length ? `The ship lifts off. ${listNames(left.map((u) => nameOf(c, u.colonistId)))} ${left.length > 1 ? 'are' : 'is'} still down there, looking up.` : 'The ship lifts off with everyone on board. The hill stops, and looks up.')
     : outcome === 'intent_reached' && b.goal.kind === 'nest' ? 'The nest bursts. Spores roll over everything.'
     : outcome === 'intent_reached' && b.goal.kind === 'people' ? 'They have what they came for. The rest fly off.'
-    : outcome === 'intent_reached' && b.goal.kind === 'ship' ? 'The beacon goes dark. High above, the ship turns away.'
+    : outcome === 'intent_reached' && b.goal.kind === 'ship' ? (b.ship ? 'The beacon falls, and the ship has to go. It lifts off without you.' : 'The beacon goes dark. High above, the ship turns away.')
     : null;
   const text = special ?? {
     held: 'The last of them is dead. It is quiet.',

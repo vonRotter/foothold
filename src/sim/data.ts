@@ -297,6 +297,8 @@ export const FLYER_AIM = -20;
 /** Damage to the Walking Hill's legs that brings it to its knees (more with plated legs). */
 export const HILL_KNEEL = 9;
 export const HILL_KNEEL_PLATED = 13;
+/** What it does each turn to a building that only stands in its way (the beacon it takes apart more slowly: SPECIES.hill.gnaw). */
+export const HILL_CLEARS = 6;
 /** Shots into the open heart do this many times the damage. */
 export const HEART_FACTOR = 3;
 
@@ -569,7 +571,7 @@ export const MISSION_DEFS: Record<number, MissionDef> = {
     sky: 'haze',
     goal: { kind: 'nest', until: 10 },
     order: 'Go out and burn the nest.',
-    brief: 'It is growing a nest {where}, outside your walls. Get next to it and set it alight {fires} times (each colonist once a turn) before it bursts at the end of turn {until}.',
+    brief: 'It is growing a nest {where}, outside your walls. Get next to it and set it alight {fires} times (each colonist once a turn) before it bursts at the end of turn {until}. A flamer or a grenade reaches it, too. If it goes badly, get back inside the dashed line and turn back.',
     meet: 'sporecaster',
     waves: [
       { turn: 1, from: 'nest', creatures: [{ species: 'sporecaster', count: 3 }] },
@@ -581,8 +583,8 @@ export const MISSION_DEFS: Record<number, MissionDef> = {
     name: 'The walking hill',
     sky: 'storm',
     goal: { kind: 'ship', until: 10 },
-    order: 'Keep the beacon standing until the ship lands.',
-    brief: 'The world has put everything into one body, and it is walking to the beacon. The ship lands at the end of turn {until}. Hold out until then, or bring the hill down.',
+    order: 'Keep the beacon standing until the ship lands, and get on board.',
+    brief: 'The world has put everything into one body, and it is walking to the beacon. The ship lands at the end of turn {until}: hold out until then, and get everyone on board. The beacon can be carried, but then the ship has to find it again.',
     meet: 'hill',
     waves: [
       { turn: 1, from: 'first', out: 3, creatures: [{ species: 'hill', count: 1 }] },
@@ -609,6 +611,14 @@ export const NEST_SITES: { pos: Vec; where: string }[] = [
 ];
 /** Fires it takes to burn it down, for each colonist who goes: the same number of turns however many are left. */
 export const NEST_FIRES = 2;
+/** A burst of the flamer, or a grenade, that reaches the nest counts as this many fires. */
+export const NEST_FLAMER = 2;
+export const NEST_GRENADE = 1;
+
+/** Carrying the beacon somewhere else: the light goes out, so the ship comes this much later... */
+export const CARRY_DELAY = 1;
+/** ...and it is not made to be moved: this much of its health goes every time. */
+export const CARRY_WEAR = 3;
 
 // ---------------------------------------------------------------- what colonists learn
 

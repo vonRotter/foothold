@@ -87,7 +87,8 @@ export interface Colonist {
   scars: ScarId[];
   downings: number;
   /** `taken`: carried off by a Skimmer. Not dead: burning the nest in mission 5 brings them back. */
-  status: 'active' | 'dead' | 'taken';
+  /** `left`: still at the landing site when the ship took off without them. */
+  status: 'active' | 'dead' | 'taken' | 'left';
   /** Two scars of the same kind: may never fight again. Still on the map. */
   retired: boolean;
   /** Training progress toward a new role (days). */
@@ -319,6 +320,36 @@ export interface Battle {
   dare?: DareId | null;
   /** A Skimmer has had someone in its claws in this mission. */
   lifted?: boolean;
+  /** The last mission: the ship is down, and these are on board. */
+  ship?: { aboard: UnitState[] } | null;
+  /** Who was still outside when the ship took off. */
+  left?: string[];
+  /** How often the beacon has been carried somewhere else in this mission. */
+  carries?: number;
+  /** How often the Walking Hill has been brought to its knees. */
+  knelt?: number;
+  /** Mission 5: they gave the nest up and went back inside. */
+  turnedBack?: boolean;
+  /** What hurt whom, and when: what the aftermath's "what decided it" is made of. */
+  hurts?: Hurt[];
+}
+
+/** One blow to a colonist (`who`) or a building (`building`). */
+export interface Hurt {
+  turn: number;
+  who?: string;
+  building?: string;
+  /** A species, or what else did it. */
+  by: SpeciesId | 'spores' | 'own' | 'fall' | 'move';
+  amount: number;
+  /** It put them down, or brought it down. */
+  last?: boolean;
+}
+
+/** Why a mission went the way it did, and one thing to try next time. */
+export interface Lesson {
+  why: string;
+  next: string;
 }
 
 export interface Wave {
@@ -426,4 +457,11 @@ export interface AttackSummary {
   freed?: string[];
   /** The dare taken on, and whether it was kept. */
   dare?: { id: DareId; kept: boolean; count: string } | null;
+  /** The last mission: who the ship took home, and who was still outside when it had to go. */
+  aboard?: string[];
+  left?: string[];
+  /** Mission 5: they gave the nest up in time. */
+  turnedBack?: boolean;
+  /** A mission lost: what decided it, and one thing to try. */
+  lesson?: Lesson | null;
 }

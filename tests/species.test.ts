@@ -748,6 +748,14 @@ describe('the Walking Hill', () => {
     put(d, FAR);
     d.battle!.turn = 10;
     expect(C.endTurn(d).some((e) => e.t === 'ship')).toBe(true);
+    // The ship is down, and it is won once they are on board (more in finale.test.ts).
+    expect(d.battle!.outcome).toBeNull();
+    const beacon = C.beaconOf(d)!;
+    for (const u of [...d.battle!.units]) {
+      u.pos = { x: beacon.pos.x - 1, y: beacon.pos.y };
+      C.board(d, u.colonistId);
+    }
+    expect(d.battle!.outcome).toBe('held');
     concludeAttack(d);
     expect(campaignOver(d)).toBe('won');
 

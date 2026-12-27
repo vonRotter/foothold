@@ -49,7 +49,7 @@ export const DARES: Record<DareId, DareDef> = {
   choir: { id: 'choir', name: 'Silence the choir', text: 'Kill every Sporecaster, and burn the nest.', reward: LESSON, missions: [5] },
   quick: { id: 'quick', name: 'Burn it early', text: `The nest is ash by the end of turn ${QUICK_NEST}.`, reward: LESSON, missions: [5] },
   giant: { id: 'giant', name: 'Bring down the hill', text: 'Kill the Walking Hill. Do not wait for the ship.', reward: STORY, missions: [6] },
-  aboard: { id: 'aboard', name: 'All aboard', text: 'No one goes down, and no one is taken.', reward: STORY, missions: [6] },
+  aboard: { id: 'aboard', name: 'All aboard', text: 'No one goes down, and the ship leaves no one behind.', reward: STORY, missions: [6] },
 };
 
 /** The two dares on offer for the mission being prepared: one that pays stores, and one that teaches. */
@@ -110,7 +110,8 @@ export function dareState(c: Campaign, b: Battle): DareState | null {
     }
     case 'unhurt':
     case 'aboard': {
-      const fell = b.startCount - b.units.filter((u) => !u.everDowned).length;
+      const fell = b.startCount - [...b.units, ...(b.ship?.aboard ?? [])].filter((u) => !u.everDowned).length - (b.left?.length ?? 0);
+      if (b.left?.length) return clean(false, '', `${b.left.length} left behind`);
       return clean(fell === 0, over ? 'everyone' : 'so far, so good', `${fell} went down`);
     }
     case 'grounded': return clean(!b.lifted, over ? 'no one lifted' : 'so far, so good', 'someone was lifted');

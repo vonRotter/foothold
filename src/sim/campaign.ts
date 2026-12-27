@@ -3,6 +3,7 @@
 
 import { battleOf, clearNest, gentleMission } from './combat';
 import { ADAPTATIONS, BUILDINGS, REBUILT_HP_SHARE, COSTS, PERKS, REPAIR_HP, ROLES, ROSTER, SCAR_ORDER, START_STORES, STARTING_BASE, TOTAL_ATTACKS } from './data';
+import { lessonOf } from './lesson';
 import { DARES, dareState } from './dares';
 import { chooseAdaptation } from './mind';
 import { CENTER, COLONY_RADIUS, canPlaceBuilding, chebyshev, dist, inBounds, inColony, parseMap, placeBuilding, samePos, tileAt } from './map';
@@ -103,6 +104,9 @@ export function concludeAttack(c: Campaign): AttackSummary {
     taken: [...b.taken],
     freed: [...b.freed],
     dare: null,
+    ...(b.ship ? { aboard: b.ship.aboard.map((u) => u.colonistId), left: [...(b.left ?? [])] } : {}),
+    ...(b.turnedBack ? { turnedBack: true } : {}),
+    lesson: b.outcome === 'held' || b.outcome === 'withdrew' ? null : lessonOf(c, b),
   };
   const dare = dareState(c, b);
   if (dare && b.dare) {
@@ -133,7 +137,7 @@ export function concludeAttack(c: Campaign): AttackSummary {
       // Mission 1: no one left standing, but the downed are carried back, not taken.
       for (const u of b.units) if (u.downed && !summary.carried!.includes(u.colonistId)) summary.carried!.push(u.colonistId);
     }
-    for (const u of [...b.units, ...carried]) {
+    for (const u of [...b.units, ...(b.ship?.aboard ?? []), ...carried]) {
       if (!u.everDowned) continue;
       const col = c.colonists.find((x) => x.id === u.colonistId)!;
       col.downings += 1;
