@@ -1072,7 +1072,7 @@ export class App {
       const name = BUILDINGS[kind].name;
       this.modal(`
         <h2>Drop the ${esc(name.toLowerCase())} here?</h2>
-        <p>Dropping is irreversible. It stays where it lands for the rest of the campaign, and the world will notice something new.</p>
+        <p>${kind === 'beacon' ? 'It cannot be taken back. In the mission someone can still carry it a few steps, but that costs it health and the ship time.' : 'Dropping is irreversible. It stays where it lands for the rest of the campaign, and the world will notice something new.'}</p>
         <p class="muted">${kind === 'beacon' ? `${this.beaconFrom(t)} It costs nothing. In the next mission everything comes for it: choose a place you can defend, far from the red sign.` : `Costs ${BUILDINGS[kind].cost} stores.`}</p>
         <div class="actions"><button class="btn" data-act="no">Not yet</button><button class="btn primary" data-act="yes">Drop it</button></div>
       `, {
