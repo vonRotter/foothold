@@ -543,6 +543,7 @@ const start = async () => {
 };
 const MEET = { 1: /Grazer/, 2: /Rootcrawler/, 3: /Thornback/, 4: /Skimmer/, 5: /Sporecaster/, 6: /Walking Hill/ };
 const ORDER = { 1: /Defend/, 2: /Defend/, 3: /until sunrise/i, 4: /Do not let them take you/, 5: /burn the nest/i, 6: /until the ship lands/ };
+let lastMission = null;
 for (let n = 1; n <= 6; n++) {
   if (n === 6) {
     // The last mission needs the beacon: the button says so instead of doing nothing.
@@ -817,6 +818,50 @@ for (let n = 1; n <= 6; n++) {
     await burn.click();
     await settle();
     check((await app(() => window.foothold.c.battle.nest.hp)) === b0.hp - 1, 'next to it, the button sets the nest alight');
+    // Who will be bitten is said before it happens: on the map, in the hint, and on the tile you point at.
+    const bite = await app(async () => {
+      const m = await import('/src/sim/combat.ts');
+      const a = window.foothold;
+      const b = a.c.battle;
+      const pack = b.creatures.filter((q) => q.species === 'grazer' && q.alive).slice(0, 2);
+      const u = b.units[0];
+      const was = [{ ...u.pos }, pack.map((k) => [{ ...k.pos }, k.arrived])];
+      u.pos = { x: b.nest.pos.x - 6, y: b.nest.pos.y };
+      pack.forEach((k, i) => { k.arrived = true; k.pos = { x: u.pos.x - 1, y: u.pos.y + i }; });
+      b.clouds = [];
+      u.actions = 2;
+      a.scene.sync(a.c);
+      a.select(u.colonistId);
+      a.renderAll();
+      const out = { coming: m.comingBites(a.c).find((x) => x.id === u.colonistId) ?? null, hint: document.getElementById('hint').textContent, signs: document.body.textContent.match(/\d* ?bites?[^A-Z]{0,12}up to −\d+/)?.[0] ?? '' };
+      u.pos = was[0];
+      pack.forEach((k, i) => { [k.pos, k.arrived] = was[1][i]; });
+      a.scene.sync(a.c);
+      a.renderAll();
+      return out;
+    });
+    check(bite.coming?.by.length === 2 && /will be bitten when you end your turn/.test(bite.hint) && /up to \d+ damage/.test(bite.hint) && !!bite.signs, 'a bite is told a turn ahead: who, how many, and how much', JSON.stringify([bite.hint.slice(0, 130), bite.signs]));
+    // Giving the nest up: asked for once, with the price, and only from inside the line.
+    const back = page.getByRole('button', { name: /^Turn back/ });
+    await back.click();
+    await wait(100);
+    check(await app(() => document.getElementById('modal').hidden && document.getElementById('toast').textContent.length > 10), 'turning back from outside the line is refused, and the game says why', await text('#toast'));
+    const inside = await app(() => {
+      const a = window.foothold;
+      const b = a.c.battle;
+      const was = b.units.map((u) => ({ ...u.pos }));
+      const hab = a.c.buildings.find((x) => x.kind === 'habitat').pos;
+      b.units.forEach((u, i) => { u.pos = { x: hab.x + i, y: hab.y + 3 }; });
+      a.scene.sync(a.c);
+      a.renderAll();
+      return was;
+    });
+    await back.click();
+    await wait(100);
+    check(/Give up the nest/.test(await text('#modal')) && /2 more turns/.test(await text('#modal')) && /You keep/.test(await text('#modal')), 'inside it, the game asks first, with what it costs and what it saves', (await text('#modal')).slice(0, 160));
+    await page.click('#modal [data-act="no"]');
+    check(await app(() => document.getElementById('modal').hidden && window.foothold.c.battle.phase === 'player'), 'and the fight can go on');
+    await app((was) => { const a = window.foothold; a.c.battle.units.forEach((u, i) => { u.pos = was[i]; }); a.scene.sync(a.c); a.renderAll(); }, inside);
   }
   if (n === 6) {
     check(/The Walking Hill/.test(await text('#objective')) && /then it kneels/.test(await text('#objective')), 'the hill has its own health and leg count on screen');
@@ -861,6 +906,40 @@ for (let n = 1; n <= 6; n++) {
       return document.getElementById('hint').textContent;
     });
     check(!!red && /red/.test(red) && /Move out/.test(red), 'whoever stands where the hill comes down next is told to move', red ?? 'no danger tiles');
+    // The race: when the beacon falls, when the ship comes, and what carrying it away would win.
+    const race = await app(async () => {
+      const m = await import('/src/sim/combat.ts');
+      const a = window.foothold;
+      const b = a.c.battle;
+      const x = m.beaconOf(a.c);
+      const u = b.units[0];
+      const free = (p) => m.carrySpots(a.c, u.colonistId, { kind: 'beacon' }).length > 0;
+      for (const [dx, dy] of [[-1, 0], [-1, 1], [2, 0], [2, 1], [0, 2], [1, 2], [0, -1], [1, -1]]) {
+        const p = { x: x.pos.x + dx, y: x.pos.y + dy };
+        const t = a.c.map.tiles[p.y * a.c.map.w + p.x];
+        if (t.buildingId || t.structure || b.units.some((q) => q !== u && q.pos.x === p.x && q.pos.y === p.y)) continue;
+        u.pos = p;
+        u.actions = 2;
+        if (free(p)) break;
+      }
+      a.scene.sync(a.c);
+      a.select(u.colonistId);
+      a.renderAll();
+      const spots = m.carrySpots(a.c, u.colonistId, { kind: 'beacon' });
+      const far = spots.sort((p, q) => Math.hypot(q.at.x - x.pos.x, q.at.y - x.pos.y) - Math.hypot(p.at.x - x.pos.x, p.at.y - x.pos.y))[0];
+      return { row: document.querySelector('#objective .race')?.children.length ?? 0, text: document.getElementById('objective').textContent, far: far?.at ?? null, hp: x.hp, pos: { ...x.pos }, until: b.goal.until };
+    });
+    check(race.row > 1 && /The beacon falls, as it is now/.test(race.text) && /(too soon|there first)/.test(race.text), 'the race is on screen: when the beacon falls, and whether the ship is there first', race.text.slice(0, 200));
+    check(!!race.far, 'the beacon can be carried by whoever is next to it');
+    if (race.far) {
+      await page.locator('#bar .ab', { hasText: 'Carry' }).click();
+      const say = await app((t) => { const a = window.foothold; a.hover = t; a.updateOverlay(); a.renderHint(); return document.getElementById('hint').textContent; }, race.far);
+      check(/Now it falls on turn/.test(say) && /Here it falls on turn/.test(say), 'before it is carried, the game says what that would win', say.slice(-170));
+      await app((t) => window.foothold.clickTile(t), race.far);
+      await settle();
+      const now = await app(() => { const x = window.foothold.c.buildings.find((q) => q.kind === 'beacon'); return { hp: x.hp, pos: x.pos, until: window.foothold.c.battle.goal.until }; });
+      check(now.hp === race.hp - 3 && now.until === race.until + 1 && now.pos.x === race.far.x && now.pos.y === race.far.y, 'and then it stands there, with less health, and the ship a turn later', JSON.stringify([race, now].map((q) => [q.hp, q.until])));
+    }
   }
   // The next turn, with the squad pulled apart as far as it gets in play: still everyone in the clear.
   const later = await app(async () => {
@@ -883,7 +962,55 @@ for (let n = 1; n <= 6; n++) {
   await page.screenshot({ path: `${SHOTS}ui-mission${n}.png` });
   // After mission 3, a dare that pays a lesson and is kept by holding; after the others, one that was not kept.
   if (n > 1) await app((d) => { window.foothold.c.battle.dare = d; }, n === 3 ? 'pack' : 'heads');
-  await hold();
+  if (n === 6) {
+    // The end is played, not set: the ship comes down, and everyone climbs on board with the button.
+    lastMission = await app(async () => {
+      const m = await import('/src/sim/combat.ts');
+      const { serialize } = await import('/src/sim/save.ts');
+      const a = window.foothold;
+      const b = a.c.battle;
+      const raw = serialize(a.c, a.known);
+      const x = m.beaconOf(a.c);
+      x.hp = x.maxHp;
+      for (const k of b.creatures) if (k.species !== 'hill') k.alive = false;
+      b.waves = [];
+      b.goal.until = b.turn;
+      b.creatures.find((k) => k.species === 'hill').kneeling = true;
+      for (const u of b.units) u.downed = false;
+      await a.run(m.endTurn(a.c));
+      return raw;
+    });
+    await settle();
+    check(await app(() => !!window.foothold.c.battle.ship && window.foothold.c.battle.phase === 'player') && /Get everyone on board/.test(await text('#objective')) && /On board/.test(await text('#objective')), 'the ship comes down over the beacon, and the order changes', (await text('#objective')).slice(0, 90));
+    check(/next to the beacon/.test(await text('#hint')), 'the hint says where to go', (await text('#hint')).slice(0, 140));
+    await page.screenshot({ path: `${SHOTS}ui-ship.png` });
+    let climbed = 0;
+    for (let i = 0; i < 4 && (await app(() => window.foothold.mode === 'battle')); i++) {
+      const ready = await app(async () => {
+        const m = await import('/src/sim/combat.ts');
+        const a = window.foothold;
+        const b = a.c.battle;
+        const x = m.beaconOf(a.c);
+        const u = b.units[0];
+        for (let dy = -1; dy <= 2; dy++)
+          for (let dx = -1; dx <= 2; dx++) {
+            const p = { x: x.pos.x + dx, y: x.pos.y + dy };
+            const t = a.c.map.tiles[p.y * a.c.map.w + p.x];
+            if (t.buildingId || t.structure || b.units.some((q) => q !== u && q.pos.x === p.x && q.pos.y === p.y)) continue;
+            u.pos = p;
+            u.actions = 2;
+            if (!m.boardProblem(a.c, u.colonistId)) { a.scene.sync(a.c); a.select(u.colonistId); a.renderAll(); return true; }
+          }
+        return false;
+      });
+      if (!ready) break;
+      await page.locator('#bar .ab', { hasText: 'Board' }).click();
+      await settle();
+      climbed += 1;
+    }
+    await page.waitForFunction(() => window.foothold.mode === 'aftermath', null, { timeout: 30000 }).catch(() => {});
+    check(climbed > 0 && (await app(() => window.foothold.c.battle?.outcome ?? window.foothold.c.history.at(-1)?.outcome)) === 'held' && /On board/.test(await text('#modal')), 'with everyone up the ladder, the mission is held', `${climbed} climbed; ${(await text('#modal')).slice(0, 120)}`);
+  } else await hold();
   await wait(200);
   if (n > 1) check(/Your dare/.test(await text('#modal')), `mission ${n}: the aftermath says how the dare went`, (await text('#modal')).match(/Your dare.{0,70}/)?.[0]);
   check(new RegExp(`Mission ${n} of 6`, 'i').test(await text('#modal')), `mission ${n}: the aftermath comes up`);
@@ -926,6 +1053,30 @@ for (let n = 1; n <= 6; n++) {
 }
 check(/campaign is won/.test(await text('#modal')) && /go home/.test(await text('#modal h2')), 'after six missions, the ending says that the campaign is won', await text('#modal h2'));
 await page.screenshot({ path: `${SHOTS}ui-ending.png` });
+// The same last mission, lost: the game says what decided it, and one thing to try.
+if (lastMission) {
+  await app(async (raw) => {
+    const m = await import('/src/sim/combat.ts');
+    const { deserialize } = await import('/src/sim/save.ts');
+    const a = window.foothold;
+    document.getElementById('modal').hidden = true;
+    a.restore(deserialize(raw));
+    const b = a.c.battle;
+    const x = m.beaconOf(a.c);
+    const k = b.creatures.find((q) => q.species === 'hill');
+    x.hp = 1;
+    k.pos = { x: x.pos.x + 3, y: x.pos.y };
+    k.kneeling = false;
+    for (let i = 0; i < 6 && b.phase !== 'over'; i++) await a.run(m.endTurn(a.c));
+  }, lastMission);
+  await page.waitForFunction(() => window.foothold.mode === 'aftermath', null, { timeout: 30000 }).catch(() => {});
+  const lostText = await text('#modal');
+  check(/What decided it/.test(lostText) && /beacon fell on turn \d+/.test(lostText) && /Next time, try this/.test(lostText), 'a lost mission says what decided it, and one thing to try', lostText.slice(0, 260));
+  await page.click('#modal [data-act="next"]');
+  await wait(200);
+  check(/Where it turned/.test(await text('#modal')) && /What decided it/.test(await text('#modal')), 'a lost campaign says where it turned', (await text('#modal')).slice(0, 200));
+  await page.screenshot({ path: `${SHOTS}ui-lost.png` });
+}
 // A save from the three-mission version: read, not crashed on.
 await page.goto(`${base}?profile=old&seed=9&quality=low&instant=1`);
 await page.waitForSelector('#modal [data-act="begin"]');

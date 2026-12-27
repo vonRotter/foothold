@@ -42,6 +42,8 @@ export interface OverlaySpec {
   digs?: { from: Vec; to: Vec; heard: boolean }[];
   /** Where ending the turn will hurt: under the Walking Hill's next step. */
   danger?: Vec[];
+  /** Where the ship's ladder can be reached. */
+  home?: Vec[];
   /** The lanes Thornbacks run down: when the turn ends (red), or the turn after that (amber, from where they will line up). */
   runs?: RunLane[];
 }
@@ -522,7 +524,7 @@ export class Scene3D {
 
   // ---------------------------------------------------------------- terrain
 
-  buildTerrain(c: Campaign) {
+  buildTerrain(c: Campaign, without?: string) {
     for (const ch of [...this.terrain.children]) {
       this.terrain.remove(ch);
       ch.traverse((o) => {
@@ -819,7 +821,7 @@ export class Scene3D {
     this.addInstanced(brick, new THREE.MeshStandardMaterial({ color: 0x8b949b, roughness: 0.55, metalness: 0.15 }), wallCap);
     this.addInstanced(brick, new THREE.MeshStandardMaterial({ color: PAL.buildingTrim, roughness: 0.7 }), wallLine);
 
-    for (const b of c.buildings) if (!b.destroyed) this.terrain.add(buildingMesh(c, b, this.assets));
+    for (const b of c.buildings) if (!b.destroyed && b.id !== without) this.terrain.add(buildingMesh(c, b, this.assets));
     if (MOODS[this.sky].lamps) this.lightLamps(c);
     this.beacons = [];
     for (const pod of c.pods ?? []) {
@@ -889,6 +891,11 @@ export class Scene3D {
       g.userData.breathe = true;
       this.props.add(g);
     }
+    // The ship hangs over the beacon until everyone is on board (see hover).
+    const beacon = b.ship && b.phase !== 'over' ? c.buildings.find((x) => x.kind === 'beacon' && !x.destroyed) : null;
+    if (beacon) {
+      if (!this.ship) this.hover(c, beacon.pos);
+    } else if (!b.ship) this.dropShip();
     for (const q of b.clouds ?? []) {
       const g = cloudMesh(q.turns);
       g.position.copy(this.world(c, q.at));
@@ -966,6 +973,7 @@ export class Scene3D {
   }
 
   clearUnits() {
+    this.dropShip();
     for (const o of this.remains) this.scene.remove(o);
     this.remains = [];
     for (const ch of [...this.props.children]) this.props.remove(ch);
@@ -980,7 +988,44 @@ export class Scene3D {
     this.floaters = [];
   }
 
-  /** What stays lying on the map: the hill, and the ship. */
+  /** Earth's ship, while it hangs over the beacon. */
+  private ship: THREE.Group | null = null;
+
+  private dropShip() {
+    if (this.ship) this.scene.remove(this.ship);
+    this.ship = null;
+  }
+
+  /** The ship in its place above the beacon, with its ladder down and its light on the ground. */
+  private hover(c: Campaign, at: Vec): { g: THREE.Group; y: number } {
+    this.dropShip();
+    const g = shipMesh(false);
+    g.scale.setScalar(SHIP_SIZE);
+    const light = new THREE.Group();
+    light.name = 'ladder';
+    // Children of the ship are drawn at its scale: lengths here are the ladder's own.
+    const long = (HOVER - 0.1) / SHIP_SIZE + 0.9;
+    const cone = new THREE.Mesh(new THREE.CylinderGeometry(1.0, 2.6, long, 24, 1, true), new THREE.MeshBasicMaterial({ color: 0xffe2a8, transparent: true, opacity: 0.13, side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending }));
+    cone.position.y = 0.9 - long / 2;
+    cone.raycast = () => {};
+    light.add(cone);
+    const steel = new THREE.MeshStandardMaterial({ color: PAL.buildingTrim, roughness: 0.6 });
+    const bar = (w: number, h: number, x: number, y: number) => {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, 0.08), steel);
+      m.position.set(x, y, LADDER / SHIP_SIZE);
+      light.add(m);
+    };
+    for (const x of [-0.36, 0.36]) bar(0.08, long, x, 0.9 - long / 2);
+    for (let i = 0; i < 12; i++) bar(0.7, 0.08, 0, 0.7 - (i * long) / 12);
+    g.add(light);
+    const ground = this.world(c, at).add(new THREE.Vector3(0.5, 0, 0.5));
+    g.position.copy(ground).add(new THREE.Vector3(0, HOVER, -0.5));
+    this.scene.add(g);
+    this.ship = g;
+    return { g, y: ground.y + HOVER };
+  }
+
+  /** What stays lying on the map: the hill. */
   private remains: THREE.Object3D[] = [];
 
   // ---------------------------------------------------------------- labels (HP pips)
@@ -1269,6 +1314,7 @@ export class Scene3D {
     addArea(o.zone, PAL.zone, 0.12, 0.35);
     addArea(o.dash, PAL.dash, 0.07, 0.8, 0.04, false);
     addArea(o.walk, PAL.walk, 0.26, 0.95);
+    addArea(o.home, PAL.zone, 0.3, 1, 0.055);
     addArea(o.danger, PAL.danger, 0.5, 1, 0.06);
     addArea(o.area, o.areaValid === false ? PAL.retired : PAL.danger, 0.45, 1, 0.07);
     if (o.footprint) addTiles(o.footprint.tiles, o.footprint.valid ? PAL.zone : PAL.danger, 0.5, 0.05);
@@ -1943,6 +1989,15 @@ export class Scene3D {
         case 'ship':
           await this.shipLands(c);
           break;
+        case 'boarded':
+          await this.boards(e.id);
+          break;
+        case 'liftoff':
+          await this.shipLeaves();
+          break;
+        case 'carry':
+          await this.carries(c, e);
+          break;
         case 'log':
           await this.wait(0.04);
           break;
@@ -2066,44 +2121,112 @@ export class Scene3D {
     await this.wait(0.6);
   }
 
-  /** The end of the campaign: the ship comes down beside the habitat on four burning engines. */
+  /** The ship comes down through the clouds and stops above the beacon, on four burning engines. */
   private async shipLands(c: Campaign) {
-    const free = (x: number, y: number) => {
-      for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
-        const t = inBounds(c.map, x + dx, y + dy) ? tileAt(c.map, x + dx, y + dy) : null;
-        if (!t || t.buildingId || t.elevation || t.base === 'water' || t.base === 'rock') return false;
-      }
-      return true;
-    };
-    let spot = { x: CENTER.x, y: CENTER.y + 6 };
-    search: for (let r = 4; r <= 9; r++) for (let y = CENTER.y + r; y >= CENTER.y - r; y--) for (let x = CENTER.x - r; x <= CENTER.x + r; x++) if (Math.max(Math.abs(x - CENTER.x), Math.abs(y - CENTER.y)) === r && free(x, y)) {
-      spot = { x, y };
-      break search;
-    }
-    const g = shipMesh();
-    this.scene.add(g);
-    this.remains.push(g);
-    this.focus(spot);
-    const ground = this.world(c, spot);
-    g.position.copy(ground);
+    const beacon = c.buildings.find((x) => x.kind === 'beacon');
+    if (!beacon) return;
+    this.focus(beacon.pos);
+    const { g, y } = this.hover(c, beacon.pos);
     if (this.instant) return;
-    const from = 26;
+    const ladder = g.getObjectByName('ladder')!;
+    ladder.visible = false;
     let last = 0;
-    await this.tween(4.2, (k) => {
+    await this.tween(3.4, (k) => {
       const e = 1 - (1 - k) ** 3;
-      g.position.y = ground.y + from * (1 - e);
+      g.position.y = y + 24 * (1 - e);
       g.rotation.y = 0.5 - e * 0.5;
       const fire = g.getObjectByName('fire');
-      if (fire) fire.scale.set(1, k > 0.97 ? 0.01 : 0.7 + Math.random() * 0.5, 1);
+      if (fire) fire.scale.set(1, 0.7 + Math.random() * 0.5, 1);
       if (k - last > 0.05 && k > 0.35) {
         last = k;
-        this.puff(ground.clone().add(new THREE.Vector3((Math.random() - 0.5) * 4, 0, (Math.random() - 0.5) * 4)), 1.5, 0xc0b090);
+        this.puff(g.position.clone().setY(y - HOVER).add(new THREE.Vector3((Math.random() - 0.5) * 5, 0, (Math.random() - 0.5) * 5)), 1.5, 0xc0b090);
         this.effects.nudge(0.25 + k * 0.35);
       }
     });
-    await this.wait(1.1);
+    ladder.visible = true;
+    await this.tween(0.5, (k) => ladder.scale.set(1, Math.max(0.01, k), 1));
+    await this.wait(0.6);
+  }
+
+  /** Up and away, over the clouds. */
+  private async shipLeaves() {
+    const g = this.ship;
+    if (!g) return;
+    if (!this.instant) {
+      const ladder = g.getObjectByName('ladder');
+      if (ladder) ladder.visible = false;
+      const y = g.position.y;
+      await this.tween(2.6, (k) => {
+        g.position.y = y + k * k * 30;
+        const fire = g.getObjectByName('fire');
+        if (fire) fire.scale.set(1, 1 + Math.random() * 0.8, 1);
+        this.effects.nudge(0.3 * (1 - k));
+      });
+    }
+    this.dropShip();
+  }
+
+  /** Someone climbs the ladder. */
+  private async boards(id: string) {
+    const g = this.units.get(id);
+    if (!g) return;
+    this.removeLabel(id);
+    if (!this.instant && this.ship) {
+      const from = g.position.clone();
+      const foot = this.ship.position.clone().add(new THREE.Vector3(0, -HOVER, LADDER));
+      await this.tween(0.25, (k) => g.position.lerpVectors(from, foot, k));
+      await this.tween(0.8, (k) => {
+        g.position.y = foot.y + k * (HOVER + 0.6);
+        g.rotation.y = Math.PI;
+      });
+    }
+    this.scene.remove(g);
+    this.units.delete(id);
+  }
+
+  /** Someone walks with a load: a friend, or the beacon on their back. */
+  private async carries(c: Campaign, e: Extract<BattleEvent, { t: 'carry' }>) {
+    const g = this.units.get(e.from);
+    if (!g) return;
+    this.focus(e.path[e.path.length - 1]);
+    const friend = this.units.get(e.what) ?? null;
+    let load: THREE.Object3D | null = friend;
+    if (!friend && !this.instant) {
+      load = beaconMesh(new THREE.Group());
+      load.scale.setScalar(0.45);
+      this.scene.add(load);
+      // The old place is empty from now on.
+      this.buildTerrain(c, e.what);
+    }
+    for (let i = 1; i < e.path.length; i++) {
+      const a = this.world(c, e.path[i - 1]);
+      const b = this.world(c, e.path[i]);
+      g.rotation.y = Math.atan2(b.x - a.x, b.z - a.z);
+      await this.tween(0.16, (k) => {
+        g.position.lerpVectors(a, b, k);
+        g.position.y += Math.sin(k * Math.PI) * 0.06;
+        load?.position.copy(g.position).add(new THREE.Vector3(0, friend ? 0.95 : 1.35, 0));
+      });
+    }
+    g.userData.tile = { ...e.path[e.path.length - 1] };
+    if (friend) {
+      const from = friend.position.clone();
+      const to = this.world(c, e.at);
+      await this.tween(0.2, (k) => friend.position.lerpVectors(from, to, k));
+      friend.userData.tile = { ...e.at };
+    } else if (load) {
+      this.scene.remove(load);
+      const at = this.world(c, e.at, 0.3).add(new THREE.Vector3(0.5, 0, 0.5));
+      this.puff(at, 1.2, 0xb0a898);
+    }
   }
 }
+
+const SHIP_SIZE = 0.72;
+/** How far in front of the ship's middle the ladder hangs: just clear of the beacon. */
+const LADDER = 1.75;
+/** How high the ship hangs above the beacon's foot. */
+const HOVER = 4.7;
 
 const PUFF_GEO = new THREE.IcosahedronGeometry(0.6, 1);
 
@@ -2202,7 +2325,7 @@ function cloudMesh(turns: number): THREE.Group {
 }
 
 /** Earth's ship: white and orange, straight lines, four legs, four engines. */
-function shipMesh(): THREE.Group {
+function shipMesh(ramp = true): THREE.Group {
   const g = new THREE.Group();
   const white = new THREE.MeshStandardMaterial({ color: 0xeee8da, roughness: 0.45, metalness: 0.15 });
   const trim = new THREE.MeshStandardMaterial({ color: PAL.buildingTrim, roughness: 0.5 });
@@ -2232,7 +2355,7 @@ function shipMesh(): THREE.Group {
   }
   // The way in: an open door with light behind it, and a ramp.
   box(0.9, 0.9, 0.06, lit, 0, 1.55, 2.83, 0, 0);
-  box(1.0, 0.08, 1.7, dark, 0, 0.62, 3.45, 0, 0.62);
+  if (ramp) box(1.0, 0.08, 1.7, dark, 0, 0.62, 3.45, 0, 0.62);
   const fire = new THREE.Group();
   fire.name = 'fire';
   fire.position.y = 1.0;

@@ -95,10 +95,27 @@ import {
   weaponRange,
   waveRevealed,
   waveSchedule,
+  beaconOf,
+  board,
+  boardProblem,
+  carry,
+  carryProblem,
+  carrySpots,
+  comingBites,
+  hillRace,
+  loads,
+  nestHeat,
+  raceIfCarried,
+  reachesNest,
+  turnBack,
+  turnBackProblem,
   type BattleEvent,
+  type Coming,
+  type Load,
 } from '../sim/combat';
-import { ADAPTATIONS, BUILDINGS, CARRY_SPEED, COSTS, DROPPABLE, HEARING, LAST_DROP, NOISE, PARTS, PART_ORDER, PATCH_USES, PERKS, REPAIR_HP, ROLES, RUN_DAMAGE, SCARS, SHOUT_TILES, SPECIES, WEAPONS, missionDef, partEffect } from '../sim/data';
-import { CENTER, COLONY_RADIUS, adjacent, coverAgainst, inColony, samePos, sightBlocker, tileAt } from '../sim/map';
+import { turningPoint } from '../sim/lesson';
+import { ADAPTATIONS, BUILDINGS, CARRY_DELAY, CARRY_SPEED, CARRY_WEAR, COSTS, DROPPABLE, HEARING, LAST_DROP, NOISE, PARTS, PART_ORDER, PATCH_USES, PERKS, REPAIR_HP, ROLES, RUN_DAMAGE, SCARS, SHIP_DELAY, SHOUT_TILES, SPECIES, WEAPONS, missionDef, partEffect } from '../sim/data';
+import { CENTER, COLONY_RADIUS, adjacent, coverAgainst, inColony, samePos, sightBlocker, tileAt, touchesBuilding } from '../sim/map';
 import { DARES, dareState, daresFor, rewardText, takeDare } from '../sim/dares';
 import { chooseIntent, dissectionReport, nestSite } from '../sim/mind';
 import { canStand, pathTo, reach } from '../sim/path';
@@ -119,7 +136,7 @@ import { setVolume, sfx, unlockAudio } from './sound';
 import { Pad, type PadButton } from './pad';
 
 type Mode = 'title' | 'build' | 'deploy' | 'battle' | 'aftermath' | 'ending';
-type Aim = { kind: 'move' } | { kind: 'point' } | { kind: 'wall' } | { kind: 'shout' } | { kind: 'aim'; weapon: WeaponId } | { kind: 'throw'; weapon: WeaponId };
+type Aim = { kind: 'move' } | { kind: 'point' } | { kind: 'wall' } | { kind: 'shout' } | { kind: 'carry'; load: Load } | { kind: 'aim'; weapon: WeaponId } | { kind: 'throw'; weapon: WeaponId };
 type Tool = 'lowwall' | 'wall' | 'clear' | 'repair' | `drop:${BuildingKind}`;
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -205,6 +222,8 @@ export class App {
   logOpen = false;
   /** The runs shown on the map, worked out once each time the picture is drawn. */
   private threats: Threat[] = [];
+  /** Who will be bitten when this turn ends, worked out at the same moment. */
+  private bites: Coming[] = [];
 
   settings: Settings;
 
@@ -633,6 +652,8 @@ export class App {
     this.endTurnArmed = false;
     this.busy = true;
     this.target = null;
+    // Whoever has just climbed on board is no longer on the ground to be selected.
+    if (this.selected && !this.c.battle?.units.some((u) => u.colonistId === this.selected)) this.selected = null;
     this.renderAll();
     await this.scene.play(this.c, events, (e) => {
       this.eventSound(e);
@@ -730,23 +751,28 @@ export class App {
     const rebuilt = (s.rebuilt ?? []).map((id) => buildingName(this.c, id));
     // The headline says what was lost for good, not only who won the fight.
     let headline = {
-      held: { defend: 'The colony held.', sunrise: 'The sun is up, and you are still here.', people: 'They leave without you.', nest: 'The nest is gone.', ship: 'The ship has landed.' }[missionDef(s.attack).goal.kind],
+      held: { defend: 'The colony held.', sunrise: 'The sun is up, and you are still here.', people: 'They leave without you.', nest: 'The nest is gone.', ship: 'The ship takes you home.' }[missionDef(s.attack).goal.kind],
       withdrew: 'They pulled back.',
       intent_reached: `They reached ${intentText}.`,
       fallen: s.died.length ? 'The colony fell.' : 'Everyone went down.',
     }[s.outcome];
-    if (s.outcome === 'intent_reached' && missionDef(s.attack).goal.kind === 'nest') headline = 'The nest burst.';
+    if (s.outcome === 'intent_reached' && missionDef(s.attack).goal.kind === 'nest') headline = s.turnedBack ? 'You turned back in time.' : 'The nest burst.';
     if (s.outcome === 'intent_reached' && missionDef(s.attack).goal.kind === 'people') headline = 'They took what they came for.';
     const taken = (s.taken ?? []).map(first);
     if (s.outcome === 'intent_reached' && lost.length) headline = `They destroyed ${list(lost)}. It is gone for good.`;
     if (s.outcome === 'intent_reached' && rebuilt.length) headline = `They wrecked ${list(rebuilt)}. This time it can be rebuilt.`;
+    if (s.outcome === 'intent_reached' && missionDef(s.attack).goal.kind === 'ship') headline = this.c.battle?.ship ? 'The ship had to leave without you.' : 'The beacon went dark, and the ship flew on.';
     if (died.length && s.outcome !== 'fallen') headline = `${headline.replace(/\.$/, '')}, but ${list(died)} ${died.length > 1 ? 'are' : 'is'} dead.`;
     else if (taken.length && s.outcome !== 'fallen') headline = `${headline.replace(/\.$/, '')}, but ${andList(taken)} ${taken.length > 1 ? 'are' : 'is'} gone.`;
+    const left = (s.left ?? []).map(first);
+    if (left.length) headline = `The ship takes you home, but ${andList(left)} ${left.length > 1 ? 'were' : 'was'} not on board.`;
     const rows: string[] = [];
     rows.push(`<tr><td>Came for</td><td>${esc(intentText)}</td></tr>`);
     rows.push(`<tr><td>Killed</td><td>${s.kills} of ${s.creatures}</td></tr>`);
     for (const id of s.died) rows.push(`<tr><td>${esc(name(id))}</td><td class="loss">Dead. Gone for good.</td></tr>`);
     for (const id of s.taken ?? []) rows.push(`<tr><td>${esc(name(id))}</td><td class="loss">Taken alive. ${s.attack < 5 ? 'Something out there keeps them: you will get a chance to bring them back.' : 'No one has seen them since.'}</td></tr>`);
+    if (s.aboard?.length) rows.push(`<tr><td>On board</td><td class="good">${esc(andList(s.aboard.map(first)))}</td></tr>`);
+    for (const id of s.left ?? []) rows.push(`<tr><td>${esc(name(id))}</td><td class="loss">Still outside when the beacon fell and the ship had to go.</td></tr>`);
     for (const id of s.freed ?? []) rows.push(`<tr><td>${esc(name(id))}</td><td class="good">Found alive in the nest. Home again.</td></tr>`);
     if (s.attack === 5 && s.outcome !== 'held') rows.push('<tr><td>The ship</td><td class="loss">Its spores hide you from above. The ship needs 2 more turns to find you.</td></tr>');
     for (const sc of s.newScars) {
@@ -770,7 +796,7 @@ export class App {
         ? `<tr><td>Your dare</td><td class="good">${esc(d.name)}: kept (${esc(s.dare.count)}). ${esc(rewardText(d.reward))}.</td></tr>`
         : `<tr><td>Your dare</td><td>${esc(d.name)}: not this time (${esc(s.dare.count)}).</td></tr>`);
     }
-    if (this.c.lastGrowth) rows.push(`<tr><td>The world</td><td>Thorn spread across ${this.c.lastGrowth} more tiles while you ${s.died.length ? 'buried the dead' : 'regrouped'}.</td></tr>`);
+    if (this.c.lastGrowth && !campaignOver(this.c)) rows.push(`<tr><td>The world</td><td>Thorn spread across ${this.c.lastGrowth} more tiles while you ${s.died.length ? 'buried the dead' : 'regrouped'}.</td></tr>`);
     if (s.attack === 1 && ((s.carried?.length ?? 0) > 0 || rebuilt.length)) {
       rows.push('<tr><td>Next time</td><td class="loss">That was the first mission. From mission 2 on, a colonist who bleeds out dies, and what they destroy stays destroyed.</td></tr>');
     }
@@ -780,6 +806,7 @@ export class App {
     this.modal(`
       <div class="kicker">Mission ${s.attack} of ${this.c.totalAttacks} · over</div>
       <h2>${headline}</h2>
+      ${s.lesson ? `<div class="lesson"><p><b>What decided it</b>${esc(s.lesson.why)}</p><p><b>Next time, try this</b>${esc(s.lesson.next)}</p></div>` : ''}
       <table>${rows.join('')}</table>
       <div class="actions"><button class="btn primary" data-act="next">${over ? 'Continue' : 'Back to the colony'}</button></div>
     `, { next: () => (over ? this.showEnding() : this.showLearn(() => this.enterBuild())) });
@@ -796,6 +823,7 @@ export class App {
       const died = c.history.find((h) => h.died.includes(col.id));
       const gone = c.history.find((h) => h.taken?.includes(col.id));
       const fate = col.status === 'dead' ? `Died in mission ${died?.attack ?? '?'}.`
+        : col.status === 'left' ? 'Was still outside when the ship had to go. The next one will look for them.'
         : col.status === 'taken' ? `Taken in mission ${gone?.attack ?? '?'}, and never found.`
         : won ? (col.retired ? 'Carried aboard. Will not fight again, and does not have to.' : 'Walked aboard.') : 'Still there.';
       const learned = (col.perks ?? []).filter((x) => PERKS[x].role).map((x) => PERKS[x].name).join(', ');
@@ -814,8 +842,11 @@ export class App {
     if (won) logWin(siteOf(c).id, !!c.remembers, kept.length);
     const title = won ? (all ? 'All four of you go home.' : `${aboard === 1 ? 'One' : aboard === 2 ? 'Two' : 'Three'} of you ${aboard === 1 ? 'goes' : 'go'} home.`)
       : result === 'stranded' ? 'The ship flies on.' : 'The colony fell.';
+    const behind = c.colonists.filter((x) => x.status === 'left').map((x) => x.name.split(' ')[0]);
     const quiet = won
-      ? (hill
+      ? behind.length
+        ? `You keep looking out of the window until the clouds close. ${andList(behind)} ${behind.length > 1 ? 'are' : 'is'} standing by the broken beacon, waving. You know the way back now. You will come for them.`
+      : (hill
         ? `From the window the hill is only a hill, with the ${siteOf(c).water} ${siteOf(c).water === 'river' ? 'going round it' : 'at its foot'}. No one will build here again. You are not sure who won, but you are leaving, and it is letting you.`
         : `From the window you can see it standing by the ${siteOf(c).water}, looking up, until the clouds close. It never wanted you dead. It wanted you gone.`)
       : result === 'stranded'
@@ -825,6 +856,7 @@ export class App {
       <div class="kicker">${won ? 'The end · the campaign is won' : 'The end'} · ${esc(siteOf(c).name)}${c.remembers ? ', and the world remembered' : ''}</div>
       <h2>${title}</h2>
       <p class="quiet">${quiet}</p>
+      ${!won ? this.lostBecause() : ''}
       <table>${rows.join('')}
         <tr><td>Missions held</td><td>${held} of ${c.totalAttacks}</td></tr>
         ${dared.length ? `<tr><td>Dares kept</td><td>${dared.filter((h) => h.dare!.kept).length} of ${dared.length}${kept.length ? `: ${esc(kept.join(', '))}` : ''}</td></tr>` : ''}
@@ -835,6 +867,14 @@ export class App {
       <div class="actions"><button class="btn primary" data-act="again">Land again</button></div>
     `, { again: () => this.start((this.c.seed * 7 + 13) % 100000) }, won ? 'ending won' : 'ending');
     this.renderAll();
+  }
+
+  /** A lost campaign: where it began to turn, what decided the last mission, and what to try. */
+  private lostBecause(): string {
+    const last = this.c.history[this.c.history.length - 1];
+    const turn = turningPoint(this.c);
+    if (!last?.lesson) return '';
+    return `<div class="lesson">${turn ? `<p><b>Where it turned</b>${esc(turn)}</p>` : ''}<p><b>What decided it</b>Mission ${last.attack}: ${esc(last.lesson.why)}</p><p><b>Next time, try this</b>${esc(last.lesson.next)}</p></div>`;
   }
 
   // ---------------------------------------------------------------- input
@@ -929,6 +969,7 @@ export class App {
     if (changed) {
       if (this.painting && t) this.paint(t);
       this.updateOverlay();
+      if (this.aim.kind === 'carry') this.renderHint();
     }
     this.updateTooltip(e.clientX, e.clientY);
   }
@@ -1057,7 +1098,15 @@ export class App {
     if (!b) return '';
     const p = predictFirstWave(c);
     const far = Math.round(Math.hypot(p.at.x - t.x, p.at.y - t.y));
-    return `Here, the Walking Hill comes from <b>${esc(c.map.approaches.find((a) => a.id === p.approach)!.name)}</b>, and starts <b>${far} tiles</b> away.${far <= 10 ? ' That is very near.' : far >= 14 ? ' That is a long walk for it.' : ''}`;
+    // The mission as it would begin, on this copy: how long the Hill takes, and what holds it up.
+    c.attack = c.history.length + 1;
+    startBattle(c);
+    beginBattle(c);
+    const race = hillRace(c);
+    const until = missionGoal(c);
+    const stops = race?.stops.map((x) => `${buildingName(c, x.building)} (${x.turns} turn${x.turns === 1 ? '' : 's'})`) ?? [];
+    const how = race && 'until' in until ? `<br>If no one stops it, it is at the beacon on <b>turn ${race.strikes}</b>, and the beacon falls on <b>turn ${race.falls}</b>. The ship lands at the end of turn ${until.until}.${stops.length ? ` On its way it stops to break ${esc(andList(stops))}.` : ' Nothing of yours stands in its way: a building there would hold it up.'}` : '';
+    return `Here, the Walking Hill comes from <b>${esc(c.map.approaches.find((a) => a.id === p.approach)!.name)}</b>, and starts <b>${far} tiles</b> away.${far <= 10 ? ' That is very near.' : far >= 14 ? ' That is a long walk for it.' : ''}${how}`;
   }
 
   private clickDeploy(t: Vec) {
@@ -1105,6 +1154,12 @@ export class App {
       // Walk there first, and be ready to shout.
       if (!unit && !creature) return void this.moveToShout(t);
     }
+    if (this.aim.kind === 'carry' && this.selected) {
+      const load = this.aim.load;
+      const spot = this.carrySpot(load, t);
+      if (!spot) return this.toast(load.kind === 'beacon' ? 'Not there: it needs four free, level tiles inside the dashed line, and someone has to be able to walk to them with one action. Esc or right-click to stop.' : 'Too far with someone on your back: only the marked tiles. Esc or right-click to stop.');
+      return void this.run(carry(this.c, this.selected, load, spot));
+    }
     if (creature) return this.openTarget(creature.id);
     if (unit) {
       if (this.selected && unit.downed && canStabilize(this.c, this.selected, unit.colonistId)) {
@@ -1122,6 +1177,32 @@ export class App {
     // Clicking open ground always means "go there", even while a weapon is chosen.
     this.aim = { kind: 'move' };
     this.tryMove(t);
+  }
+
+  /** Where a load goes when this tile is pointed at: for the beacon, the free place nearest to having its middle there. */
+  private carrySpot(load: Load, t: Vec): Vec | null {
+    const spots = carrySpots(this.c, this.selected!, load).map((x) => x.at);
+    if (load.kind === 'person') return spots.find((p) => samePos(p, t)) ?? null;
+    const over = spots.filter((p) => t.x >= p.x && t.x <= p.x + 1 && t.y >= p.y && t.y <= p.y + 1);
+    return over.find((p) => samePos(p, t)) ?? over[0] ?? null;
+  }
+
+  /** Mission 5: giving up is a decision, so it is asked for once, with what it costs and what it saves. */
+  private askTurnBack() {
+    const why = turnBackProblem(this.c);
+    if (why) return this.toast(why);
+    const b = this.c.battle!;
+    const down = b.units.filter((u) => u.downed).length;
+    this.modal(`
+      <div class="kicker">Mission ${b.attack} of ${this.c.totalAttacks}</div>
+      <h2>Give up the nest?</h2>
+      <p>Everyone is inside the dashed line. You can close the way in, and stay alive.</p>
+      <table>
+        <tr><td>You lose</td><td class="loss">The mission. The nest bursts, and the ship needs ${SHIP_DELAY} more turns to find you.</td></tr>
+        <tr><td>You keep</td><td class="good">Everyone who is here${down ? ', and whoever is down gets up again with a scar' : ''}. There is one more mission, and you will need them.</td></tr>
+      </table>
+      <div class="actions"><button class="btn" data-act="no">Keep fighting</button><button class="btn primary" data-act="yes">Turn back</button></div>
+    `, { no: () => this.closeModal(), yes: () => { this.closeModal(); void this.run(turnBack(this.c)); } });
   }
 
   private doShout() {
@@ -1202,7 +1283,7 @@ export class App {
         <div><h4>Orders</h4><p><b>Overwatch</b>: they wait, and shoot the first creature that moves into sight. <b>Low wall</b>: 1 store, right next to them. <b>Shout</b>: draws what digs, and what is about to run.</p></div>
         <div><h4>Waves and the river</h4><p>A red sign shows where the next wave comes in. Deep water can't be crossed (it doesn't block shots): wade at the <b>fords</b>, marked by stepping stones.</p></div>
         <div><h4>Creatures</h4><p>Every kind does the same thing every time, and has a weakness. <b>Hover over one</b> to read both. <b>Red</b> ground is hit when you end the turn, <b class="soon">orange</b> the turn after.</p></div>
-        <div><h4>Losses</h4><p>A downed colonist bleeds out unless someone next to them <b>stabilises</b> them. In mission 1 no one dies for good; after that, losses stay. Too hard? Turn on help in the settings, top right.</p></div>
+        <div><h4>Losses</h4><p>A downed colonist bleeds out unless someone next to them <b>stabilises</b> them. Two actions <b>carry</b> them out of danger. In mission 1 no one dies for good; after that, losses stay. Too hard? Turn on help in the settings, top right.</p></div>
         <div class="wide"><h4>Keys</h4><p><span class="k">Tab</span> next colonist · <span class="k">Esc</span> cancel · <span class="k">Z</span> undo · <span class="k">WASD</span> pan · <span class="k">Q</span><span class="k">E</span> rotate · wheel zoom · <span class="k">L</span> log · <span class="k">F</span> enemy speed · <span class="k">H</span> this help${this.pad.active ? '' : ' · a gamepad works too'}</p></div>
         ${pad}
       </div>
@@ -1232,7 +1313,8 @@ export class App {
       else if (this.aim.kind === 'point') html = `Click a creature: until the turn ends everyone has +20 to hit it, and its plates or shell do not help it. <b>Esc</b> or right-click to cancel.`;
       else if (this.aim.kind === 'wall') html = `Click a <b>green</b> tile next to ${who} for a low wall. It costs <b>1 store</b> (${this.c.stores} left) and ends ${who}'s turn. <b>Esc</b> to cancel.`;
       else if (this.aim.kind === 'shout' && u) html = `If ${who} shouts here, it runs down the <b class="soon">orange</b> instead. Best with a rock or a wall between you. ${u.actions === 2 ? 'Point at a blue tile to see it from there. ' : ''}Click <b>${who}</b> to shout.`;
-      else if (this.aim.kind === 'throw') html = `Click a tile within ${col ? weaponRange(col, this.aim.weapon) : WEAPONS[this.aim.weapon].range} tiles to throw. <b>Esc</b> or right-click to cancel.`;
+      else if (this.aim.kind === 'carry') html = this.carryHint(who);
+      else if (this.aim.kind === 'throw') html = `${b.nest ? `On the nest, this counts for <b>${nestHeat(this.aim.weapon)} fire${nestHeat(this.aim.weapon) === 1 ? '' : 's'}</b>. ` : ''}Click a tile within ${col ? weaponRange(col, this.aim.weapon) : WEAPONS[this.aim.weapon].range} tiles to throw. <b>Esc</b> or right-click to cancel.`;
       else if (!u || !col) html = 'Select a colonist: click them or press <b>Tab</b>.';
       else if (u.carriedBy) html = `<span class="warn">A skimmer has ${who}.</span> With someone else, hit its legs: it sets them down. Kill it, and they fall: 2 damage. <b>Tab</b> for the next colonist.`;
       else if (u.downed) html = u.stabilized ? `${who} is down but stable. They will get up after the mission.` : `${who} is down. Move someone next to ${who} and press <b>Stabilise</b>.`;
@@ -1254,6 +1336,10 @@ export class App {
             : '.';
         const answers = this.answers(u.colonistId);
         html = answers || `${who}: ${acts}${u.shot ? '. They have taken their shot.' : shoot}`;
+        if (b.ship) {
+          const nth = this.abilities().findIndex((x) => x.icon === 'board') + 1;
+          html = boardProblem(this.c, u.colonistId) ? `${who} has to get <b>next to the beacon</b>, under the ship. A blue tile leaves an action to climb on board.` : `${who} is at the ladder: press <b>${nth}</b> to go on board (1 action).`;
+        }
         if (b.nest && !burnProblem(this.c, u.colonistId)) html = `${who} is next to the nest: press <b>${this.abilities().findIndex((x) => x.icon === 'burn') + 1}</b> to set it alight (1 action), or click it.`;
         // A cargo pod within reach is worth a mention, when there is nothing to shoot.
         if (!shootable && !answers && !this.threats.length) {
@@ -1316,6 +1402,21 @@ export class App {
     return ways.length ? `${who} can: ${ways.join(' · ')}.` : `${who} cannot reach it in time. Try someone else: <b>Tab</b>.`;
   }
 
+  /** While choosing where to carry something: what it would change. */
+  private carryHint(who: string): string {
+    if (this.aim.kind !== 'carry') return '';
+    const load = this.aim.load;
+    if (load.kind === 'person') return `Click a marked tile: ${who} carries ${esc(this.c.colonists.find((x) => x.id === load.id)!.name.split(' ')[0])} there. <b>Esc</b> to cancel.`;
+    const at = this.hover && this.carrySpot(load, this.hover);
+    const until = this.shipTurn();
+    if (!at) return `Point at the marked ground to see what it would win you. Every move costs the beacon ${CARRY_WEAR} health, and the ship lands ${CARRY_DELAY} turn later. <b>Esc</b> to cancel.`;
+    const now = hillRace(this.c);
+    const then = raceIfCarried(this.c, at);
+    if (!now || !then) return 'Click to set it down here.';
+    const gap = (falls: number, ship: number) => (falls > ship ? '<span class="good">the ship is there first</span>' : `<span class="warn">${ship - falls + 1} turn${ship - falls ? 's' : ''} too soon</span>`);
+    return `Now it falls on turn <b>${now.falls}</b>: ${gap(now.falls, until)}. Here it falls on turn <b>${then.falls}</b>, and the ship lands on turn ${until + CARRY_DELAY}: ${gap(then.falls, until + CARRY_DELAY)}. Click to carry it here.`;
+  }
+
   /** The most urgent warning in battle, for the top of the hint line, or ''. */
   private battleWarning(): string {
     const c = this.c;
@@ -1335,6 +1436,7 @@ export class App {
       const more = bleeding.length > 1 ? ` (${bleeding.length - 1} more down)` : '';
       return `${who} is bleeding out: ${u.bleed} turn${u.bleed === 1 ? '' : 's'} left${more}. Move someone next to ${who} and press <b>Stabilise</b>, or ${then}.`;
     }
+    if (b.ship) return 'The ship is here! Get everyone <b>next to the beacon</b> and on board. When the beacon falls, it has to leave, and whoever is still outside stays behind.';
     const shells = liveCreatures(b).filter(shelled).length;
     if (b.intent.kind === 'building') {
       const id = b.intent.buildingId;
@@ -1362,6 +1464,14 @@ export class App {
       const what = capitalize(buildingName(c, runHits(c, hits[0])!.id));
       return `${n > 1 ? `${n} thornbacks are` : 'A thornback is'} about to run down the <b>red</b>. ${what} takes ${RUN_DAMAGE} damage${hits.length > 1 ? ' from each' : ''}. Hit ${n > 1 ? 'their' : 'its'} <b>legs</b>, put a <b>low wall</b> in the red, or <b>shout</b>.`;
     }
+    if (this.bites.length) {
+      const x = [...this.bites].sort((p, q) => q.damage - p.damage)[0];
+      const hp = c.colonists.find((q) => q.id === x.id)!.hp;
+      const kinds = new Set(x.by.map((id) => b.creatures.find((k) => k.id === id)!.species));
+      const what = kinds.size === 1 ? counted([...kinds][0], x.by.length) : `${x.by.length} creatures`;
+      const more = this.bites.length > 1 ? ` ${this.bites.length > 2 ? 'Others are' : 'One more is'} in danger, too.` : '';
+      return `<b>${first(x.id)}</b> will be bitten when you end your turn: ${what}, up to <b>${x.damage} damage</b>, and ${first(x.id)} has ${hp} health. Move ${first(x.id)} out of reach, or shoot them first.${more}`;
+    }
     if (liveCreatures(b).some((k) => k.stunned)) return 'A thornback lies <b>stunned</b>, plates open: shoot it now, from any side.';
     const inSpores = standing.filter((x) => inCloud(b, x.pos));
     if (inSpores.length) {
@@ -1370,6 +1480,11 @@ export class App {
     }
     const hill = b.creatures.find((k) => k.species === 'hill' && k.alive);
     if (hill?.kneeling) return 'The hill is on its knees, and its <b>heart is open</b>. Aim at the head: three times the damage, this turn only.';
+    const race = hillRace(c);
+    if (race && race.strikes - b.turn <= 1 && race.falls <= this.shipTurn()) {
+      const nth = this.abilities().findIndex((x) => x.icon === 'carry') + 1;
+      return `The hill is at the beacon ${race.strikes === b.turn ? '<b>when this turn ends</b>' : '<b>next turn</b>'}. Win time: hurt its <b>legs</b> until it kneels, or <b>carry the beacon</b>${nth ? ` (<b>${nth}</b>, next to it, with two actions)` : ''} away from it.`;
+    }
     if (liveCreatures(b).some((k) => k.species === 'skimmer') && standing.length > 1) {
       const alone = standing.filter((x) => isAlone(b, x)).map((x) => first(x.colonistId));
       if (alone.length) return `${andList(alone)} ${alone.length > 1 ? 'stand' : 'stands'} alone: a skimmer can take ${alone.length > 2 ? 'any of them' : alone.length > 1 ? 'either of them' : 'them'}. Put colonists <b>right next to each other</b>.`;
@@ -1393,7 +1508,7 @@ export class App {
     if (shells) {
       return `${shells > 1 ? `${shells} rootcrawlers are up, their shells` : 'A rootcrawler is up, its shell'} closed: a bullet does 1 damage. <b>Grenades</b> and <b>fire</b> get under it. Or wait on <b>Overwatch</b>: it digs in again, and shows its soft side as it comes up.`;
     }
-    if ('until' in b.goal && b.turn === b.goal.until) return b.goal.kind === 'nest' ? 'Last turn: at the end of it the nest bursts.' : b.goal.kind === 'ship' ? 'Last turn: hold on, the ship is coming down.' : 'Last turn: hold on, the sun is coming up.';
+    if ('until' in b.goal && b.turn === b.goal.until) return b.goal.kind === 'nest' ? 'Last turn: at the end of it the nest bursts.' : b.goal.kind === 'ship' ? 'The ship comes down over the beacon when this turn ends. Bring everyone <b>close to it</b> now: going on board takes one action.' : 'Last turn: hold on, the sun is coming up.';
     return '';
   }
 
@@ -1558,6 +1673,16 @@ export class App {
         break;
       case 'shout':
         this.play('shout');
+        break;
+      case 'carry':
+        this.play('move');
+        this.play('place', 0.5);
+        break;
+      case 'boarded':
+        this.play('cargo');
+        break;
+      case 'liftoff':
+        this.play('drop');
         break;
       case 'wall':
         this.play('place');
@@ -1854,7 +1979,7 @@ export class App {
   // ---------------------------------------------------------------- helpers
 
   weaponsFor(creatureId: string): WeaponId[] {
-    if (!this.selected) return [];
+    if (!this.selected || !this.c.battle?.units.some((u) => u.colonistId === this.selected)) return [];
     const st = unitStats(this.c.colonists.find((x) => x.id === this.selected)!);
     return st.weapons.filter((w) => !WEAPONS[w].area && canTarget(this.c, this.selected!, w, creatureId));
   }
@@ -1967,6 +2092,8 @@ export class App {
     // Whom the diggers hear changes with every step the squad takes.
     if (this.c?.battle && this.mode === 'battle' && !this.busy) this.scene.refreshLabels(this.c);
     this.threats = this.c && !this.busy ? this.findThreats() : [];
+    const b = this.c?.battle;
+    this.bites = b && this.mode === 'battle' && !this.busy && b.phase === 'player' ? comingBites(this.c).filter((x) => this.badBites(x)) : [];
     this.renderHint();
     this.updateWaveMarkers();
     this.renderSigns();
@@ -2006,6 +2133,11 @@ export class App {
     return out;
   }
 
+  /** Bites worth a warning: several on one person, or enough to put them down. */
+  private badBites(x: Coming): boolean {
+    return x.by.length > 1 || x.damage >= this.c.colonists.find((q) => q.id === x.id)!.hp;
+  }
+
   /** What is about to be run into, said on the spot: how much, and when. */
   private renderSigns() {
     const signs: Sign[] = [];
@@ -2025,13 +2157,27 @@ export class App {
         for (const t of mine) if (t.stops) signs.push({ at: t.stops, lift: 1.3, kind: 'good', text: 'it crashes here' });
       }
     }
+    if (show && this.mode === 'battle') {
+      for (const x of this.bites) {
+        const u = this.c.battle!.units.find((q) => q.colonistId === x.id)!;
+        const falls = x.damage >= this.c.colonists.find((q) => q.id === x.id)!.hp;
+        signs.push({ at: u.pos, lift: 2.5, kind: falls ? 'now' : 'soon', text: `${x.by.length} bite${x.by.length > 1 ? 's' : ''} · up to −${x.damage}` });
+      }
+      const race = hillRace(this.c);
+      const beacon = beaconOf(this.c);
+      if (race && beacon && this.aim.kind !== 'carry' && race.strikes - this.c.battle!.turn <= 2 && !this.c.battle!.ship) {
+        const n = race.strikes - this.c.battle!.turn;
+        signs.push({ at: beacon.pos, lift: 4.6, kind: n === 0 ? 'now' : 'soon', text: `−${SPECIES.hill.gnaw} · ${n === 0 ? 'when this turn ends' : `in ${n + 1} turns`}` });
+      }
+    }
     this.scene.setSigns(this.c, signs);
   }
 
   private renderObjective() {
     const el = $('objective');
     const c = this.c;
-    el.hidden = this.mode === 'title' || this.mode === 'ending';
+    // After the last mission there is nothing left to prepare for.
+    el.hidden = this.mode === 'title' || this.mode === 'ending' || (this.mode === 'aftermath' && !!campaignOver(c));
     if (this.mode === 'build' || this.mode === 'aftermath' || this.mode === 'ending') {
       const hab = c.buildings.find((b) => b.kind === 'habitat');
       const bp = c.build ? `${buildPointsLeft(c)} / ${buildPointsTotal(c)}` : '—';
@@ -2068,10 +2214,10 @@ export class App {
     const left = b.creatures.filter((k) => k.alive).length;
     el.innerHTML = `
       <div class="kicker">Mission ${b.attack} of ${c.totalAttacks} · turn ${b.turn}</div>
-      <div class="main">${esc(this.missionText(b.attack, missionDef(b.attack).order))}</div>${meter}${this.goalRows()}${this.dareRow()}
-      <div class="row"><span>${b.phase === 'enemy' ? 'The world moves' : 'Your move'}</span><b>${left} hostile${left === 1 ? '' : 's'} left</b></div>
+      <div class="main">${b.ship ? 'Get everyone on board!' : esc(this.missionText(b.attack, missionDef(b.attack).order))}</div>${meter}${this.goalRows()}${this.dareRow()}
+      <div class="row spare"><span>${b.phase === 'enemy' ? 'The world moves' : 'Your move'}</span><b>${left} hostile${left === 1 ? '' : 's'} left</b></div>
       <div class="row wave"><span>${nw ? `Next wave: turn ${nw.turn}` : 'No more waves'}</span><b>${nw ? `${nw.creatureIds.length} incoming` : ''}</b></div>
-      ${nw ? `<div class="row"><span>${waveRevealed(b, nw) ? `From ${esc(this.c.map.approaches.find((a) => a.id === nw.approach)!.name)}` : 'Approach shown one turn before it arrives'}</span></div>` : ''}`;
+      ${nw ? `<div class="row spare"><span>${waveRevealed(b, nw) ? `From ${esc(this.c.map.approaches.find((a) => a.id === nw.approach)!.name)}` : 'Approach shown one turn before it arrives'}</span></div>` : ''}`;
   }
 
   /** Before a mission: the building they will come for, so that no one finds out when it is too late to build. */
@@ -2102,8 +2248,15 @@ export class App {
     if (b.nest) {
       out += `<div class="meter low"><div style="width:${(100 * b.nest.hp) / b.nest.maxHp}%"></div></div>`;
       out += row('The nest', `${b.nest.hp} fire${b.nest.hp === 1 ? '' : 's'} to go`);
+      const up = b.units.filter((u) => !u.downed && !u.carriedBy).length;
+      const need = Math.ceil(b.nest.hp / Math.max(1, up));
+      const time = 'until' in b.goal ? b.goal.until - b.turn + 1 : 99;
+      out += row(up > 1 ? `All ${up} of you beside it` : 'One of you beside it', `${need} turn${need === 1 ? '' : 's'}`, need >= time);
     }
-    if ('until' in b.goal) {
+    if (b.ship) {
+      const inside = b.ship.aboard.length;
+      out += row('On board', `${inside} of ${inside + b.units.length}`);
+    } else if ('until' in b.goal) {
       const n = b.goal.until - b.turn;
       const what = { sunrise: 'Sunrise', nest: 'The nest bursts', ship: 'The ship lands' }[b.goal.kind];
       out += row(what, n <= 0 ? 'at the end of this turn' : `in ${n + 1} turns`, b.goal.kind === 'nest' && n < 3);
@@ -2118,6 +2271,7 @@ export class App {
     if (hill) {
       out += `<div class="meter low"><div style="width:${(100 * hill.hp) / hill.maxHp}%"></div></div>`;
       out += row('The Walking Hill', `${hill.hp}/${hill.maxHp}`);
+      out += this.raceRow();
       out += hill.kneeling ? row('Kneeling', 'its heart is open') : row('Damage to its legs', `${hill.legHurt ?? 0} of ${kneelAt(this.c)}, then it kneels`);
     }
     return out;
@@ -2184,6 +2338,31 @@ export class App {
       <div class="chips">${u.overwatch ? '<span class="chip tac">overwatch</span>' : ''}${(col.perks ?? []).map((x) => `<span class="chip perk" title="${esc(PERKS[x].effect)}">${PERKS[x].name}</span>`).join('')}${scars}</div>`;
     card.append(cv, info);
     root.appendChild(card);
+  }
+
+  /**
+   * The race of the last mission, as a row of turns: the Hill walks, stops at what is in its way, strikes the
+   * beacon, and the beacon falls. Is the ship there first?
+   */
+  private raceRow(race = hillRace(this.c), until = this.shipTurn()): string {
+    const b = this.c.battle!;
+    if (!race) return '';
+    const last = Math.min(Math.max(race.falls, b.ship ? 0 : until), b.turn + 15);
+    let cells = '';
+    for (let t = b.turn; t <= last; t++) {
+      const what = t === race.falls ? 'falls' : t >= race.strikes && t < race.falls ? 'hit' : t < race.strikes ? 'walk' : '';
+      cells += `<i class="${what}${!b.ship && t === until ? ' ship' : ''}">${t === race.falls ? '✕' : !b.ship && t === until ? '▲' : ''}</i>`;
+    }
+    const n = race.falls - b.turn;
+    const late = until - race.falls + 1;
+    const when = n <= 0 ? 'when this turn ends' : `in ${n + 1} turns`;
+    const line = b.ship ? '' : late > 0 ? `<div class="row"><span class="empty">${late} turn${late === 1 ? '' : 's'} too soon. Win time!</span></div>` : '<div class="row"><span class="good">The ship is there first.</span></div>';
+    return `<div class="row"><span>The beacon falls, as it is now</span><b class="${late > 0 || b.ship ? 'empty' : ''}">${when}</b></div><div class="race" aria-hidden="true">${cells}</div>${line}${race.others ? `<div class="row"><span>Others biting the beacon</span><b class="empty">−${race.others} a turn</b></div>` : ''}`;
+  }
+
+  private shipTurn(): number {
+    const g = this.c.battle!.goal;
+    return g.kind === 'ship' ? g.until : 0;
   }
 
   private abilities(): { name: string; icon: string; sub: string; disabled: boolean; why: string; active: boolean; count?: number; run: () => void }[] {
@@ -2307,11 +2486,40 @@ export class App {
         run: () => void this.run(patchBuilding(this.c, u.colonistId)),
       });
     }
+    const load = loads(this.c, u.colonistId).find((x) => x.kind === 'person' && !b.ship) ?? (b.goal.kind === 'ship' && !b.ship && beaconOf(this.c) ? ({ kind: 'beacon' } as Load) : loads(this.c, u.colonistId)[0]);
+    if (load && !(load.kind === 'beacon' && b.ship)) {
+      const what = load.kind === 'person' ? this.c.colonists.find((x) => x.id === load.id)!.name.split(' ')[0] : 'the beacon';
+      out.push({
+        name: 'Carry',
+        icon: 'carry',
+        sub: load.kind === 'person'
+          ? `Pick ${what} up and walk as far as one action goes. Takes both actions. ${what} still needs to be stabilised.`
+          : `Pick the beacon up and set it down somewhere else, as far as one action goes. Takes both actions, and costs the beacon ${CARRY_WEAR} health. The ship has to find it again: it lands ${CARRY_DELAY} turn later. The Hill turns after it.`,
+        ...off(wait || (carryProblem(this.c, u.colonistId, load) ?? (carrySpots(this.c, u.colonistId, load).length ? '' : 'There is no free place in reach.'))),
+        active: this.aim.kind === 'carry',
+        run: () => {
+          this.target = null;
+          this.aim = this.aim.kind === 'carry' ? { kind: 'move' } : { kind: 'carry', load };
+          this.renderAll();
+        },
+      });
+    }
+    if (b.ship) {
+      const along = b.units.find((x) => x.downed && adjacent(x.pos, u.pos));
+      out.push({
+        name: 'Board',
+        icon: 'board',
+        sub: `Up the ladder, next to the beacon${along ? `, with ${this.c.colonists.find((x) => x.id === along.colonistId)!.name.split(' ')[0]}` : ''}. 1 action. Whoever is on board is safe.`,
+        ...off(boardProblem(this.c, u.colonistId) ?? ''),
+        active: false,
+        run: () => void this.run(board(this.c, u.colonistId)),
+      });
+    }
     if (b.nest) {
       out.push({
         name: 'Burn nest',
         icon: 'burn',
-        sub: `Set the nest alight, standing next to it. ${b.nest.hp} more to go. 1 action, once a turn each.`,
+        sub: `Set the nest alight, standing next to it. ${b.nest.hp} more to go. 1 action, once a turn each. The flamer counts for ${nestHeat('flamer')} fires and a grenade for ${nestHeat('grenade')}, from further off.`,
         ...off(burnProblem(this.c, u.colonistId) ?? ''),
         active: false,
         count: b.nest.hp,
@@ -2431,6 +2639,16 @@ export class App {
       };
       el.appendChild(sp);
       const b = this.c.battle!;
+      if (b.nest && b.nest.hp > 0) {
+        const back = document.createElement('button');
+        const why = turnBackProblem(this.c);
+        back.className = `speed back${why ? ' off' : ''}`;
+        back.textContent = 'Turn back';
+        back.onclick = () => this.askTurnBack();
+        back.onmouseenter = () => this.showTipAbove(`<b>Turn back</b>Give up the nest and stay alive: the mission is lost and the ship comes ${SHIP_DELAY} turns later, but everyone inside the dashed line lives.${why ? `<div class="bad">${esc(why)}</div>` : ''}`, back);
+        back.onmouseleave = () => ($('tooltip').hidden = true);
+        el.appendChild(back);
+      }
       btn('End turn', 'Space', 'endturn', () => this.requestEndTurn(), this.busy || b.phase !== 'player');
     }
   }
@@ -2637,6 +2855,9 @@ export class App {
       const u = b.units.find((x) => x.colonistId === this.selected);
       if (u && !u.downed && !u.carriedBy) {
         o.selected = u.pos;
+        // Where the ladder comes down.
+        const beacon = b.ship ? beaconOf(c) : null;
+        if (beacon) o.home = areaTiles(c, beacon.pos, 2).filter((p) => touchesBuilding(p, beacon) && canStand(c.map, p));
         if (this.aim.kind === 'move' && u.actions > 0) {
           const r = moveRange(c, u.colonistId);
           o.walk = r.walk;
@@ -2676,6 +2897,15 @@ export class App {
             const bld = !wall && into ? c.buildings.find((x) => x.id === tileAt(c.map, into.x, into.y).buildingId) ?? null : null;
             return { at: k.pos, lane: cut, next: false, hits: bld, stops: wall ?? (bld ? null : into) };
           });
+        } else if (this.aim.kind === 'carry') {
+          const load = this.aim.load;
+          const spots = carrySpots(c, u.colonistId, load);
+          const wide = load.kind === 'beacon' ? [0, 1] : [0];
+          const all = new Map<number, Vec>();
+          for (const q of spots) for (const dy of wide) for (const dx of wide) all.set((q.at.y + dy) * 1000 + q.at.x + dx, { x: q.at.x + dx, y: q.at.y + dy });
+          o.walk = [...all.values()];
+          const at = this.hover && this.carrySpot(load, this.hover);
+          if (at) o.footprint = { tiles: wide.flatMap((dy) => wide.map((dx) => ({ x: at.x + dx, y: at.y + dy }))), valid: true };
         } else if (this.aim.kind === 'throw' && this.hover) {
           o.area = areaTiles(c, this.hover, WEAPONS[this.aim.weapon].radius);
           o.areaValid = canThrow(c, u.colonistId, this.aim.weapon, this.hover);
@@ -2827,6 +3057,10 @@ export class App {
           if (left <= 0) bits.push(`<div class="bad">No action left to shoot after this move${pv.length ? ` (${pv.length} enem${pv.length > 1 ? 'ies' : 'y'} would be in reach)` : ''}.</div>`);
           else if (pv.length) bits.push(`<div class="good">From here: ${pv.length} enem${pv.length > 1 ? 'ies' : 'y'} in reach. Numbers show the body-shot chance${flanked ? '; yellow means flanked (no cover)' : ''}.</div>`);
           else bits.push('<div class="muted">No enemy in reach from here.</div>');
+          const bites = comingBites(c, { id: u.colonistId, pos: h }).find((x) => x.id === u.colonistId);
+          const name = esc(c.colonists.find((q) => q.id === u.colonistId)!.name.split(' ')[0]);
+          if (bites) bits.push(`<div class="bad">${bites.by.length} of them can bite ${name} here: up to ${bites.damage} damage.</div>`);
+          else if (this.bites.some((x) => x.id === u.colonistId)) bits.push(`<div class="good">No one can bite ${name} here.</div>`);
           const ears = liveCreatures(b).filter((k) => k.burrowed);
           if (ears.length) {
             const n = ears.filter((k) => hears(c, k, { id: u.colonistId, pos: h, noise: dash ? NOISE.run : NOISE.step })?.colonistId === u.colonistId).length;
@@ -2843,6 +3077,7 @@ export class App {
       const dmg = me ? `${sporeDamage(b, me, h)} damage to ${esc(c.colonists.find((x) => x.id === me.colonistId)!.name.split(' ')[0])} here` : '1 damage for each of you in the cloud';
       bits.push(`<div class="bad">Spores: ${dmg} when you end your turn, and 20 less to hit.</div>`);
     }
+    if (this.mode === 'battle' && this.aim.kind === 'throw' && reachesNest(c, this.aim.weapon, h)) bits.push(`<div class="good">Reaches the nest: ${nestHeat(this.aim.weapon)} fire${nestHeat(this.aim.weapon) === 1 ? '' : 's'}.</div>`);
     const k = b && this.mode === 'battle' ? this.creatureAt(h, true) ?? null : null;
     if (k) {
       const sp = SPECIES[k.species];
@@ -2862,7 +3097,7 @@ export class App {
         if (u.downed && this.selected && b?.units.some((q) => q.colonistId === this.selected && adjacent(q.pos, h))) bits.push('<div>Click to stabilise.</div>');
       }
       if (t.buildingId === NEST_ID && b?.nest) {
-        bits.push(`<b class="world">The nest · ${b.nest.hp} fires to go</b><div class="muted">Bullets do nothing to it. Stand next to it and burn it: one action, once a turn for each colonist.</div>`);
+        bits.push(`<b class="world">The nest · ${b.nest.hp} fires to go</b><div class="muted">Bullets do nothing to it. Stand next to it and burn it: one action, once a turn for each colonist. The flamer counts for ${nestHeat('flamer')} fires, a grenade for ${nestHeat('grenade')}.</div>`);
       } else if (t.buildingId) {
         const bld = c.buildings.find((q) => q.id === t.buildingId)!;
         bits.push(`<b>${BUILDINGS[bld.kind].name} · ${bld.hp}/${bld.maxHp}</b><div class="muted">${esc(BUILDINGS[bld.kind].gives)}</div>`);

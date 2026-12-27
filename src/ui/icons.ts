@@ -31,6 +31,8 @@ const P: Record<string, string> = {
   tough: 'M12 2l8 3v7c0 5-4 8-8 10-4-2-8-5-8-10V5zM8 12h8M12 8v8',
   swift: 'M3 6h8M3 12h6M3 18h8M13 5l7 7-7 7',
   shout: 'M3 9h4l7-5v16l-7-5H3zM17 9v6M20 6v12',
+  carry: 'M12 7a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM12 9v7M12 16l-3 5M12 16l3 5M6 4h3v5H6zM12 11L8 9M12 11l4 2',
+  board: 'M8 3v18M16 3v18M8 7h8M8 12h8M8 17h8',
   undo: 'M9 6L4 11l5 5M4 11h11a5 5 0 0 1 0 10h-3',
   log: 'M5 4h14v16H5zM8 8h8M8 12h8M8 16h5',
   next: 'M4 5h10v14H4zM14 12h7M18 9l3 3-3 3',
