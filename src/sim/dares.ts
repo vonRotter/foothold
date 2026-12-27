@@ -34,7 +34,7 @@ export const BLAST_KILLS = 3;
 /** The share of the target's health that has to be left. */
 export const WHOLE_SHARE = 0.75;
 /** The nest has to be ash by the end of this turn. */
-export const QUICK_NEST = 5;
+export const QUICK_NEST = 3;
 
 export const DARES: Record<DareId, DareDef> = {
   heads: { id: 'heads', name: 'Between the eyes', text: `Kill ${HEAD_KILLS} with shots to the head.`, reward: STORES, missions: [2, 4, 5] },
