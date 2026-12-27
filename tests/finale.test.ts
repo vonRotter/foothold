@@ -223,6 +223,27 @@ describe('the race for the beacon', () => {
     expect(stops).toBeGreaterThan(0); // and in some of them a building held it up
   });
 
+  it('counts whoever is at the beacon already, and is right about them too', () => {
+    for (let seed = 1; seed <= 6; seed++) {
+      const c = at(6, seed);
+      const b = c.battle!;
+      const pack = b.creatures.filter((k) => k.species === 'grazer').slice(0, 2);
+      onlyHill(c);
+      aside(c);
+      const alone = C.hillRace(c)!;
+      expect(alone.others).toBe(0);
+      const spots = beside(c);
+      pack.forEach((k, i) => Object.assign(k, { alive: true, arrived: true, hp: k.maxHp, pos: spots[i] }));
+      b.creatures.push(...pack);
+      const race = C.hillRace(c)!;
+      expect(race.others).toBe(2 * SPECIES.grazer.gnaw);
+      expect(race.falls).toBeLessThan(alone.falls);
+      b.goal = { kind: 'ship', until: 60 };
+      while (b.phase !== 'over' && b.turn < 19) C.endTurn(c);
+      expect(b.turn).toBe(race.falls);
+    }
+  });
+
   it('a kneeling Hill loses a turn, in the telling too', () => {
     const c = at(6);
     onlyHill(c);
