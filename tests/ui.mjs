@@ -927,9 +927,10 @@ for (let n = 1; n <= 6; n++) {
       a.renderAll();
       const spots = m.carrySpots(a.c, u.colonistId, { kind: 'beacon' });
       const far = spots.sort((p, q) => Math.hypot(q.at.x - x.pos.x, q.at.y - x.pos.y) - Math.hypot(p.at.x - x.pos.x, p.at.y - x.pos.y))[0];
-      return { row: document.querySelector('#objective .race')?.children.length ?? 0, text: document.getElementById('objective').textContent, far: far?.at ?? null, hp: x.hp, pos: { ...x.pos }, until: b.goal.until };
+      return { row: document.querySelector('#objective .race')?.children.length ?? 0, tall: document.getElementById('objective').offsetHeight, text: document.getElementById('objective').textContent, far: far?.at ?? null, hp: x.hp, pos: { ...x.pos }, until: b.goal.until };
     });
-    check(race.row > 1 && /The beacon falls, as it is now/.test(race.text) && /(too soon|there first)/.test(race.text), 'the race is on screen: when the beacon falls, and whether the ship is there first', race.text.slice(0, 200));
+    check(race.row > 1 && /✕ Falls (turn \d+|when this turn ends)/.test(race.text) && /▲ ship turn \d+/.test(race.text) && /(too soon|there first)/.test(race.text), 'the race is on screen: when the beacon falls, when the ship lands, and which is first', race.text.slice(0, 200));
+    check(race.tall <= 310, 'and the busiest panel of the game covers no more of the map than it has to', `${race.tall} px`);
     check(!!race.far, 'the beacon can be carried by whoever is next to it');
     if (race.far) {
       await page.locator('#bar .ab', { hasText: 'Carry' }).click();

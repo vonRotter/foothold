@@ -2200,7 +2200,7 @@ export class App {
     // What the runs shown in red would take off it: marked on its bar before it happens.
     const risk = bld && !this.busy ? Math.min(bld.hp, RUN_DAMAGE * this.threats.filter((t) => t.turns === 1 && t.hits === bld && this.mode === 'battle').length) : 0;
     const meter = bld
-      ? `<div class="meter${low ? ' low' : ''}${hit ? ' hit' : ''}"><div style="width:${(100 * bld.hp) / bld.maxHp}%"></div>${risk ? `<i class="risk" style="left:${(100 * (bld.hp - risk)) / bld.maxHp}%;width:${(100 * risk) / bld.maxHp}%"></i>` : ''}</div><div class="row"><span>${esc(capitalize(what))}${risk ? ' · if they run' : hit ? ' · under attack' : ''}</span><b class="${low || hit || risk ? 'empty' : ''}">${bld.destroyed ? 'destroyed' : `${bld.hp}/${bld.maxHp}${risk ? ` → ${bld.hp - risk}` : ''}`}</b></div>`
+      ? this.bar(esc(capitalize(what)) + (risk ? ' · if they run' : hit ? ' · under attack' : ''), bld.destroyed ? 'destroyed' : `${bld.hp}/${bld.maxHp}${risk ? ` → ${bld.hp - risk}` : ''}`, bld.hp / bld.maxHp, `${low ? ' low' : ''}${hit ? ' hit' : ''}`, risk / bld.maxHp)
       : '';
     if (this.mode === 'deploy') {
       el.innerHTML = `
@@ -2211,13 +2211,18 @@ export class App {
       return;
     }
     const nw = nextWave(b);
-    const left = b.creatures.filter((k) => k.alive).length;
+    // (whoever is on the map: those of a later wave are counted with that wave)
+    const left = liveCreatures(b).length;
     el.innerHTML = `
       <div class="kicker">Mission ${b.attack} of ${c.totalAttacks} · turn ${b.turn}</div>
       <div class="main">${b.ship ? 'Get everyone on board!' : esc(this.missionText(b.attack, missionDef(b.attack).order))}</div>${meter}${this.goalRows()}${this.dareRow()}
-      <div class="row spare"><span>${b.phase === 'enemy' ? 'The world moves' : 'Your move'}</span><b>${left} hostile${left === 1 ? '' : 's'} left</b></div>
-      <div class="row wave"><span>${nw ? `Next wave: turn ${nw.turn}` : 'No more waves'}</span><b>${nw ? `${nw.creatureIds.length} incoming` : ''}</b></div>
-      ${nw ? `<div class="row spare"><span>${waveRevealed(b, nw) ? `From ${esc(this.c.map.approaches.find((a) => a.id === nw.approach)!.name)}` : 'Approach shown one turn before it arrives'}</span></div>` : ''}`;
+      <div class="row wave"><span>${left} hostile${left === 1 ? '' : 's'} here</span><b>${nw ? `${nw.creatureIds.length} more on turn ${nw.turn}` : 'no more waves'}</b></div>
+      ${nw && waveRevealed(b, nw) ? `<div class="row wave spare"><span>From ${esc(this.c.map.approaches.find((a) => a.id === nw.approach)!.name)}</span></div>` : ''}`;
+  }
+
+  /** A bar with its name and its number written on it; `risk` is the share about to be lost. */
+  private bar(name: string, value: string, share: number, cls = '', risk = 0): string {
+    return `<div class="meter${cls}"><div style="width:${100 * share}%"></div>${risk ? `<i class="risk" style="left:${100 * (share - risk)}%;width:${100 * risk}%"></i>` : ''}<span>${name}</span><b>${value}</b></div>`;
   }
 
   /** Before a mission: the building they will come for, so that no one finds out when it is too late to build. */
@@ -2237,7 +2242,9 @@ export class App {
     const d = dareState(this.c, b);
     if (!d || !b.dare) return '';
     const mark = d.state === 'kept' ? '✓ ' : d.state === 'broken' ? '✗ ' : '';
-    return `<div class="row dare-row ${d.state}" title="${esc(DARES[b.dare].text)}"><span>Dare · ${esc(DARES[b.dare].name)}</span><b>${mark}${esc(d.count)}</b></div><div class="row dare-what"><span>${esc(DARES[b.dare].text)}</span></div>`;
+    // What it asks for is said until the first turn is over; after that the count says it.
+    const what = this.mode === 'deploy' || b.turn === 1 ? `<div class="row dare-what"><span>${esc(DARES[b.dare].text)}</span></div>` : '';
+    return `<div class="row dare-row ${d.state}" title="${esc(DARES[b.dare].text)}"><span>Dare · ${esc(DARES[b.dare].name)}</span><b>${mark}${esc(d.count)}</b></div>${what}`;
   }
 
   /** The mission's own counters: turns to go, the nest, who is left, the hill's knees. */
@@ -2246,8 +2253,7 @@ export class App {
     const row = (k: string, v: string, bad = false) => `<div class="row"><span>${k}</span><b class="${bad ? 'empty' : ''}">${v}</b></div>`;
     let out = '';
     if (b.nest) {
-      out += `<div class="meter low"><div style="width:${(100 * b.nest.hp) / b.nest.maxHp}%"></div></div>`;
-      out += row('The nest', `${b.nest.hp} fire${b.nest.hp === 1 ? '' : 's'} to go`);
+      out += this.bar('The nest', `${b.nest.hp} fire${b.nest.hp === 1 ? '' : 's'} to go`, b.nest.hp / b.nest.maxHp, ' foe');
       const up = b.units.filter((u) => !u.downed && !u.carriedBy).length;
       const need = Math.ceil(b.nest.hp / Math.max(1, up));
       const time = 'until' in b.goal ? b.goal.until - b.turn + 1 : 99;
@@ -2256,7 +2262,8 @@ export class App {
     if (b.ship) {
       const inside = b.ship.aboard.length;
       out += row('On board', `${inside} of ${inside + b.units.length}`);
-    } else if ('until' in b.goal) {
+    } else if ('until' in b.goal && !(b.goal.kind === 'ship' && hillRace(this.c))) {
+      // (with the Hill on its way the row of turns says when the ship lands)
       const n = b.goal.until - b.turn;
       const what = { sunrise: 'Sunrise', nest: 'The nest bursts', ship: 'The ship lands' }[b.goal.kind];
       out += row(what, n <= 0 ? 'at the end of this turn' : `in ${n + 1} turns`, b.goal.kind === 'nest' && n < 3);
@@ -2269,10 +2276,11 @@ export class App {
     }
     const hill = b.creatures.find((k) => k.species === 'hill' && k.alive && k.arrived);
     if (hill) {
-      out += `<div class="meter low"><div style="width:${(100 * hill.hp) / hill.maxHp}%"></div></div>`;
-      out += row('The Walking Hill', `${hill.hp}/${hill.maxHp}`);
+      const legs = hill.legHurt ?? 0;
+      const need = kneelAt(this.c);
       out += this.raceRow();
-      out += hill.kneeling ? row('Kneeling', 'its heart is open') : row('Damage to its legs', `${hill.legHurt ?? 0} of ${kneelAt(this.c)}, then it kneels`);
+      out += this.bar('The Walking Hill', `${hill.hp}/${hill.maxHp}`, hill.hp / hill.maxHp, ' foe');
+      out += hill.kneeling ? this.bar('It kneels', 'its heart is open', 1, ' legs') : this.bar('Hurt its legs', `${legs} of ${need}, then it kneels`, Math.min(1, legs / need), ' legs');
     }
     return out;
   }
@@ -2353,11 +2361,15 @@ export class App {
       const what = t === race.falls ? 'falls' : t >= race.strikes && t < race.falls ? 'hit' : t < race.strikes ? 'walk' : '';
       cells += `<i class="${what}${!b.ship && t === until ? ' ship' : ''}">${t === race.falls ? '✕' : !b.ship && t === until ? '▲' : ''}</i>`;
     }
-    const n = race.falls - b.turn;
     const late = until - race.falls + 1;
-    const when = n <= 0 ? 'when this turn ends' : `in ${n + 1} turns`;
-    const line = b.ship ? '' : late > 0 ? `<div class="row"><span class="empty">${late} turn${late === 1 ? '' : 's'} too soon. Win time!</span></div>` : '<div class="row"><span class="good">The ship is there first.</span></div>';
-    return `<div class="row"><span>The beacon falls, as it is now</span><b class="${late > 0 || b.ship ? 'empty' : ''}">${when}</b></div><div class="race" aria-hidden="true">${cells}</div>${line}${race.others ? `<div class="row"><span>Others biting the beacon</span><b class="empty">−${race.others} a turn</b></div>` : ''}`;
+    // The words under the boxes are their key as well: the cross, and the ship.
+    const falls = race.falls <= b.turn ? 'falls when this turn ends' : `falls turn ${race.falls}`;
+    const key = b.ship
+      ? `<span class="empty">✕ The beacon ${falls}</span>`
+      : late > 0
+        ? `<span class="empty">✕ ${capitalize(falls)}: ${late} too soon</span><b>▲ ship turn ${until}</b>`
+        : `<span>✕ ${capitalize(falls)}</span><b class="good">▲ ship turn ${until}: there first</b>`;
+    return `<div class="race" aria-hidden="true">${cells}</div><div class="row key">${key}</div>${race.others ? `<div class="row"><span>Others biting the beacon</span><b class="empty">−${race.others} a turn</b></div>` : ''}`;
   }
 
   private shipTurn(): number {

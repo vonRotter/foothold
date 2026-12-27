@@ -56,7 +56,6 @@ kbd { font: 12px var(--mono); color: var(--muted); }
 #objective .row { display: flex; justify-content: space-between; gap: 12px; color: var(--muted); font-size: 14px; }
 #objective .row b { color: var(--text); font-weight: 600; }
 #objective .wave { color: var(--world); }
-#objective .meter { position: relative; }
 /* The race for the beacon: one box a turn. */
 #objective .race { display: flex; gap: 2px; margin: 4px 0 3px; }
 #objective .race i { flex: 1; height: 15px; font: 700 12px/15px var(--mono); font-style: normal; text-align: center; background: rgba(255,255,255,0.09); color: #fff; }
@@ -72,11 +71,16 @@ kbd { font: 12px var(--mono); color: var(--muted); }
 .mbox .lesson p { margin: 6px 0; font-size: 16px; line-height: 1.4; color: var(--text); }
 .mbox .lesson b { display: block; color: var(--colony); font-size: 13px; letter-spacing: 0.06em; text-transform: uppercase; }
 #objective .meter .risk { position: absolute; top: 0; height: 100%; background: repeating-linear-gradient(-45deg, #e0443a 0 4px, #5a1712 4px 8px); }
-#objective .meter { height: 8px; background: rgba(255,255,255,0.1); margin: 4px 0 2px; }
-#objective .meter.low > div, #objective .meter.hit > div { background: var(--danger); }
+#objective .meter { position: relative; display: flex; justify-content: space-between; gap: 12px; height: 23px; padding: 0 8px; background: rgba(255,255,255,0.08); margin: 4px 0; font-size: 14px; line-height: 23px; color: #fff; text-shadow: 0 1px 2px #000; white-space: nowrap; }
+#objective .meter > span, #objective .meter > b { position: relative; }
+#objective .meter > b { font-weight: 600; }
+#objective .meter.legs { height: 19px; line-height: 19px; font-size: 13px; margin-top: -2px; }
+#objective .meter.low > div, #objective .meter.hit > div { background: #a3221a; }
 #objective .meter.hit { animation: hitpulse 1s ease-in-out 3; }
 @keyframes hitpulse { 50% { box-shadow: 0 0 0 2px rgba(224, 68, 58, 0.6); } }
-#objective .meter > div { height: 100%; background: var(--colony); }
+#objective .meter > div { position: absolute; left: 0; top: 0; height: 100%; background: #a8561c; }
+#objective .meter.foe > div { background: #8a2f63; }
+#objective .meter.legs > div { background: #5f5a2a; }
 
 /* ---------------------------------------------------------------- top right: hostiles + log */
 #hostiles { top: 54px; right: 12px; max-height: 104px; overflow: hidden; display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; max-width: 50vw; }
@@ -351,7 +355,7 @@ kbd { font: 12px var(--mono); color: var(--muted); }
   #objective { font-size: 13px; max-width: 290px; padding: 6px 12px 7px 10px; }
   #objective .main { font-size: 14px; line-height: 1.2; }
   #objective .row { font-size: 12px; line-height: 1.3; }
-  #objective .meter { height: 5px; margin: 2px 0 1px; }
+  #objective .meter, #objective .meter.legs { height: 17px; line-height: 17px; font-size: 12px; margin: 2px 0; }
   #objective .race { margin: 2px 0; }
   #objective .race i { height: 12px; line-height: 12px; }
   #objective .row.spare { display: none; }
