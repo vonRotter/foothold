@@ -72,7 +72,7 @@ npm run score      # listens to the music and the weather, mood by mood (headles
 | F | Enemy turn speed |
 | Esc | Cancel |
 
-**Gamepad** (standard layout): left stick moves a tile cursor, **A** clicks there (move, select, place), **B** cancels, **X** aims at the next enemy you can shoot, **◀ ▶** pick an ability or body part and **▲** uses it, **LB/RB** switch colonist (or build tool), **LT/RT** rotate and the right stick pans the camera, **Y** ends the turn (or starts the next mission), **Back** opens the log and **Start** the help. A legend above the corner button appears once a pad is used.
+**Gamepad** (standard layout): left stick moves a tile cursor, **A** clicks there (move, select, place), **B** cancels, **X** aims at the next enemy you can shoot, **◀ ▶** pick an ability or body part and **▲** uses it, **LB/RB** switch colonist (or build tool), **LT/RT** rotate and the right stick pans the camera, **Y** ends the turn (or starts the next mission), **Back** opens the log and **Start** the help. **▼** steps from the map into the jobs and the buttons round it: **▲ ▼** go from one to the next, **◀ ▶** look at another job, **A** takes it, and **B** goes back to the map. A legend above the corner button appears once a pad is used.
 
 **Sound:** short synthesized effects for shots, hits, misses, deaths, arriving waves, turns and building, set in the settings menu.
 

@@ -153,6 +153,22 @@ const takenBack = await app(() => ({ wall: window.foothold.c.map.tiles[30 * wind
 check(takenBack.wall === null && takenBack.stores === storesBefore, 'the wall is gone and its store is back', JSON.stringify(takenBack));
 await page.selectOption('#jobs select[data-col="okafor"]', 'build');
 await wait(200);
+// The same with the gamepad: down into the jobs, look at another one, and only A takes it.
+const job = () => app(() => window.foothold.c.build.jobs.okafor?.kind);
+await press(13);
+for (let i = 0; i < 8 && !(await page.$('#jobs select.padfocus[data-col="okafor"]')); i++) await press(13);
+await press(15);
+const looked = await page.$eval('#jobs select[data-col="okafor"]', (x) => x.value);
+check(looked === 'heal' && (await job()) === 'build', 'with the gamepad another job can be looked at without taking it', `${looked}, still ${await job()}`);
+await page.screenshot({ path: `${SHOTS}ui-pad-jobs.png` });
+await press(0);
+check((await job()) === 'heal' && !!(await page.$('#jobs select.padfocus[data-col="okafor"]')), 'and A takes it');
+await press(14);
+await press(1);
+check((await job()) === 'heal' && (await page.$eval('#jobs select[data-col="okafor"]', (x) => x.value)) === 'heal' && !(await page.$('.padfocus')), 'B leaves the jobs as they were');
+await page.selectOption('#jobs select[data-col="okafor"]', 'build');
+await app(() => { const a = window.foothold; a.pad.active = a.padSeen = false; a.padCursor = a.hover = null; a.renderAll(); });
+await wait(200);
 
 console.log('• sound');
 await page.mouse.click(640, 400);
@@ -345,6 +361,29 @@ const camOn = await app(() => {
   return p.x > 200 && p.x < 1080 && p.y > 150 && p.y < 560;
 });
 check(camOn, 'after the world moves, the camera is back on the selected colonist');
+
+console.log('• the gamepad in the panels');
+await settle();
+const focus = () => page.$$eval('.hud.padfocus, .hud .padfocus', (xs) => xs.filter((x) => x.getClientRects().length).map((x) => x.id || x.dataset.col || x.className.replace(' padfocus', '')));
+const cur0 = await app(() => window.foothold.padCursor);
+await press(13); // D-pad down
+check((await focus()).join() === 'speed', 'down on the D-pad steps from the map to the buttons', (await focus()).join());
+const speed0 = await app(() => window.foothold.scene.speed);
+await press(0);
+check((await app(() => window.foothold.scene.speed)) !== speed0 && (await focus()).length === 1, 'A presses the button, and the mark stays on it');
+await press(0);
+const seen = new Set();
+for (let i = 0; i < 8; i++) {
+  for (const f of await focus()) seen.add(f);
+  await press(13);
+}
+check(['speed', 'commit', 'logbtn', 'helpbtn', 'setbtn'].every((x) => seen.has(x)), 'every button round the map can be reached', [...seen].join(' '));
+while ((await focus())[0] !== 'setbtn') await press(13);
+await press(0);
+check(await page.$eval('#modal', (m) => !m.hidden && /Settings/.test(m.textContent)), 'the settings open with the gamepad');
+await press(1);
+await press(1); // back to the map
+check(!(await focus()).some((x) => seen.has(x)) && (await app(() => window.foothold.padCursor?.x)) === cur0?.x, 'B goes back to the map, where the cursor was');
 
 console.log('• leaning, blocked shots, warnings, the toast, the river, the help card');
 await settle();

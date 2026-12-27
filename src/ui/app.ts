@@ -1269,7 +1269,7 @@ export class App {
     // Never cover another dialog (a briefing or a confirmation); H works again once it is closed.
     if (!$('modal').hidden) return;
     const pad = this.pad.active
-      ? '<div class="wide"><h4>Gamepad</h4><p><span class="k">Left stick</span> cursor · <span class="k">A</span> click · <span class="k">B</span> cancel · <span class="k">X</span> aim at the next enemy · <span class="k">◀</span><span class="k">▶</span> ability or body part, <span class="k">▲</span> use it · <span class="k">LB</span><span class="k">RB</span> colonist or tool · <span class="k">LT</span><span class="k">RT</span> rotate, <span class="k">right stick</span> pan · <span class="k">Y</span> end turn or next step · <span class="k">Back</span> log · <span class="k">Start</span> help</p></div>'
+      ? '<div class="wide"><h4>Gamepad</h4><p><span class="k">Left stick</span> cursor · <span class="k">A</span> click · <span class="k">B</span> cancel · <span class="k">X</span> aim at the next enemy · <span class="k">◀</span><span class="k">▶</span> ability or body part, <span class="k">▲</span> use it · <span class="k">▼</span> the jobs and buttons round the map · <span class="k">LB</span><span class="k">RB</span> colonist or tool · <span class="k">LT</span><span class="k">RT</span> rotate, <span class="k">right stick</span> pan · <span class="k">Y</span> end turn or next step · <span class="k">Back</span> log · <span class="k">Start</span> help</p></div>'
       : '';
     this.modal(`
       <div class="kicker">How to play</div>
@@ -1763,6 +1763,71 @@ export class App {
   }
   private padSeen = false;
 
+  /** The gamepad is in the panels round the map (D-pad down): the one it stands on, or null when it is on the map. */
+  private padPanel: string | null = null;
+
+  /** Everything outside the map and the bar that can be pressed or changed now, top to bottom. */
+  private panelItems(): HTMLElement[] {
+    return ['#jobs select', '#corner button', 'button.hud'].flatMap((q) => [...document.querySelectorAll<HTMLElement>(q)]).filter((x) => x.getClientRects().length > 0 && !(x as HTMLButtonElement).disabled);
+  }
+  // (the panels are drawn anew all the time: what it stands on is known by name)
+  private panelKey(x: HTMLElement): string {
+    return x.dataset.col ?? (x.id || x.className.split(' padfocus')[0]);
+  }
+
+  /** Shows where the gamepad stands in the panels; on the first thing there if what it stood on is gone. */
+  private padPanelMark() {
+    document.querySelectorAll('#jobs .padfocus, #corner .padfocus, button.hud.padfocus').forEach((x) => x.classList.remove('padfocus'));
+    if (this.padPanel === null) return;
+    const items = this.panelItems();
+    const el = items.find((x) => this.panelKey(x) === this.padPanel) ?? items[0];
+    if (!el) return this.padPanelLeave();
+    this.padPanel = this.panelKey(el);
+    el.classList.add('padfocus');
+    el.scrollIntoView({ block: 'nearest' });
+  }
+
+  private padPanelLeave() {
+    this.padPanel = null;
+    $('tooltip').hidden = true;
+    this.renderJobs();
+    this.renderBar();
+    this.renderCorner();
+    this.padPanelMark();
+  }
+
+  private padPanelStep(dir: number) {
+    this.renderJobs(); // (a job that was looked at and not taken is put back)
+    const items = this.panelItems();
+    if (!items.length) return this.padPanelLeave();
+    const i = items.findIndex((x) => this.panelKey(x) === this.padPanel);
+    const el = items[(i + dir + items.length) % items.length];
+    this.padPanel = this.panelKey(el);
+    sfx('cursor');
+    $('tooltip').hidden = true;
+    this.padPanelMark();
+    el.onmouseenter?.(new MouseEvent('mouseenter'));
+  }
+
+  private padPanelButton(btn: PadButton) {
+    const el = this.panelItems().find((x) => this.panelKey(x) === this.padPanel);
+    if (btn === 'b' || !el) return this.padPanelLeave();
+    if (btn === 'up' || btn === 'down') return this.padPanelStep(btn === 'up' ? -1 : 1);
+    if (el instanceof HTMLSelectElement) {
+      // Look first, then take it with A: another job can take back what this one has built.
+      if (btn === 'left' || btn === 'right') {
+        el.selectedIndex = (el.selectedIndex + (btn === 'left' ? -1 : 1) + el.options.length) % el.options.length;
+        sfx('cursor');
+      } else if (btn === 'a') {
+        sfx('click');
+        el.dispatchEvent(new Event('change'));
+      }
+      return;
+    }
+    if (btn === 'left' || btn === 'right') return this.padPanelStep(btn === 'left' ? -1 : 1);
+    if (btn === 'a') el.click();
+  }
+
   private padTooltip() {
     if (!this.padCursor || !this.c) return;
     const p = this.scene.screenOf(this.c, this.padCursor);
@@ -1774,6 +1839,7 @@ export class App {
     this.padStart();
     if (!$('modal').hidden) return this.padFocusStep(dx + dy > 0 ? 1 : -1);
     if (this.mode === 'title' || !this.c) return;
+    if (this.padPanel !== null) return this.padPanelButton(dy < 0 ? 'up' : dy > 0 ? 'down' : dx < 0 ? 'left' : 'right');
     if (this.target) {
       if (dx) this.padPart(dx);
       return;
@@ -1810,6 +1876,14 @@ export class App {
     if (!this.c || this.mode === 'title') return;
     if (btn === 'start') return this.showHelp();
     if (btn === 'back') return this.toggleLog();
+    if (this.padPanel !== null && 'a b up down left right'.split(' ').includes(btn)) return this.padPanelButton(btn);
+    if (btn === 'down' && !this.target) {
+      this.padPanel = '';
+      sfx('cursor');
+      this.renderBar();
+      this.renderCorner();
+      return this.padPanelMark();
+    }
     const b = this.c.battle;
     const battle = this.mode === 'battle' && b && b.phase === 'player' && !this.busy;
 
@@ -1970,9 +2044,11 @@ export class App {
   private padLegend(): string {
     if (!this.pad.active) return '';
     const row = (k: string, v: string) => `<span class="pk">${k}</span><span>${v}</span>`;
-    if (this.mode === 'build') return [row('Stick', 'cursor'), row('A', 'place or use the tool'), row('◀ ▶ LB RB', 'tool'), row('X', 'undo'), row('B', 'put the tool down'), row('Y', 'next mission')].join('');
-    if (this.mode === 'deploy') return [row('Stick', 'cursor'), row('A', 'pick or place'), row('LB RB', 'colonist'), row('Y', 'start mission')].join('');
-    if (this.mode === 'battle') return [row('Stick', 'cursor'), row('A', 'move or select'), row('X', 'aim at an enemy'), row('◀ ▶ ▲', 'ability'), row('LB RB', 'colonist'), row('LT RT · R stick', 'camera'), row('Y', 'end turn'), row('Start', 'help')].join('');
+    if (this.padPanel !== null) return [row('▲ ▼', 'from one to the next'), this.mode === 'build' && this.jobsMatter() ? row('◀ ▶', 'look at another job') : '', row('A', 'take it'), row('B', 'back to the map')].join('');
+    const panels = row('▼', this.mode === 'build' && this.jobsMatter() ? 'jobs and buttons' : 'buttons');
+    if (this.mode === 'build') return [row('Stick', 'cursor'), row('A', 'place or use the tool'), row('◀ ▶ LB RB', 'tool'), row('X', 'undo'), row('B', 'put the tool down'), panels, row('Y', 'next mission')].join('');
+    if (this.mode === 'deploy') return [row('Stick', 'cursor'), row('A', 'pick or place'), row('LB RB', 'colonist'), panels, row('Y', 'start mission')].join('');
+    if (this.mode === 'battle') return [row('Stick', 'cursor'), row('A', 'move or select'), row('X', 'aim at an enemy'), row('◀ ▶ ▲', 'ability'), row('LB RB', 'colonist'), row('LT RT · R stick', 'camera'), panels, row('Y', 'end turn'), row('Start', 'help')].join('');
     return '';
   }
 
@@ -2106,6 +2182,7 @@ export class App {
     this.renderJobs();
     this.renderIntel();
     this.updateOverlay();
+    this.padPanelMark();
   }
 
   /** The runs to show: in battle the ones to come this turn and next, before it the first wave's. */
@@ -2612,7 +2689,7 @@ export class App {
       bar.insertAdjacentHTML('beforeend', '<span class="bar-sep"></span>');
       if (this.pad.active) {
         const i = this.buildTools().findIndex((t) => t.tool === this.tool);
-        if (i >= 0) bar.querySelectorAll('.ab')[i]?.classList.add('padfocus');
+        if (i >= 0 && this.padPanel === null) bar.querySelectorAll('.ab')[i]?.classList.add('padfocus');
       }
       add({ name: 'Undo', icon: 'undo', sub: 'Undo the last thing placed this phase (Z). Drops cannot be undone.', disabled: !this.c.build?.placed.length, active: false, key: 'Z', onClick: () => undoLast(this.c) && this.afterBuildChange() });
       return;
@@ -2623,7 +2700,7 @@ export class App {
     this.padAbility = Math.min(this.padAbility, Math.max(0, abs.length - 1));
     // Never a dead button: one that cannot be used now is greyed, and says why.
     abs.forEach((a, i) => add({ ...a, disabled: false, off: a.disabled, sub: a.why ? `${a.sub}\n${a.why}` : a.sub, key: String(i + 1), onClick: () => this.useAbility(a) }));
-    if (this.pad.active) bar.querySelectorAll('.ab')[this.padAbility]?.classList.add('padfocus');
+    if (this.pad.active && this.padPanel === null) bar.querySelectorAll('.ab')[this.padAbility]?.classList.add('padfocus');
   }
 
   private renderCorner() {
@@ -2663,6 +2740,7 @@ export class App {
       }
       btn('End turn', 'Space', 'endturn', () => this.requestEndTurn(), this.busy || b.phase !== 'player');
     }
+    if (this.padPanel) this.padPanelMark();
   }
 
   private renderTargetPanel() {
