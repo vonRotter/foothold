@@ -216,7 +216,7 @@ From mission 2 on, the briefing offers two dares, chosen by the campaign's seed 
 | None see the sun | Every Thornback dead before sunrise | 3 | A lesson |
 | Feet on the ground | No Skimmer lifts anyone | 4 | A lesson |
 | Silence the choir | Every Sporecaster dead, and the nest burned | 5 | A lesson |
-| Burn it early | The nest is ash by the end of turn 5 | 5 | A lesson |
+| Burn it early | The nest is ash by the end of turn 3 | 5 | A lesson |
 | Bring down the hill | The Walking Hill dies | 6 | Told in the ending |
 | All aboard | No one goes down, and the ship leaves no one behind | 6 | Told in the ending |
 
@@ -412,15 +412,22 @@ One mission on its own, 50 seeds, from a colony that has lost nobody and has lea
 | | All of that, and breaks their runs | 49/50 | 0.00 | 0.00 | 72% |
 | | And walls and shouts too | **50/50** | 0.00 | 0.00 | 73% |
 | 4, Skimmers | Stands still, shoots the body | 0/50 | 0.00 | 2.00 | |
-| | Plays with sense, but spreads out | 1/50 | 0.42 | 1.54 | |
-| | Always next to someone | 48/50 | 0.02 | 0.14 | |
-| | Next to someone, and something solid on the side they come from | **47/50** | 0.10 | 0.18 | |
+| | Plays with sense, but spreads out | 1/50 | 0.40 | 1.56 | |
+| | Always next to someone | 48/50 | 0.00 | 0.14 | |
+| | Next to someone, and something solid on the side they come from | **48/50** | 0.02 | 0.16 | |
 | 5, Sporecasters | Stands still, shoots the body | 0/50 | 3.52 | 0.00 | |
-| | Plays with sense, but sticks together, clouds or not | 9/50 | 3.48 | 0.00 | |
-| | Apart, and out of the clouds | **45/50** | 1.20 | 0.00 | |
+| | Plays with sense, but sticks together, clouds or not | 16/50 | 2.80 | 0.00 | |
+| | Apart, and out of the clouds, but none of the new answers | 50/50 | 0.90 | 0.00 | |
+| | All of it, but no eye for who is bitten next | 47/50 | 0.50 | 0.00 | |
+| | All of it, but never aims the flamer or a grenade at the nest | 49/50 | 0.88 | 0.00 | |
+| | All of it | **45/50** | 0.66 | 0.00 | |
 | 6, the Walking Hill | Stands still, shoots the body | 0/50 | 0.00 | 2.00 | 0% |
-| | Plays with sense, but shoots the Hill anywhere | 0/50 | 0.00 | 0.00 | 0% |
-| | Its legs, then its heart | **22/50** | 0.00 | 0.00 | 23% |
+| | Carries the beacon, and nothing else | 0/50 | 0.00 | 0.00 | 0% |
+| | Plays with sense, but shoots the Hill anywhere | 9/50 | 0.14 | 0.00 | 3% |
+| | Its legs, then its heart, but never carries the beacon | 22/50 | 0.08 | 0.00 | 20% |
+| | Its legs, then its heart, and carries the beacon | **29/50** | 0.12 | 0.00 | 20% |
+
+In mission 5 on its own, with a healthy squad, the new answers do not show in what is held; the last four rows are within what chance can do. They show in whole campaigns, where the squad comes hurt (42 against 33 of 46). Those who never aim at the nest gain from the new rule too: a grenade thrown at Grazers beside it burns it as well. Without that they hold 45 of 50, as before.
 
 Missions 4 and 5 ask for opposite things on purpose: what keeps you safe from Skimmers feeds the spores. In mission 6 both are on the map.
 
@@ -436,13 +443,16 @@ Whole campaigns, 16 seeds each, the careful bot (`SITE=island SEEDS=16 npm run p
 
 (Held / played is from the runs with the beacon far away, from before walls and shouts in battle.) With and without those two, 30 seeds each, the average bot holds mission 3 in 23 against 21 of 27 on the island, and in 24 against 16 of 29 in the thicket; the careful one in 28 of 29 against 29 of 29, and 25 of 26 against 23 of 26. Later missions move by up to three campaigns either way, which is within what chance can do. The first island had fords 3 tiles wide, and the bot held mission 5 there in 3 of 19 when the nest was north or south; with wider fords, in 14 of 19.
 
+With the new answers of missions 5 and 6 (16 seeds, beacon near the middle), the careful bot holds mission 5 in 12 of 16 and mission 6 in 7 of 13 on the island and wins 7 campaigns; in the thicket 11 of 13, 11 of 11, and 11. Without them it wins 0 and 5. The average bot wins 3 and 5.
+
 ### Dares
 
-`npm run probe -- -t dares`: how often the careful bot keeps a dare it does not know about, one mission on its own, 20 seeds. So these show what happens without trying, not how hard a dare is.
+`npm run probe -- -t dares`: how often the careful bot keeps a dare it does not know about, one mission on its own, 50 seeds. So these show what happens without trying, not how hard a dare is.
 
-- Kept in 15 to 18 of 20: More of them (missions 2 and 4), None see the sun, Let them come (mission 2), Everyone on their feet (mission 2). In mission 3, More of them was kept in 20 of 20.
-- Kept in 10 to 14 of 20: All hands, Feet on the ground, Burn it early, Hardly a scratch, Everyone on their feet and Fire and thunder in mission 5.
-- Kept in 0 to 6 of 20: Between the eyes and Bring down the hill (0), Silence the choir (2), All aboard (6), Let them come in mission 4 (0), Fire and thunder in mission 3 (0) and 2 (5). The bot hardly aims at heads and saves its grenades; whether a person can bring down the Hill in time has not been shown.
+- Kept in 30 to 50 of 50: More of them (missions 2, 3 and 4: 47, 50, 32), Everyone on their feet (missions 2, 4 and 5: 37, 49, 34), Let them come and Hardly a scratch (37 each), None see the sun (35), Fire and thunder in mission 5 (34), All hands in mission 4 (34), Feet on the ground (30).
+- Kept in 14 to 22 of 50: All hands and Fire and thunder in mission 2 (22, 14), Burn it early (20), All aboard (16).
+- Kept in 0 to 4 of 50: Between the eyes (0, 0, 2), Bring down the hill (0), Let them come in mission 4 (0), Silence the choir (3), Fire and thunder in mission 3 (4). The bot hardly aims at heads and saves its grenades; whether a person can bring down the Hill in time has not been shown.
+- Burn it early used to mean turn 5. With grenades and the flamer reaching the nest, that was kept in 44 of 50 without trying, so it now means turn 3.
 - Left out after measuring: More of them in mission 5 (held 3 of 20 instead of 15), and in the valley Everyone on their feet in mission 3 and Hardly a scratch in mission 2 (both 20 of 20 without trying).
 
 ### What the numbers do not show
