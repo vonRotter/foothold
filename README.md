@@ -10,7 +10,7 @@ A turn-based squad tactics game in the browser, built with TypeScript, Vite, and
 2. **Build.** Give each colonist a job for the phase (the jobs list appears once there is a real choice: after the first mission, or as soon as a lab or workshop is dropped). Builders supply build points, each their own. Spend them on walls, clearing thorn, and repairs, and spend stores on dropping buildings from orbit. Anything placed this phase can be undone; drops cannot. Taking a builder off Build takes back what their points paid for. The stores on landing buy one building and a couple of walls, not everything: the rest comes from kills and cargo pods.
 3. **Next mission.** A briefing gives the order, the creature you have not met yet and what works against it, and the fixed wave schedule. From mission 2 on it also offers two **dares**, something harder to do on the way: take one, or neither. A dare that is kept pays stores or one more thing to learn; one that is not costs nothing.
 4. **Deploy.** Place everyone inside the colony.
-5. **Fight.** Waves arrive on their scheduled turns. Each mission has its own goal: defend a building, hold until sunrise, do not be carried off, go out and burn a nest, and in the end keep a beacon standing until the ship lands. Out beyond the walls lie four cargo pods from the landing, one along each approach: a colonist who walks over one brings in its stores.
+5. **Fight.** Waves arrive on their scheduled turns. Each mission has its own goal: defend a building, hold until sunrise, do not be carried off, go out and burn a nest (or turn back in time), and in the end keep a beacon out of a Walking Hill's reach until the ship lands, and get everyone on board. After a lost mission the game says what decided it, and one thing to try. Out beyond the walls lie four cargo pods from the landing, one along each approach: a colonist who walks over one brings in its stores.
 6. **Learn.** After each mission survived, one colonist learns one of two things.
 7. Back to step 2 with whatever is left. After six missions, or when no one is left, the ending.
 
@@ -80,6 +80,8 @@ Each colonist has two actions per turn. Blue tiles cost one action and yellow ti
 
 **Red and orange lanes.** Red is what happens when you end this turn, orange the turn after. A sign over the building says what a run will take off it, its bar shows it before it happens, and the line above the ability bar lists what the selected colonist can do about it. The build phase says which building they come for, and shows where the first wave's Thornbacks will run, so that a wall can be waiting.
 
+**Signs over heads, and the race.** A red sign over a colonist says how many will bite them when you end the turn, and how much it can cost. In the last mission a row of turns in the objective box shows when the beacon falls and when the ship lands; pointing at a new place for the beacon shows what carrying it there would win.
+
 Red columns mark where waves will come in, with an arrow at the screen edge when the entry is out of view. The first wave is shown from the build phase on (it follows what you build: a new building or a wall across their shortest way can change it); each later wave one turn before it arrives.
 
 ## Code layout
@@ -93,6 +95,7 @@ src/sim/        The rules. No rendering code; deterministic from a seed.
   path.ts         Movement costs and Dijkstra reach
   combat.ts       Player actions, waves, the enemy phase, overwatch; returns events
   mind.ts         The adaptation rule, intent and approach selection, dissection reports
+  lesson.ts       After a loss: what decided it, and one thing to try, from what happened
   campaign.ts     Build phase, jobs, placement and undo, aftermath, scars, world growth
   save.ts         Save files: a JSON snapshot of the campaign, versioned
 src/render/     three.js: terrain, water, units, overlays, picking, camera, event playback
