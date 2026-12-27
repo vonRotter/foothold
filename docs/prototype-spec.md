@@ -344,7 +344,7 @@ measures it. No person has judged how it sounds yet.
 
 ## 5. Balance
 
-Measured with `npm run probe` (`SEEDS=50`, about fourteen minutes) over 50 seeded campaigns with scripted bots. A bot only uses what a player can see and do. It does not walk to cargo pods, retrain anyone, or plan more than one turn ahead, so these are lower bounds, not predictions of how people play. **No person has played these six missions yet.**
+Measured with `npm run probe` (`SEEDS=50`, about an hour on a shared four-core machine; `-- -t missions` or `habits` alone takes ten minutes) over 50 seeded campaigns with scripted bots. A bot only uses what a player can see and do. It does not walk to cargo pods, retrain anyone, or plan more than one turn ahead, so these are lower bounds, not predictions of how people play. **No person has played these six missions yet.**
 
 ### Whole campaigns
 
@@ -352,15 +352,22 @@ Measured with `npm run probe` (`SEEDS=50`, about fourteen minutes) over 50 seede
 |---|---|---|---|---|---|
 | **Careless:** stands still, shoots the body, builds and learns nothing | 45/50 · 0/50 · 0/43 · 0/42 · 0/42 · 0/0 | 0 | 0 | 50 | 2.48 / 1.52 |
 | Guards the target, takes the best shot, repairs the habitat | 50/50 · 0/50 · 0/0 · 0/0 · 0/0 · 0/0 | 0 | 0 | 50 | 4.00 / 0.00 |
-| **Average:** builds and learns, but forgets the answer to the new creature every other time | 50/50 · 38/50 · 41/44 · 30/44 · 16/44 · 3/16 | 3 | 13 | 34 | 2.52 / 0.34 |
-| Average, but never uses walls or shouts in battle | 50/50 · 38/50 · 40/44 · 30/44 · 15/44 · 4/15 | 4 | 11 | 35 | 2.62 / 0.36 |
-| **Careful:** moves, answers each species, builds, and learns | 50/50 · 46/50 · 46/46 · 39/46 · 33/46 · 17/33 | 17 | 16 | 17 | 1.20 / 0.22 |
-| Careful, but never uses walls or shouts in battle | 50/50 · 46/50 · 46/46 · 39/46 · 34/46 · 17/34 | 17 | 17 | 16 | 1.22 / 0.16 |
-| Careful, but learns nothing | 50/50 · 43/50 · 44/45 · 37/45 · 30/45 · 9/30 | 9 | 20 | 21 | 1.44 / 0.32 |
+| **Average:** builds and learns, but forgets the answer to the new creature every other time | 50/50 · 38/50 · 41/44 · 31/44 · 29/44 · 11/31 | 11 | 19 | 20 | 1.48 / 0.42 |
+| Average, but never uses walls or shouts in battle | 50/50 · 38/50 · 40/44 · 30/44 · 27/44 · 11/31 | 11 | 19 | 20 | 1.52 / 0.44 |
+| Average, but none of the new answers of missions 5 and 6 | 50/50 · 38/50 · 41/44 · 30/44 · 22/44 · 6/22 | 6 | 16 | 28 | 2.02 / 0.34 |
+| **Careful:** moves, answers each species, builds, and learns | 50/50 · 46/50 · 46/46 · 43/46 · 42/46 · 32/44 | 32 | 10 | 8 | 0.62 / 0.12 |
+| Careful, and puts the beacon where the Hill starts furthest away | 50/50 · 46/50 · 46/46 · 43/46 · 42/46 · 37/44 | 37 | 6 | 7 | 0.56 / 0.14 |
+| Careful, but never uses walls or shouts in battle | 50/50 · 46/50 · 46/46 · 43/46 · 43/46 · 32/45 | 32 | 11 | 7 | 0.56 / 0.10 |
+| Careful, but never carries the beacon | 50/50 · 46/50 · 46/46 · 43/46 · 42/46 · 22/44 | 22 | 22 | 6 | 0.52 / 0.08 |
+| Careful, but none of the new answers of missions 5 and 6 | 50/50 · 46/50 · 46/46 · 39/46 · 33/46 · 14/33 | 14 | 19 | 17 | 1.20 / 0.22 |
+| Careful, but learns nothing | 50/50 · 43/50 · 44/45 · 37/45 · 34/45 · 17/35 | 17 | 17 | 16 | 1.12 / 0.36 |
 
 - Mission 1 is the gentle introduction: standing still holds it in 45 of 50 campaigns. From mission 2 on, standing still does not work.
-- What the squad learns helps, but these campaigns do not prove how much: 17 wins against 9, on the same 50 seeds, is near the edge of what chance can do.
-- Someone taken in mission 4 can be rescued in mission 5, and seldom is by these bots: 0 of 11 taken came home for the careful one, 4 of 17 for the average one.
+- What the squad learns helps: 32 wins against 17 on the same 50 seeds.
+- **Missions 5 and 6 before and after.** Before their new answers, the careful bot held 33 of 46 and 17 of 33 and won 17 campaigns; the average one 16 of 44 and 3 of 16, and won 3. No creature was made weaker for this; the Hill breaks buildings in its way a little faster than before (6 a turn, not 5), and the squad now has to climb on board as well. Bots that ignore the new answers do as they did before (14 and 6 campaigns).
+- **What the bots are assumed to do.** The careful one always reads the signs. The average one uses the new answers in half its turns, like everything else it has learned. Nothing shows that people will do either.
+- The rule for when the careful bot carries the beacon was tuned on these measurements. Its first version carried too eagerly and held mission 6 on its own in 2 of 50 without learned skills; the forecast did not count Grazers at the beacon then. Carrying at the wrong time still loses the mission.
+- Someone taken in mission 4 can be rescued in mission 5, and seldom is by these bots: 2 of the careful bot's 6 came home, and 6 of the average one's 21.
 
 ### What each mission asks for
 
@@ -370,10 +377,10 @@ Each mission on its own, 50 seeds, from a colony that has lost nobody and has le
 |---|---|---|---|---|---|
 | 1 First light | Take cover, shoot them on the way in | 42/50 | 50/50 | 50/50 | Stays put: 0.8 tiles a turn, half shots and half Overwatch |
 | 2 Under the walls | Hold fire, wait, and lead them with noise into a trap | 0/50 | 46/50 | 50/50 | 68% of its actions are Overwatch (48% in mission 1), and it stands 6.3 tiles from the middle |
-| 3 Until sunrise | Slow them by the legs, break their runs, get to their side, and play for time | 0/50 | 37/50 | 50/50 | 20% of its actions are leg shots (0% in missions 1 and 2) |
-| 4 The takers | Nobody stands alone, or in the open on the side they come from | 0/50 | 42/50 | 50/50 | The nearest friend is 1.1 tiles away (2.2 in mission 1) |
-| 5 The nest | Leave the colony, spread out, and burn something down | 0/50 | 34/50 | 41/50 | 3.1 tiles a turn, 17.6 tiles from the middle, half its actions are fires |
-| 6 The walking hill | Bring it down by the legs, then shoot the heart; get out of the red | 0/50 | 11/50 | 37/50 | 22% of its actions are leg shots, and 19% are Overwatch |
+| 3 Until sunrise | Slow them by the legs, break their runs, get to their side, and play for time | 0/50 | 38/50 | 50/50 | 20% of its actions are leg shots (0% in missions 1 and 2) |
+| 4 The takers | Nobody stands alone, or in the open on the side they come from | 0/50 | 44/50 | 50/50 | The nearest friend is 1.1 tiles away (2.2 in mission 1) |
+| 5 The nest | Leave the colony, spread out, and burn something down | 0/50 | 41/50 | 49/50 | 3.5 tiles a turn, 16.9 tiles from the middle, 40% of its actions are fires and 21% grenades or the flamer |
+| 6 The walking hill | Bring it down by the legs, then shoot the heart; get out of the red | 0/50 | 8/50 | 38/50 | 22% of its actions are leg shots, 19% are Overwatch, and it carries the beacon when that wins two turns or more |
 
 **Mission 3, and the answers added to it.** The average bot used to hold it in 28 of 50, and lost it to the run: in 20 of 22 lost games a Thornback had reached the building, against 2 of 28 held ones. There was one turn between the red lane and the impact. Someone could nearly always have shot the legs in that turn (in 511 of 512 cases); instead they shot at the plates. The same bot, on more seeds:
 
@@ -441,10 +448,10 @@ Whole campaigns, 16 seeds each, the careful bot (`SITE=island SEEDS=16 npm run p
 ### What the numbers do not show
 
 - **In mission 2 the noise matters less than the waiting.** Going without Overwatch loses half the missions. Whether one colonist makes noise or everyone is silent is 50 against 46, which is within what chance can do; the clearer difference is the building, which keeps 92% against 76%.
-- In whole campaigns, mission 2 now costs the average bot more people than it did (2.42 dead per campaign against 1.66), because the diggers go for colonists and no longer only for the building.
-- Mission 6 became easier (35/50 against 22/50 for the careful bot): its one Rootcrawler now follows noise away from the beacon.
+- In whole campaigns, mission 2 cost the average bot more people when Rootcrawlers got ears (2.42 dead per campaign against 1.66), because the diggers go for colonists and no longer only for the building.
+- Mission 6 became easier when Rootcrawlers got ears (35/50 against 22/50 for the careful bot then): its one Rootcrawler now follows noise away from the beacon.
 - **Standing behind something in mission 4 does not show in what is held** (47 against 48 of 50). It halves how often someone is left alone (0.9 against 2.3 times a mission, 120 seeds, before the last waves grew), but the bot spends shots to get there. Getting back together at once is what the drag really asks for.
-- With what they have learned, the careful bot still holds missions 3 and 4 nearly every time when each is played on its own (49 and 50 of 50). In whole campaigns, with hurt and missing people, it holds mission 4 in 39 of 46, where it used to hold all 46.
+- With what they have learned, the careful bot still holds missions 3 and 4 nearly every time when each is played on its own (49 and 50 of 50). In whole campaigns, with hurt and missing people, it holds mission 4 in 43 of 46, where it used to hold all 46.
 - **Walls and shouts are no way round learning the creature.** With those alone, and nothing else, mission 3 is held in 6 of 50.
 - In whole campaigns they change little (41 of 44 against 40 of 44 in mission 3): there the building they come for has usually been standing for a while and has walls. They matter when something new and thin-walled is the target.
 - Whoever was run over used to be thrown further down the same lane at times, and hit twice. They are now thrown out of it. That is why the bot with no eye for the run-up holds 37 instead of 33, and loses fewer people (0.02 against 0.28).
