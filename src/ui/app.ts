@@ -126,7 +126,7 @@ import { Scene3D, type OverlaySpec, type Sign } from '../render/scene';
 import { icon } from './icons';
 import { drawPortrait } from './portrait';
 import { saveSettings, type Settings } from './settings';
-import { profileKey } from '../couch';
+import { couch, profileKey } from '../couch';
 import { doneIn, tellIsland } from '../island';
 import { logLanding, logWin, readLog } from './logbook';
 import { drawSite } from './sitemap';
@@ -401,7 +401,7 @@ export class App {
       <div class="crew">${crew}</div>
       <p>The creatures fight in turns, like you. Each mission brings a new kind, and each kind has a weakness. And the world remembers how you beat it: what works now may not work next time.</p>
       ${saved ? `<p class="muted">Saved campaign: ${esc(describeSave(saved))}</p>` : ''}
-      <div class="actions">${saved ? '<button class="btn" data-act="begin">New landing</button><button class="btn primary big" data-act="continue">Continue</button>' : `${been ? '' : '<button class="btn" data-act="sites">Other places to land</button>'}<button class="btn primary big" data-act="begin">Land</button>`}</div>
+      <div class="actions">${this.islandChoice()}${saved ? '<button class="btn" data-act="begin">New landing</button><button class="btn primary big" data-act="continue">Continue</button>' : `${been ? '' : '<button class="btn" data-act="sites">Other places to land</button>'}<button class="btn primary big" data-act="begin">Land</button>`}</div>
       <p class="credits"><b>?</b> top right: how to play · Models by Kenney (www.kenney.nl), CC0 · three.js (MIT) · Full credits in CREDITS.md · Seed ${this.c.seed}</p>
     `, {
       begin: () => {
@@ -464,6 +464,12 @@ export class App {
   }
 
   /** Save the campaign to this browser. Called at every point where the state is settled. */
+  private toIsland() {
+    if (!couch?.back) return;
+    if (this.mode !== 'title') this.autosave();
+    location.href = couch.back;
+  }
+
   private autosave() {
     if (!this.c || campaignOver(this.c)) return;
     try {
@@ -1287,7 +1293,7 @@ export class App {
         <div class="wide"><h4>Keys</h4><p><span class="k">Tab</span> next colonist · <span class="k">Esc</span> cancel · <span class="k">Z</span> undo · <span class="k">WASD</span> pan · <span class="k">Q</span><span class="k">E</span> rotate · wheel zoom · <span class="k">L</span> log · <span class="k">F</span> enemy speed · <span class="k">H</span> this help${this.pad.active ? '' : ' · a gamepad works too'}</p></div>
         ${pad}
       </div>
-      <div class="actions"><button class="btn primary" data-act="ok">Got it</button></div>
+      <div class="actions">${this.islandChoice()}<button class="btn primary" data-act="ok">Got it</button></div>
     `, { ok: () => this.closeModal() }, 'helpbox');
   }
 
@@ -1757,7 +1763,7 @@ export class App {
   // ---------------------------------------------------------------- gamepad
 
   private padStart() {
-    if (this.pad.active && this.padSeen) return;
+    if (!this.c || (this.pad.active && this.padSeen)) return; // (nothing is drawn yet while the game loads)
     this.padSeen = true;
     this.renderAll();
   }
@@ -2154,8 +2160,13 @@ export class App {
     const m = $('modal');
     m.innerHTML = `<div class="mbox${cls ? ` ${cls}` : ''}">${html}</div>`;
     m.hidden = false;
-    m.querySelectorAll<HTMLButtonElement>('[data-act]').forEach((b) => (b.onclick = () => actions[b.dataset.act!]?.()));
+    m.querySelectorAll<HTMLButtonElement>('[data-act]').forEach((b) => (b.onclick = () => (b.dataset.act === 'island' ? this.toIsland() : actions[b.dataset.act!]?.())));
     if (this.pad?.active) (m.querySelector('.btn.primary') ?? m.querySelector('.choice'))?.classList.add('padfocus');
+  }
+
+  /** Opened from the island: a way back to it in the title and help dialogs, where a gamepad reaches it (modal()). */
+  private islandChoice(): string {
+    return couch?.back ? '<button class="btn" data-act="island">Back to the island</button>' : '';
   }
 
   private closeModal() {

@@ -32,8 +32,8 @@ export class Pad {
 
   constructor(private h: PadHandlers) {
     const loop = () => {
+      requestAnimationFrame(loop); // (first: an error in one press never ends the polling)
       this.poll();
-      requestAnimationFrame(loop);
     };
     requestAnimationFrame(loop);
     window.addEventListener('gamepaddisconnected', () => {
@@ -47,7 +47,9 @@ export class Pad {
     const dt = Math.min(0.1, (now - this.last) / 1000);
     this.last = now;
     const pads = navigator.getGamepads ? navigator.getGamepads() : [];
-    const gp = [...pads].find((p) => p && p.connected);
+    const list = [...pads].filter((p) => p && p.connected);
+    // (some keyboards and receivers list themselves as a controller too, often first)
+    const gp = list.find((p) => p!.mapping === 'standard') ?? list[0];
     if (!gp) return;
 
     for (const [i, name] of NAMES) {
