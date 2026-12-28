@@ -76,7 +76,7 @@ await page.waitForSelector('#modal .actions', { timeout: 60000 });
 await press(12);
 check(await page.$eval('#modal .padfocus', (b) => b.dataset.act).catch(() => '') !== '', 'the title: the gamepad has a choice made');
 for (let i = 0; i < 6 && !(await page.$('#modal [data-act="island"].padfocus')); i++) await press(13);
-check(!!(await page.$('#modal [data-act="island"].padfocus')), 'the title: the gamepad can go back to the island');
+check(!!(await page.$('#modal [data-act="island"].padfocus')), 'the title: the gamepad can go back to Couch');
 await app(() => { const a = window.foothold; a.pad.active = a.padSeen = false; document.querySelectorAll('.padfocus').forEach((x) => x.classList.remove('padfocus')); });
 await page.getByRole('button', { name: /^Land$/ }).click();
 await wait(500);

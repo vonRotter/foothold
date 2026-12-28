@@ -1,12 +1,12 @@
 // Link with Couch Party Island (vonrotter.github.io/couch). When this game is opened from the
 // island's solo mode as ?profile=<id>&name=<name>&return=<url>&lang=en|no, saves are kept per
-// profile and a button leads back to the island. Opened any other way, nothing changes.
+// profile and a button leads back to Couch. Opened any other way, nothing changes.
 
 interface CouchSession { profile: string; name: string; back: string; lang: string }
 
 const SESSION_KEY = 'couch.session';
 
-/** Only send players back to the island's own site (or a local dev server). */
+/** Only send players back to Couch's own site (or a local dev server). */
 function safeBack(url: string | null): string {
   if (!url) return '';
   try {
@@ -46,7 +46,7 @@ export function profileKey(key: string): string {
 }
 
 /**
- * A button back to the island, when opened from it. It sits in the top-right row of HUD buttons
+ * A button back to Couch, when opened from it. It sits in the top-right row of HUD buttons
  * (next to settings, help and the log), where it covers nothing; the corners below hold the squad
  * and the end-turn button.
  */
@@ -56,9 +56,9 @@ export function mountBackButton(iconSvg = ''): void {
   a.id = 'islandbtn';
   a.className = 'hud';
   a.href = couch.back;
-  const label = couch.lang === 'no' ? 'Til øya' : 'Island';
+  const label = couch.lang === 'no' ? 'Til Couch' : 'Couch';
   a.innerHTML = `${iconSvg}<span>${label}${couch.name ? ` <small>(${couch.name.replace(/[&<>"]/g, '')})</small>` : ''}</span>`;
-  a.title = couch.lang === 'no' ? 'Tilbake til øya' : 'Back to the island';
+  a.title = couch.lang === 'no' ? 'Tilbake til Couch' : 'Back to Couch';
   document.getElementById('app')?.appendChild(a);
   document.body.classList.add('has-island');
 }

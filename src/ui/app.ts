@@ -2166,7 +2166,7 @@ export class App {
 
   /** Opened from the island: a way back to it in the title and help dialogs, where a gamepad reaches it (modal()). */
   private islandChoice(): string {
-    return couch?.back ? '<button class="btn" data-act="island">Back to the island</button>' : '';
+    return couch?.back ? '<button class="btn" data-act="island">Back to Couch</button>' : '';
   }
 
   private closeModal() {
