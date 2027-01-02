@@ -2,6 +2,16 @@
 // and return a list of events for the renderer to play back and the log to print.
 
 import {
+  AMBUSH_DAMAGE,
+  EARS,
+  FULL_BAG,
+  KITS,
+  KIT_HP,
+  KIT_THROW,
+  LONG_LINE,
+  ORDER_RANGE,
+  PUSH,
+  SNARES,
   BLEED_TURNS,
   CARRY_SPEED,
   FLYER_AIM,
@@ -139,6 +149,13 @@ export type BattleEvent =
   | { t: 'kneel'; id: string }
   | { t: 'rise'; id: string }
   | { t: 'shove'; id: string; to: Vec }
+  /** A shotgun throws a creature to `to`; `slam`: against something hard; `fall`: over an edge. */
+  | { t: 'push'; id: string; to: Vec; end: PushEnd | null }
+  /** A snare is laid, and closes on something. */
+  | { t: 'snare'; from: string; at: Vec }
+  | { t: 'snared'; id: string; at: Vec }
+  | { t: 'mend'; from: string; to: string; hp: number; thrown: boolean }
+  | { t: 'order'; from: string; to: string }
   | { t: 'burn'; from: string; left: number }
   | { t: 'nestgone'; burned: boolean }
   | { t: 'point'; from: string; to: string }
@@ -353,8 +370,8 @@ function creatureTiles(b: Battle, except?: string): Set<number> {
   return new Set(liveCreatures(b).filter((k) => !k.burrowed && k.id !== except).flatMap((k) => bodyTiles(k).map(key)));
 }
 
-export function colonistMoveOpts(b: Battle): MoveOpts {
-  return { mover: 'colonist', blocked: creatureTiles(b), occupied: unitTiles(b) };
+export function colonistMoveOpts(b: Battle, col?: Colonist): MoveOpts {
+  return { mover: 'colonist', blocked: creatureTiles(b), occupied: unitTiles(b), light: col?.role === 'pathfinder' };
 }
 
 export function occupiedAt(b: Battle, p: Vec): boolean {
@@ -503,6 +520,8 @@ export function startBattle(c: Campaign): Battle {
     dare: c.dare ?? null,
     lifted: false,
   };
+  const ears = present.filter((x) => x.role === 'signaller' && !x.retired);
+  if (ears.length) b.ears = ears.some((x) => hasPerk(x, 'long_ears')) ? TURN_LIMIT : EARS;
   c.battle = b;
   return b;
 }
@@ -604,10 +623,11 @@ export function nextWave(b: Battle): Wave | null {
 
 /**
  * Whether the player can see where a wave will come from. The first wave is known at
- * deployment; every later wave shows its approach one turn before it arrives.
+ * deployment; every later wave shows its approach one turn before it arrives, or earlier with a
+ * Signaller along.
  */
 export function waveRevealed(b: Battle, w: Wave): boolean {
-  return !w.arrived && w.turn - b.turn <= 1;
+  return !w.arrived && w.turn - b.turn <= (b.ears ?? 1);
 }
 
 function freeTileNear(c: Campaign, entry: Vec[], burrowed: boolean, not: Vec[] = []): Vec | null {
@@ -645,7 +665,7 @@ export function moveRange(c: Campaign, id: string): MoveRange {
   const st = unitStats(col);
   if (u.downed || u.carriedBy || u.actions === 0) return { walk: [], dash: [] };
   const canDash = u.actions >= 2 && st.canDash;
-  const opts = colonistMoveOpts(b);
+  const opts = colonistMoveOpts(b, col);
   const r = reach(c.map, u.pos, st.mobility * (canDash ? 2 : 1), opts);
   const walk: Vec[] = [];
   const dash: Vec[] = [];
@@ -710,13 +730,13 @@ export function moveUnit(c: Campaign, id: string, to: Vec): BattleEvent[] | null
   const isDash = range.dash.some((p) => samePos(p, to));
   if (!isWalk && !isDash) return null;
   const st = unitStats(colonistOf(c, id));
-  const r = reach(c.map, u.pos, st.mobility * (isDash ? 2 : 1), colonistMoveOpts(b));
+  const r = reach(c.map, u.pos, st.mobility * (isDash ? 2 : 1), colonistMoveOpts(b, colonistOf(c, id)));
   const path = pathTo(r, to);
   const out = new Out(b);
   u.pos = { ...to };
   u.actions -= isDash ? 2 : 1;
   u.moved = true;
-  makeNoise(u, isDash ? NOISE.run : NOISE.step);
+  makeNoise(u, stepNoise(colonistOf(c, id), isDash));
   out.push({ t: 'move', id, path });
   // Walking over a cargo pod brings it in.
   for (const pod of c.pods) {
@@ -854,7 +874,64 @@ export function shotBreakdown(c: Campaign, id: string, weapon: WeaponId, targetI
   const raw = parts.reduce((s, p) => s + p.value, 0);
   const chance = Math.max(0, Math.min(100, raw));
   const { damage, effect } = previewDamage(c, w.id, part, k, at);
-  return { chance, parts, damage, effect };
+  const more = damage < 99 && hasPerk(col, 'ambush') && (k.slowed || k.held || k.stunned || k.blinded > 0) ? AMBUSH_DAMAGE : 0;
+  const push = pushFrom(c, id, weapon, k, at);
+  return { chance, parts, damage: damage + more, effect: [effect, more ? 'ambush' : '', push && damage < 99 && !effect.startsWith('breaks') ? PUSHED[push.end ?? 'free'] : ''].filter(Boolean).join(', ') };
+}
+
+const PUSHED: Record<PushEnd | 'free' | 'run', string> = { free: 'throws it back', slam: 'throws it against something hard', fall: 'throws it over the edge', run: 'breaks its run' };
+
+/** How a push ends, when it is not just on open ground. */
+export type PushEnd = 'slam' | 'fall' | 'run';
+
+/**
+ * Where a shotgun throws this creature when fired at it from `at`: straight away from there. It stops at whoever
+ * is in the way, at a wall, a rock, or a building (`slam`), or on the far side of a drop (`fall`). A Thornback is
+ * too heavy to throw, but a hard push breaks its run. Null: it stays where it is.
+ */
+export function pushFrom(c: Campaign, id: string, weapon: WeaponId, k: Creature, at?: Vec): { to: Vec; end: PushEnd | null } | null {
+  const b = battleOf(c);
+  const from = at ?? unitOf(b, id).pos;
+  if (weapon !== 'shotgun' || k.burrowed || k.species === 'hill' || k.carrying || dist(from, k.pos) > PUSH.reach) return null;
+  const hard = hasPerk(colonistOf(c, id), 'hard_push');
+  if (k.species === 'thornback') return hard && k.run ? { to: { ...k.pos }, end: 'run' } : null;
+  const n = Math.max(Math.abs(k.pos.x - from.x), Math.abs(k.pos.y - from.y));
+  const taken = new Set([...unitTiles(b), ...creatureTiles(b, k.id), key(from)]);
+  let to = { ...k.pos };
+  let end: PushEnd | null = null;
+  for (let i = 1; i <= (hard ? PUSH.hard : PUSH.tiles) && !end; i++) {
+    const p = { x: Math.round(k.pos.x + ((k.pos.x - from.x) * i) / n), y: Math.round(k.pos.y + ((k.pos.y - from.y) * i) / n) };
+    if (!inBounds(c.map, p.x, p.y) || taken.has(key(p))) break;
+    const t = tileAt(c.map, p.x, p.y);
+    const up = t.elevation - tileAt(c.map, to.x, to.y).elevation;
+    if (isSolid(t) || t.structure || (up > 0 && !SPECIES[k.species].flies)) end = 'slam';
+    else if (!canStand(c.map, p) && !(SPECIES[k.species].flies && canHover(c.map, p))) break;
+    else {
+      to = p;
+      if (up <= -2 && !SPECIES[k.species].flies) end = 'fall';
+    }
+  }
+  return samePos(to, k.pos) && !end ? null : { to, end };
+}
+
+/** A shotgun's hit throws what it hits. What it was doing is over. */
+function throwBack(c: Campaign, out: Out, id: string, weapon: WeaponId, k: Creature, source: KillSource) {
+  const push = pushFrom(c, id, weapon, k);
+  if (!push) return;
+  const what = SPECIES[k.species].name.toLowerCase();
+  if (push.end === 'run') {
+    k.run = null;
+    k.lured = null;
+    k.lame = true;
+    out.push({ t: 'broken', id: k.id });
+    return out.log(`The ${what} is knocked off its feet: its run is broken, and it will not try again.`, 'colony');
+  }
+  k.pos = { ...push.to };
+  out.push({ t: 'push', id: k.id, to: { ...push.to }, end: push.end });
+  const hurt = push.end === 'slam' ? PUSH.slam : push.end === 'fall' ? PUSH.fall : 0;
+  out.log(push.end === 'slam' ? `It is thrown against something hard: ${hurt} more damage.` : push.end === 'fall' ? `It is thrown over the edge: ${hurt} more damage.` : `The ${what} is thrown back.`, 'colony');
+  if (hurt) damageCreature(c, out, k, hurt, source);
+  if (k.alive && !SPECIES[k.species].flies) spring(c, out, k);
 }
 
 function weaponDamage(c: Campaign, weapon: WeaponId): number {
@@ -951,6 +1028,7 @@ function resolveShot(c: Campaign, out: Out, id: string, weapon: WeaponId, target
     out.push({ t: 'broken', id: k.id });
     out.log(`The ${what} stumbles: its run is broken, and it will not try again.`, 'colony');
   }
+  if (k.alive) throwBack(c, out, id, weapon, k, source);
   if (w.melee && has(c, 'barbed_hide')) {
     notice(c, out, 'barbed_hide');
     damageUnit(c, out, u, 1);
@@ -958,10 +1036,13 @@ function resolveShot(c: Campaign, out: Out, id: string, weapon: WeaponId, target
 }
 
 /** Shooting ends a colonist's turn, unless they have learned to shoot and move. */
-function spendShot(c: Campaign, u: UnitState) {
-  u.shot = true;
+function spendShot(c: Campaign, u: UnitState, weapon: WeaponId) {
+  const col = colonistOf(c, u.colonistId);
+  const barrels = weapon === 'shotgun' && hasPerk(col, 'both_barrels');
+  u.shots = (u.shots ?? 0) + 1;
+  u.shot = !(barrels && u.shots < 2);
   makeNoise(u, NOISE.shot);
-  u.actions = hasPerk(colonistOf(c, u.colonistId), 'fire_move') ? u.actions - 1 : 0;
+  u.actions = barrels || hasPerk(col, 'fire_move') ? u.actions - 1 : 0;
 }
 
 export function fire(c: Campaign, id: string, weapon: WeaponId, targetId: string, part: BodyPart): BattleEvent[] | null {
@@ -970,7 +1051,7 @@ export function fire(c: Campaign, id: string, weapon: WeaponId, targetId: string
   const u = unitOf(b, id);
   if (u.actions < 1 || u.shot || !canTarget(c, id, weapon, targetId)) return null;
   const out = new Out(b);
-  spendShot(c, u);
+  spendShot(c, u, weapon);
   resolveShot(c, out, id, weapon, targetId, part, false);
   checkEnd(c, out);
   return out.events;
@@ -1003,7 +1084,7 @@ export function throwArea(c: Campaign, id: string, weapon: WeaponId, at: Vec): B
   if (u.actions < 1 || !canThrow(c, id, weapon, at)) return null;
   const out = new Out(b);
   const w = WEAPONS[weapon];
-  spendShot(c, u);
+  spendShot(c, u, weapon);
   u.charges[weapon] = (u.charges[weapon] ?? 0) - 1;
   out.push({ t: 'area', from: id, weapon, at: { ...at }, radius: w.radius });
   out.log(`${nameOf(c, id)} uses the ${w.name.toLowerCase()}.`, 'colony');
@@ -1244,6 +1325,7 @@ export function wallProblem(c: Campaign, id: string, at?: Vec): string | null {
   const t = tileAt(c.map, at.x, at.y);
   if (t.growth) return 'Thorn grows there. A wall needs clear ground.';
   if (t.structure) return 'There is already a wall there.';
+  if (snareAt(b, at)) return 'A snare lies there.';
   if (t.base === 'ford' || !canStand(c.map, at) || Math.abs(t.elevation - tileAt(c.map, u.pos.x, u.pos.y).elevation) > 1) return 'A wall needs clear, dry ground.';
   if (occupiedAt(b, at)) return 'Someone is standing there.';
   return null;
@@ -1327,6 +1409,158 @@ export function runHits(c: Campaign, k: Creature): Building | null {
   const id = k.lured ? k.lured.into && tileAt(c.map, k.lured.into.x, k.lured.into.y).buildingId : b.intent.kind === 'building' ? b.intent.buildingId : null;
   const bld = c.buildings.find((x) => x.id === id && !x.destroyed) ?? null;
   return bld && (k.lured || touchesBuilding(end, bld)) ? bld : null;
+}
+
+// What only one of them can do: the Pathfinder's snares, the Medic's dressings, and the Signaller's orders.
+
+/** Down, in a Skimmer's claws, or out of actions: why this colonist can do nothing now, or null. */
+function unable(c: Campaign, id: string): string | null {
+  const b = battleOf(c);
+  const u = unitOf(b, id);
+  const who = nameOf(c, id);
+  if (u.downed) return `${who} is down.`;
+  if (u.carriedBy) return CARRIED(who);
+  return b.phase !== 'player' || u.actions < 1 ? `${who} has no actions left this turn.` : null;
+}
+
+export function startingSnares(col: Colonist): number {
+  return col.role !== 'pathfinder' || col.retired ? 0 : hasPerk(col, 'long_line') ? LONG_LINE : SNARES;
+}
+export function startingKits(col: Colonist): number {
+  return col.role !== 'medic' || col.retired ? 0 : hasPerk(col, 'full_bag') ? FULL_BAG : KITS;
+}
+export function snaresLeft(c: Campaign, id: string): number {
+  return unitOf(battleOf(c), id).snares ?? startingSnares(colonistOf(c, id));
+}
+export function kitsLeft(c: Campaign, id: string): number {
+  return unitOf(battleOf(c), id).kits ?? startingKits(colonistOf(c, id));
+}
+
+/** Why this colonist cannot lay a snare (on this tile, if one is given), or null if they can. */
+export function snareProblem(c: Campaign, id: string, at?: Vec): string | null {
+  const b = battleOf(c);
+  const u = unitOf(b, id);
+  const who = nameOf(c, id);
+  const no = unable(c, id);
+  if (no) return no;
+  if (snaresLeft(c, id) <= 0) return `${who} has no snares left for this mission.`;
+  if (!at) return snareTiles(c, id).length ? null : `There is no free ground next to ${who} for a snare.`;
+  if (!adjacent(u.pos, at)) return `${who} can only lay a snare on a tile right next to them.`;
+  const t = tileAt(c.map, at.x, at.y);
+  if (snareAt(b, at)) return 'There is already a snare there.';
+  if (t.base === 'ford' || t.structure || !canStand(c.map, at)) return 'A snare needs open, dry ground.';
+  if (occupiedAt(b, at)) return 'Someone is standing there.';
+  return null;
+}
+
+export function snareTiles(c: Campaign, id: string): Vec[] {
+  const u = unitOf(battleOf(c), id);
+  return areaTiles(c, u.pos, 1).filter((p) => !samePos(p, u.pos) && !snareProblem(c, id, p));
+}
+
+/** Lay a snare next to them: one action, and no one hears it. Colonists know where it lies, and step over it. */
+export function laySnare(c: Campaign, id: string, at: Vec): BattleEvent[] | null {
+  if (snareProblem(c, id, at)) return null;
+  const b = battleOf(c);
+  const out = new Out(b);
+  const u = unitOf(b, id);
+  u.snares = snaresLeft(c, id) - 1;
+  u.actions -= 1;
+  b.snares = [...(b.snares ?? []), { at: { ...at }, by: id }];
+  out.push({ t: 'snare', from: id, at: { ...at } });
+  const caught = liveCreatures(b).some((k) => k.run?.some((p) => samePos(p, at)));
+  out.log(`${nameOf(c, id)} lays a snare${caught ? ', right in its way' : ''}.`, 'colony');
+  return out.events;
+}
+
+/** Why this colonist cannot dress this one's wounds (or anyone's, if no one is given), or null if they can. */
+export function mendProblem(c: Campaign, id: string, targetId?: string): string | null {
+  const b = battleOf(c);
+  const u = unitOf(b, id);
+  const who = nameOf(c, id);
+  const no = unable(c, id);
+  if (no) return no;
+  if (kitsLeft(c, id) <= 0) return `${who} has no dressings left for this mission.`;
+  const arm = hasPerk(colonistOf(c, id), 'throw_kit');
+  if (!targetId) return mendTargets(c, id).length ? null : arm ? `No one within ${KIT_THROW} tiles is hurt.` : `No one next to ${who} is hurt.`;
+  const t = unitOf(b, targetId);
+  const col = colonistOf(c, targetId);
+  const name = nameOf(c, targetId);
+  if (t.carriedBy) return CARRIED(name);
+  if (t.downed && !arm) return `${name} is down: Stabilise first.`;
+  if (t.downed && t.stabilized) return `${name} has stopped bleeding.`;
+  if (!t.downed && col.hp >= col.maxHp) return `${name} is not hurt.`;
+  if (t === u || adjacent(u.pos, t.pos)) return null;
+  if (!arm) return `${who} has to stand next to ${name}.`;
+  return dist(u.pos, t.pos) <= KIT_THROW ? null : `Too far to throw: ${name} is ${Math.round(dist(u.pos, t.pos))} tiles away, and ${who} reaches ${KIT_THROW}.`;
+}
+
+export function mendTargets(c: Campaign, id: string): UnitState[] {
+  return battleOf(c).units.filter((t) => !mendProblem(c, id, t.colonistId));
+}
+
+/** Dress someone's wounds, or their own: one action, and one of the few dressings they carry. */
+export function mend(c: Campaign, id: string, targetId: string): BattleEvent[] | null {
+  if (mendProblem(c, id, targetId)) return null;
+  const b = battleOf(c);
+  const out = new Out(b);
+  const u = unitOf(b, id);
+  const t = unitOf(b, targetId);
+  u.kits = kitsLeft(c, id) - 1;
+  u.actions -= 1;
+  const thrown = t !== u && !adjacent(u.pos, t.pos);
+  const self = t === u;
+  if (t.downed) {
+    t.stabilized = true;
+    out.push({ t: 'mend', from: id, to: targetId, hp: 0, thrown });
+    out.push({ t: 'stabilize', from: id, to: targetId });
+    out.log(`${nameOf(c, id)} ${thrown ? 'throws' : 'hands'} ${nameOf(c, targetId)} a dressing: the bleeding stops.`, 'colony');
+    return out.events;
+  }
+  const col = colonistOf(c, targetId);
+  const hp = Math.min(KIT_HP, col.maxHp - col.hp);
+  col.hp += hp;
+  out.push({ t: 'mend', from: id, to: targetId, hp, thrown });
+  out.log(`${nameOf(c, id)} ${thrown ? `throws ${nameOf(c, targetId)} a dressing` : self ? 'dresses their own wounds' : `dresses ${nameOf(c, targetId)}'s wounds`}: +${hp} (${col.hp}/${col.maxHp}).`, 'colony');
+  return out.events;
+}
+
+/** Why the Signaller cannot give this colonist (or anyone, if no one is given) an order, or null if they can. */
+export function orderProblem(c: Campaign, id: string, targetId?: string): string | null {
+  const b = battleOf(c);
+  const u = unitOf(b, id);
+  const who = nameOf(c, id);
+  const no = unable(c, id);
+  if (no) return no;
+  if (u.called) return `${who} has given an order this turn.`;
+  if (!targetId) return b.units.some((t) => !orderProblem(c, id, t.colonistId)) ? null : `No one within ${ORDER_RANGE} tiles can do anything with an order now.`;
+  const t = unitOf(b, targetId);
+  const name = nameOf(c, targetId);
+  if (t === u) return 'An order is for someone else.';
+  if (t.downed) return `${name} is down.`;
+  if (t.carriedBy) return CARRIED(name);
+  if (t.ordered) return `${name} has had an order this turn.`;
+  if (t.overwatch) return `${name} is keeping watch.`;
+  if (t.actions >= 2) return `${name} has both actions left. Let them act first.`;
+  return dist(u.pos, t.pos) <= ORDER_RANGE ? null : `Too far: an order carries ${ORDER_RANGE} tiles, and ${name} is ${Math.round(dist(u.pos, t.pos))} away.`;
+}
+
+/** An order over the radio: someone else gets one more action, even after a shot. It ends the Signaller's turn, and it is loud. */
+export function giveOrder(c: Campaign, id: string, targetId: string): BattleEvent[] | null {
+  if (orderProblem(c, id, targetId)) return null;
+  const b = battleOf(c);
+  const out = new Out(b);
+  const u = unitOf(b, id);
+  const t = unitOf(b, targetId);
+  u.actions = hasPerk(colonistOf(c, id), 'quick_call') ? u.actions - 1 : 0;
+  u.called = true;
+  makeNoise(u, NOISE.shot);
+  t.actions += 1;
+  t.shot = false;
+  t.ordered = true;
+  out.push({ t: 'order', from: id, to: targetId });
+  out.log(`${nameOf(c, id)} calls to ${nameOf(c, targetId)}: one more action.`, 'colony');
+  return out.events;
 }
 
 /** Shout: louder than a shot, so what digs follows it; and a Thornback about to run runs at whoever shouted instead. */
@@ -1550,6 +1784,9 @@ export function endTurn(c: Campaign): BattleEvent[] {
     u.dragged = false;
     u.noise = 0;
     u.shot = false;
+    u.shots = 0;
+    u.called = false;
+    u.ordered = false;
     u.watched = [];
     u.lit = false;
   }
@@ -1559,6 +1796,7 @@ export function endTurn(c: Campaign): BattleEvent[] {
 }
 
 function creatureMobility(c: Campaign, k: Creature): number {
+  if (k.held) return 0;
   const b = battleOf(c);
   let m = SPECIES[k.species].mobility;
   if (k.burrowed) m += 1;
@@ -1573,10 +1811,13 @@ function creatureMobility(c: Campaign, k: Creature): number {
 /** Fixed tactical rules: the same species always behaves the same way. */
 function act(c: Campaign, out: Out, k: Creature) {
   const wasUp = !k.burrowed;
+  const held = k.held;
   move(c, out, k);
-  // A Rootcrawler that has had its turn above ground digs itself in again.
-  if (SPECIES[k.species].burrows && wasUp && k.alive) {
+  if (held && k.alive) k.held = false;
+  // A Rootcrawler that has had its turn above ground digs itself in again, unless a snare holds it.
+  if (SPECIES[k.species].burrows && wasUp && k.alive && !held && !k.held) {
     k.burrowed = true;
+    k.held = false;
     k.air = AIR;
     k.hunts = null;
     if (k.burning) out.log('The earth puts the fire out.', 'world');
@@ -1599,7 +1840,7 @@ function move(c: Campaign, out: Out, k: Creature) {
 
   if (k.blinded > 0) {
     // A blind creature wanders and strikes only what is next to it.
-    const steps = 2;
+    const steps = k.held ? 0 : 2;
     const path: Vec[] = [{ ...k.pos }];
     for (let i = 0; i < steps; i++) {
       const opts: Vec[] = [];
@@ -1611,7 +1852,10 @@ function move(c: Campaign, out: Out, k: Creature) {
       k.pos = pick(c.rng, opts);
       path.push({ ...k.pos });
     }
-    if (path.length > 1) out.push({ t: 'move', id: k.id, path });
+    if (path.length > 1) {
+      out.push({ t: 'move', id: k.id, path });
+      spring(c, out, k);
+    }
     const near = standingUnits(b).find((u) => adjacent(u.pos, k.pos));
     if (near && sp.attackDamage > 0) strike(c, out, k, near, 'bite');
     return;
@@ -1684,6 +1928,11 @@ function wayTo(c: Campaign, k: Creature, target: Target): { path: Vec[]; opts: M
     }
   }
   return best ? { path: pathTo(r, best), opts } : null;
+}
+
+/** How loud this colonist's move is: a Pathfinder is not heard. */
+export function stepNoise(col: Colonist, dash: boolean): number {
+  return col.role === 'pathfinder' ? 0 : dash ? NOISE.run : NOISE.step;
 }
 
 /** The loudest thing they did this turn is what gives them away. */
@@ -1841,7 +2090,10 @@ function stopOn(c: Campaign, path: Vec[], budget: number, opts: MoveOpts): { sto
     spent += stepCost(c.map, a, n, opts);
     if (spent > budget) break;
     const free = opts.mover === 'flyer' ? canHover(c.map, n) : canStand(c.map, n);
-    if (free && !opts.occupied.has(key(n))) stopAt = i;
+    if (free && !opts.occupied.has(key(n))) {
+      stopAt = i;
+      if (opts.mover !== 'flyer' && snareAt(battleOf(c), n)) break;
+    }
   }
   return { stopAt, wall };
 }
@@ -1873,10 +2125,12 @@ function walk(c: Campaign, out: Out, k: Creature, path: Vec[], budget: number, o
       out.push({ t: 'move', id: k.id, path: seg });
       seg = [{ ...k.pos }];
       watchShot(c, out, u, weapon, k);
-      if (!k.alive) return;
+      // Thrown back: that was its walk.
+      if (!k.alive || !samePos(k.pos, path[i])) return;
     }
   }
   if (seg.length > 1) out.push({ t: 'move', id: k.id, path: seg });
+  if (opts.mover !== 'flyer' && spring(c, out, k)) return;
   if (wall && adjacent(k.pos, wall)) smash(c, out, k, wall);
 }
 
@@ -1907,7 +2161,7 @@ function runFrom(c: Campaign, from: Vec, bld: Building): Vec[] | null {
 
 /** Lined up with what it came for, a Thornback stops, paws the ground, and shows where it will run. */
 function windUp(c: Campaign, out: Out, k: Creature, target: Target): boolean {
-  if (k.lame || !target.building || target.building.destroyed) return false;
+  if (k.lame || k.held || !target.building || target.building.destroyed) return false;
   k.run = runFrom(c, k.pos, target.building);
   k.lured = null;
   if (!k.run) return false;
@@ -1929,7 +2183,7 @@ export function comingRun(c: Campaign, k: Creature): { at: Vec; lane: Vec[] } | 
 
 /** Where a Thornback's next walk ends, the wall it breaks on the way, and the lane it has from there. */
 function nextStep(c: Campaign, k: Creature): { at: Vec; wall: Vec | null; lane: Vec[] | null } | null {
-  if (!SPECIES[k.species].breaks || !k.alive || !k.arrived || k.lame || k.run || k.stunned || k.blinded > 0) return null;
+  if (!SPECIES[k.species].breaks || !k.alive || !k.arrived || k.lame || k.held || k.run || k.stunned || k.blinded > 0) return null;
   const target = targetFor(c, k);
   const bld = target.building;
   if (!bld || bld.destroyed || touchesBuilding(k.pos, bld)) return null;
@@ -1968,6 +2222,23 @@ export function firstRuns(c: Campaign): { at: Vec; lane: Vec[]; turn: number }[]
       break;
     }
   return out;
+}
+
+/** The snare lying on this tile, if any. */
+export function snareAt(b: Battle, p: Vec) {
+  return b.snares?.find((s) => samePos(s.at, p)) ?? null;
+}
+
+/** A creature stands on a snare: it closes, and holds it until its next turn is over. */
+function spring(c: Campaign, out: Out, k: Creature): boolean {
+  const b = battleOf(c);
+  const s = snareAt(b, k.pos);
+  if (!s || k.burrowed) return false;
+  b.snares = b.snares!.filter((x) => x !== s);
+  k.held = true;
+  out.push({ t: 'snared', id: k.id, at: { ...s.at } });
+  out.log(`${nameOf(c, s.by)}'s snare closes on a ${SPECIES[k.species].name.toLowerCase()}. It is stuck there for a turn.`, 'colony');
+  return true;
 }
 
 /** The run itself: over whoever stands in the way, and into the building, or head first into a wall. */
@@ -2016,6 +2287,13 @@ function charge(c: Campaign, out: Out, k: Creature) {
       show();
       watchShot(c, out, w, weapon, k);
       if (!k.alive) return;
+    }
+    if (snareAt(b, p)) {
+      show();
+      spring(c, out, k);
+      k.stunned = true;
+      out.push({ t: 'stunned', id: k.id });
+      return out.log('It falls over its own feet and lies stunned, and its plates hang open: shoot it now, from any side.', 'colony');
     }
   }
   show();
@@ -2092,7 +2370,8 @@ function reactionWeapon(c: Campaign, u: UnitState, k: Creature): WeaponId | null
     if (def.area || def.melee) continue;
     const body = nearestBody(k, u.pos);
     const d = dist(u.pos, body);
-    if (d <= def.range && d <= st.sight && (standsTall(k) || hasLos(c.map, u.pos, body, st.sight))) return w;
+    // A shotgun waits until it can throw them back.
+    if (d <= (w === 'shotgun' ? PUSH.reach : def.range) && d <= st.sight && (standsTall(k) || hasLos(c.map, u.pos, body, st.sight))) return w;
   }
   return null;
 }
@@ -2443,6 +2722,7 @@ function actHill(c: Campaign, out: Out, k: Creature) {
   }
   // Whoever was standing where it stands now is thrown clear.
   const under = new Set(bodyTiles(k).map(key));
+  b.snares = b.snares?.filter((s) => !under.has(key(s.at)));
   for (const u of b.units) {
     if (u.carriedBy || !under.has(key(u.pos))) continue;
     u.pos = freeTileNear(c, [u.pos], false) ?? u.pos;
@@ -2491,7 +2771,7 @@ export function comingBites(c: Campaign, move?: { id: string; pos: Vec }): Comin
     if (bld && touchesBuilding(k.pos, bld)) continue;
     let hit = sp.breaks ? undefined : beside();
     if (!hit) {
-      if (sp.breaks && bld && !k.lame && runFrom(c, k.pos, bld)) continue;
+      if (sp.breaks && bld && !k.lame && !k.held && runFrom(c, k.pos, bld)) continue;
       const way = wayTo(c, k, target);
       if (way) k.pos = { ...way.path[stopOn(c, way.path, creatureMobility(c, k), way.opts).stopAt] };
       if (bld && touchesBuilding(k.pos, bld)) continue;
@@ -2529,7 +2809,7 @@ function biters(c: Campaign, bld: Building): number {
     let at = k.pos;
     if (!touchesBuilding(at, bld)) {
       if (k.stunned || chebyshev(at, bld.pos) > creatureMobility(c, k) + 2) continue;
-      if (SPECIES[k.species].breaks && !k.lame && runFrom(c, at, bld)) continue;
+      if (SPECIES[k.species].breaks && !k.lame && !k.held && runFrom(c, at, bld)) continue;
       const way = wayTo(c, k, target);
       if (way) at = way.path[stopOn(c, way.path, creatureMobility(c, k), way.opts).stopAt];
     }
@@ -2673,7 +2953,7 @@ export function carry(c: Campaign, id: string, what: Load, to: Vec): BattleEvent
   const b = battleOf(c);
   const u = unitOf(b, id);
   const out = new Out(b);
-  const walk = () => pathTo(reach(c.map, u.pos, unitStats(colonistOf(c, id)).mobility, colonistMoveOpts(b)), spot.stand);
+  const walk = () => pathTo(reach(c.map, u.pos, unitStats(colonistOf(c, id)).mobility, colonistMoveOpts(b, colonistOf(c, id))), spot.stand);
   const beacon = beaconOf(c);
   const path = what.kind === 'beacon' ? lifted(c, beacon!, walk) : walk();
   u.actions = 0;

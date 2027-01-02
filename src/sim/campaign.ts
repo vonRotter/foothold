@@ -2,7 +2,7 @@
 // The game starts in a build phase; each mission is followed by another one.
 
 import { battleOf, clearNest, gentleMission } from './combat';
-import { ADAPTATIONS, BUILDINGS, REBUILT_HP_SHARE, COSTS, PERKS, REPAIR_HP, ROLES, ROSTER, SCAR_ORDER, START_STORES, STARTING_BASE, TOTAL_ATTACKS } from './data';
+import { ADAPTATIONS, BUILDINGS, REBUILT_HP_SHARE, COSTS, FIRST_CREW, PERKS, REPAIR_HP, ROLES, ROSTER, SCARS, SCAR_ORDER, START_STORES, STARTING_BASE, TOTAL_ATTACKS } from './data';
 import { lessonOf } from './lesson';
 import { DARES, dareState } from './dares';
 import { chooseAdaptation } from './mind';
@@ -22,7 +22,7 @@ function remembered(seed: number): Campaign['adaptations'] {
   return [a, b].map((d) => ({ id: d.id, category: d.category, value: d.value, after: 0 }));
 }
 
-export function newCampaign(seed: number, site: SiteId = 'valley', remembers = false): Campaign {
+export function newCampaign(seed: number, site: SiteId = 'valley', remembers = false, crew: string[] = FIRST_CREW): Campaign {
   const ground = SITES[site];
   const map = parseMap(ground);
   const h = STARTING_BASE.habitat;
@@ -31,7 +31,7 @@ export function newCampaign(seed: number, site: SiteId = 'valley', remembers = f
   const habitat: Building = { id: 'habitat', kind: 'habitat', pos: { ...h }, size: 3, hp: BUILDINGS.habitat.hp, maxHp: BUILDINGS.habitat.hp, destroyed: false, droppedAfter: 0 };
   placeBuilding(map, habitat);
   for (const st of ground.structures) tileAt(map, st.x, st.y).structure = { kind: st.kind, overgrowth: 0 };
-  const colonists: Colonist[] = ROSTER.map((r, i) => ({
+  const colonists: Colonist[] = ROSTER.map((r, i) => ({ r, i })).filter(({ r }) => crew.includes(r.id)).map(({ r, i }) => ({
     id: r.id,
     name: r.name,
     role: r.role,
@@ -320,10 +320,12 @@ export const JOB_LABEL: Record<Job['kind'], string> = {
 
 export function startBuildPhase(c: Campaign): void {
   const lab = c.buildings.find((b) => b.kind === 'lab' && !b.destroyed);
+  const ward = c.buildings.find((b) => b.kind === 'infirmary' && !b.destroyed);
   const jobs: Record<string, Job> = {};
   for (const col of c.colonists) {
     if (col.status !== 'active') continue;
     if (col.role === 'xenobiologist' && lab) jobs[col.id] = { kind: 'staff', buildingId: lab.id };
+    else if (col.role === 'medic' && ward && scarToHeal(c)) jobs[col.id] = { kind: 'staff', buildingId: ward.id };
     else if (col.hp < col.maxHp && col.role !== 'engineer') jobs[col.id] = { kind: 'heal' };
     else jobs[col.id] = { kind: 'build' };
   }
@@ -407,6 +409,19 @@ export function workshopStaffed(c: Campaign, jobs = phase(c).jobs): boolean {
   const ws = c.buildings.find((b) => b.kind === 'workshop' && !b.destroyed);
   if (!ws) return false;
   return Object.entries(jobs).some(([id, j]) => j.kind === 'staff' && j.buildingId === ws.id && c.colonists.find((x) => x.id === id)?.role === 'engineer');
+}
+
+/** The infirmary is standing, and a medic works in it this phase. */
+export function wardStaffed(c: Campaign): boolean {
+  const ward = c.buildings.find((b) => b.kind === 'infirmary' && !b.destroyed);
+  if (!ward || !c.build) return false;
+  return Object.entries(c.build.jobs).some(([id, j]) => j.kind === 'staff' && j.buildingId === ward.id && c.colonists.find((x) => x.id === id)?.role === 'medic');
+}
+
+/** The scar a medic in the infirmary would heal next: the newest one of whoever has the most of them. */
+export function scarToHeal(c: Campaign): { who: Colonist; scar: ScarId } | null {
+  const who = c.colonists.filter((x) => x.status === 'active' && x.scars.length).sort((p, q) => q.scars.length - p.scars.length)[0];
+  return who ? { who, scar: who.scars[who.scars.length - 1] } : null;
 }
 
 /** The xeno lab is standing, staffed by a xenobiologist, and there are bodies from the last mission. */
@@ -651,6 +666,15 @@ export function finishBuildPhase(c: Campaign): string[] {
   const b = phase(c);
   const lines: string[] = [];
   const infirmary = c.buildings.some((x) => x.kind === 'infirmary' && !x.destroyed);
+  const old = wardStaffed(c) ? scarToHeal(c) : null;
+  if (old) {
+    const medic = c.colonists.find((x) => x.role === 'medic' && b.jobs[x.id]?.kind === 'staff')!;
+    old.who.scars.pop();
+    // Two of the same had ended their fighting: with one gone they can go out again.
+    old.who.retired = new Set(old.who.scars).size < old.who.scars.length;
+    const first = old.who.name.split(' ')[0];
+    lines.push(`${medic.name.split(' ')[0]} works on ${old.who === medic ? 'themselves' : first}: the ${SCARS[old.scar].name.toLowerCase()} has healed.`);
+  }
   for (const col of c.colonists) {
     if (col.status !== 'active') continue;
     const j = b.jobs[col.id] ?? { kind: 'rest' };

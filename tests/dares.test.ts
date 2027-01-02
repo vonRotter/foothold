@@ -3,7 +3,7 @@ import { concludeAttack, finishBuildPhase, learn, newCampaign, startBuildPhase }
 import { beginBattle, startBattle, waveSchedule } from '../src/sim/combat';
 import { DARES, DARE_STORES, dareState, daresFor, takeDare } from '../src/sim/dares';
 import { deserialize, serialize } from '../src/sim/save';
-import type { Campaign, DareId, KillRecord } from '../src/sim/types';
+import type { Campaign, DareId, KillRecord, PerkId } from '../src/sim/types';
 
 /** A campaign that has come to mission `n` without losses, each having learned what comes first. */
 function at(n: number, seed = 3): Campaign {
@@ -11,7 +11,7 @@ function at(n: number, seed = 3): Campaign {
   for (let a = 1; a < n; a++) {
     c.history.push({ attack: a, outcome: 'held', intent: { kind: 'colonists', reason: '' }, kills: 0, creatures: 0, downed: [], died: [], newScars: [], adaptation: null });
     const col = c.colonists[a - 1];
-    if (col) col.perks = [({ rifleman: 'double_watch', marksman: 'fire_move', engineer: 'fuel', xenobiologist: 'medic' } as const)[col.role]];
+    if (col) col.perks = [({ rifleman: 'double_watch', marksman: 'fire_move', engineer: 'fuel', xenobiologist: 'medic' } as Partial<Record<typeof col.role, PerkId>>)[col.role]!];
   }
   if (n === 6) c.buildings.push({ ...c.buildings[0], id: 'beacon', kind: 'beacon' });
   startBuildPhase(c);

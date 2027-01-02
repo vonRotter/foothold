@@ -68,7 +68,7 @@ export interface Building {
 
 // ---------------------------------------------------------------- colonists
 
-export type RoleId = 'rifleman' | 'marksman' | 'engineer' | 'xenobiologist';
+export type RoleId = 'rifleman' | 'marksman' | 'engineer' | 'xenobiologist' | 'breacher' | 'pathfinder' | 'medic' | 'signaller';
 export type ScarId = 'lost_eye' | 'shattered_knee' | 'tremor' | 'burned_lungs' | 'nerve_damage' | 'shell_shock';
 
 export type WeaponCategory = 'ballistic' | 'fire' | 'explosive' | 'blade';
@@ -76,7 +76,7 @@ export type BodyPart = 'legs' | 'torso' | 'head' | 'sense';
 export type PositionBucket = 'high_ground' | 'cover' | 'close' | 'long';
 export type TimeBucket = 'early' | 'late';
 
-export type WeaponId = 'rifle' | 'longrifle' | 'pistol' | 'grenade' | 'flamer' | 'knife';
+export type WeaponId = 'rifle' | 'longrifle' | 'pistol' | 'shotgun' | 'carbine' | 'grenade' | 'flamer' | 'knife';
 
 export interface Colonist {
   id: string;
@@ -107,6 +107,14 @@ export type PerkId =
   | 'patch'
   | 'medic'
   | 'point_out'
+  | 'both_barrels'
+  | 'hard_push'
+  | 'long_line'
+  | 'ambush'
+  | 'full_bag'
+  | 'throw_kit'
+  | 'quick_call'
+  | 'long_ears'
   | 'tough'
   | 'swift';
 
@@ -212,6 +220,8 @@ export interface Creature {
   lame?: boolean;
   /** A Thornback that ran into a wall: it loses its next turn, and its plates hang open until then. */
   stunned?: boolean;
+  /** Caught in a snare: it cannot walk until its next turn is over. It still strikes whoever is next to it. */
+  held?: boolean;
   /** The Walking Hill: where its middle will stand after its next step. Shown to the player. */
   next?: Vec | null;
 }
@@ -253,6 +263,14 @@ export interface UnitState {
   patches?: number;
   /** Put back on their feet by a field medic once this mission. */
   revived?: boolean;
+  /** Shots taken this turn (Both barrels). */
+  shots?: number;
+  /** Snares left (Pathfinder), and dressings left (Medic). */
+  snares?: number;
+  kits?: number;
+  /** Has given an order this turn (Signaller), or been given one. */
+  called?: boolean;
+  ordered?: boolean;
 }
 
 /** What decides a mission, besides everyone going down. */
@@ -330,6 +348,10 @@ export interface Battle {
   knelt?: number;
   /** Mission 5: they gave the nest up and went back inside. */
   turnedBack?: boolean;
+  /** Snares lying on the ground, and who set them. */
+  snares?: { at: Vec; by: string }[];
+  /** How many turns ahead the way in of a later wave is known; 1 if left out. */
+  ears?: number;
   /** What hurt whom, and when: what the aftermath's "what decided it" is made of. */
   hurts?: Hurt[];
 }

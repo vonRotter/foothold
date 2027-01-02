@@ -65,18 +65,26 @@ import {
   reachesNest,
   turnBack,
   turnBackProblem,
+  giveOrder,
+  kitsLeft,
+  laySnare,
+  mend,
+  mendTargets,
+  orderProblem,
+  snareTiles,
+  snaresLeft,
   type BattleEvent,
 } from '../src/sim/combat';
 import { CARRY_DELAY, CARRY_WEAR, HEARING, SHOUT_TILES, SPECIES, WEAPONS } from '../src/sim/data';
 import { CENTER, adjacent, chebyshev, coverAgainst, dist, inColony, samePos, tileAt, touchesBuilding } from '../src/sim/map';
 import { goalTiles, rankApproaches } from '../src/sim/mind';
-import { reach } from '../src/sim/path';
+import { pathTo, reach } from '../src/sim/path';
 import type { BodyPart, Campaign, Creature, UnitState, Vec, WeaponId } from '../src/sim/types';
 
 export type Bot = (c: Campaign) => void;
 
 // What a player does in a mission, counted: the probe uses it to see whether missions ask for different play.
-export const tally = { shots: 0, legs: 0, sides: 0, thrown: 0, watch: 0, fires: 0, walls: 0, shouts: 0, carried: 0, beacon: 0, steps: 0, turns: 0, people: 0, apart: 0, out: 0 };
+export const tally = { shots: 0, legs: 0, sides: 0, thrown: 0, watch: 0, fires: 0, walls: 0, shouts: 0, carried: 0, beacon: 0, steps: 0, turns: 0, people: 0, apart: 0, out: 0, snares: 0, mends: 0, orders: 0 };
 export function resetTally() {
   for (const k of Object.keys(tally) as (keyof typeof tally)[]) tally[k] = 0;
 }
@@ -121,7 +129,9 @@ export function turns(c: Campaign, act: (colonistId: string) => void, before?: (
   let guardN = 0;
   while (c.battle!.phase !== 'over' && guardN++ < 200) {
     before?.();
-    for (const u of [...c.battle!.units]) {
+    // Whoever gives orders goes last: everyone else has shot by then.
+    const last = (u: UnitState) => (c.colonists.find((x) => x.id === u.colonistId)!.role === 'signaller' ? 1 : 0);
+    for (const u of [...c.battle!.units].sort((p, q) => last(p) - last(q))) {
       if (c.battle!.phase !== 'player' || u.downed || u.carriedBy || u.actions === 0) continue;
       act(u.colonistId);
     }
@@ -322,7 +332,8 @@ function worthOf(c: Campaign, id: string, w: WeaponId, k: Creature, part: BodyPa
   if (bd.damage >= k.hp) v += p * 0.4;
   if (k.carrying) v *= 3;
   if (bd.effect === 'lets go') v += p * (S.pairs ? 4.5 : 1);
-  if (k.species === 'thornback' && (bd.effect === 'slows' || bd.effect === 'breaks its run') && !k.slowed) v += p * 1.1;
+  if (k.species === 'thornback' && /slows|breaks its run/.test(bd.effect) && !k.slowed) v += p * 1.1;
+  if (/throws/.test(bd.effect)) v += p * 0.5;
   if (S.runs && k.run && part === 'legs') v += p * 2.5;
   return v;
 }
@@ -395,7 +406,7 @@ function porter(c: Campaign): string | null {
   // Only when it is close, and would be there too soon: until then everyone is better used elsewhere.
   const race = hillRace(c);
   if (!race || race.falls > b.goal.until || race.strikes > b.turn + SOON) return null;
-  const order = ['xenobiologist', 'engineer', 'rifleman', 'marksman'];
+  const order = ['xenobiologist', 'medic', 'signaller', 'engineer', 'pathfinder', 'breacher', 'rifleman', 'marksman'];
   const rank = (id: string) => order.indexOf(c.colonists.find((x) => x.id === id)!.role);
   return b.units.filter((u) => !u.downed && !u.carriedBy).sort((p, q) => rank(p.colonistId) - rank(q.colonistId))[0]?.colonistId ?? null;
 }
@@ -577,6 +588,55 @@ function moveBeacon(c: Campaign, id: string): boolean {
   return !!carry(c, id, { kind: 'beacon' }, best.at);
 }
 
+/** The moves only one of them has: a dressing for someone hurt, a snare in the way of what walks, an order to whoever shoots best. */
+function ownMove(c: Campaign, id: string, S: Sense): void {
+  const b = c.battle!;
+  const u = b.units.find((x) => x.colonistId === id)!;
+  const role = c.colonists.find((x) => x.id === id)!.role;
+  const hpOf = (x: UnitState) => c.colonists.find((q) => q.id === x.colonistId)!;
+  if (role === 'medic' && kitsLeft(c, id) > 0) {
+    const needs = (x: UnitState) => !x.downed && hpOf(x).maxHp - hpOf(x).hp >= 3;
+    const now = () => mendTargets(c, id).filter((t) => t.downed || needs(t)).sort((p, q) => hpOf(p).hp - hpOf(q).hp)[0];
+    if (!now() && S.moves && u.actions === 2) {
+      const t = b.units.filter((x) => x !== u && needs(x) && !x.carriedBy && hpOf(x).hp <= 3).sort((p, q) => dist(p.pos, u.pos) - dist(q.pos, u.pos))[0];
+      const spot = t && moveRange(c, id).walk.filter((p) => adjacent(p, t.pos)).sort((p, q) => placeValue(c, u, q, S, null) - placeValue(c, u, p, S, null))[0];
+      if (spot) do_moveUnit(c, id, spot);
+    }
+    const t = now();
+    if (t && mend(c, id, t.colonistId)) tally.mends += 1;
+  }
+  if (role === 'pathfinder' && u.actions === 2 && snaresLeft(c, id) > 0) {
+    const mid = targetCentre(c);
+    const hot = new Map<number, number>();
+    for (const k of liveCreatures(b)) {
+      if (k.burrowed || k.held || !['grazer', 'thornback', 'sporecaster'].includes(k.species)) continue;
+      const way = k.run ?? towards(c, k.pos, mid);
+      way.slice(1, 9).forEach((p) => hot.set(p.y * 1000 + p.x, (hot.get(p.y * 1000 + p.x) ?? 0) + WORTH[k.species] * (k.run ? 2 : 1)));
+    }
+    const at = snareTiles(c, id).map((p) => ({ p, v: hot.get(p.y * 1000 + p.x) ?? 0 })).sort((p, q) => q.v - p.v)[0];
+    if (at && at.v > 0 && laySnare(c, id, at.p)) tally.snares += 1;
+  }
+  if (role === 'signaller' && !orderProblem(c, id)) {
+    const own = bestShot(c, id, S)?.v ?? 0;
+    const t = b.units.filter((x) => !orderProblem(c, id, x.colonistId)).map((x) => ({ x, v: bestShot(c, x.colonistId, S)?.v ?? 0 })).sort((p, q) => q.v - p.v)[0];
+    if (t && t.v > own && t.v > 0.15 && giveOrder(c, id, t.x.colonistId)) {
+      tally.orders += 1;
+      play(c, t.x.colonistId, S);
+    }
+  }
+}
+
+/** The way a walking creature would take from here to there. */
+function towards(c: Campaign, from: Vec, to: Vec): Vec[] {
+  const r = reach(c.map, from, 60, { mover: 'creature', blocked: new Set(), occupied: new Set() });
+  let best: Vec | null = null;
+  for (const k of r.cost.keys()) {
+    const p = { x: k % 1000, y: Math.floor(k / 1000) };
+    if (!best || dist(p, to) < dist(best, to)) best = p;
+  }
+  return best ? pathTo(r, best) : [];
+}
+
 function play(c: Campaign, id: string, S: Sense) {
   bitten.clear();
   const b = c.battle!;
@@ -617,6 +677,8 @@ function play(c: Campaign, id: string, S: Sense) {
     const k = liveCreatures(b).filter((q) => !pointProblem(c, id, q.id)).sort((p, q) => WORTH[q.species] * Math.min(8, q.hp) - WORTH[p.species] * Math.min(8, p.hp))[0];
     if (k && k.hp > 3) pointOut(c, id, k.id);
   }
+  if (S.moves) ownMove(c, id, S);
+  if (!isUp()) return;
   if (stopRun(c, id, S) && !isUp()) return;
   if (!isUp()) return;
   // Move and shoot, or shoot from here: whichever is worth most.

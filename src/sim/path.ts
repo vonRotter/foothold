@@ -15,6 +15,8 @@ export interface MoveOpts {
   occupied: Set<number>;
   /** Ignore elevation cost (Climbers). */
   climbers?: boolean;
+  /** Walks through thorn as if it were not there (Pathfinder). */
+  light?: boolean;
 }
 
 const DIRS: [number, number][] = [
@@ -49,7 +51,7 @@ export function stepCost(map: GameMap, a: Vec, b: Vec, opts: MoveOpts): number {
   if (tb.structure && breaker) cost += SMASH_COST;
   else if (tb.structure && tb.structure.kind !== 'wall') cost += 1; // vault a low wall or crate
   if (tb.base === 'ford') cost += 1; // wading
-  if (tb.growth && opts.mover === 'colonist') cost += 1;
+  if (tb.growth && opts.mover === 'colonist' && !opts.light) cost += 1;
   return cost;
 }
 

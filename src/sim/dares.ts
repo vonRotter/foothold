@@ -7,7 +7,7 @@
 
 import { chooseIntent } from './mind';
 import { int, makeRng } from './rng';
-import type { WaveDef } from './data';
+import { ROLES, WEAPONS, type WaveDef } from './data';
 import type { Battle, Campaign, DareId } from './types';
 
 /** What a dare pays: stores, one more thing to learn, or only the telling of it. */
@@ -56,7 +56,9 @@ export const DARES: Record<DareId, DareDef> = {
 export function daresFor(c: Campaign, attack = c.attack): DareDef[] {
   // Looking after a building is only a dare when it is a building they come for.
   const building = chooseIntent(c).kind === 'building';
-  const pool = Object.values(DARES).filter((d) => d.missions.includes(attack) && (d.id !== 'whole' || building));
+  // And a dare has to be possible with the people who are here.
+  const blasts = c.colonists.some((x) => x.status === 'active' && !x.retired && ROLES[x.role].weapons.some((w) => WEAPONS[w].area));
+  const pool = Object.values(DARES).filter((d) => d.missions.includes(attack) && (d.id !== 'whole' || building) && (d.id !== 'blast' || blasts));
   const rng = makeRng(Math.imul(c.seed + 1, 7919) + attack * 104729);
   const one = (kind: DareReward['kind']) => {
     const from = pool.filter((d) => d.reward.kind === kind);

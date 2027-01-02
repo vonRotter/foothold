@@ -5,6 +5,7 @@
 import { describe, it } from 'vitest';
 import { campaignOver, concludeAttack, finishBuildPhase, newCampaign, nextOffer, repairBuilding } from '../src/sim/campaign';
 import type { Campaign, DareId, SiteId } from '../src/sim/types';
+import { FIRST_CREW, ROSTER } from '../src/sim/data';
 import { DARES, dareState, rewardText } from '../src/sim/dares';
 import { NONE, average, built, carefulBuild, forgetful, guard, pickPerk, putBeacon, resetBuilt, resetTally, sensible, stationary, tally, type Bot } from './bots';
 
@@ -14,9 +15,11 @@ const SEEDS = Number(ENV.SEEDS) || 50;
 const ONLY = (n: number) => !ENV.MISSION || Number(ENV.MISSION) === n;
 /** SITE=island npm run probe: on that landing site. */
 const SITE = (ENV.SITE ?? 'valley') as SiteId;
+/** CREW=okafor,brandt,watanabe,abrams npm run probe: with these four. */
+const CREW = ENV.CREW?.split(',') ?? FIRST_CREW;
 const MISSIONS = [1, 2, 3, 4, 5, 6];
 
-function run(name: string, bot: Bot, between: (c: Campaign) => void, perk: (seed: number, n: number) => 0 | 1 | null = (s, n) => (((s >> (n % 3)) & 1) as 0 | 1), far = false) {
+function run(name: string, bot: Bot, between: (c: Campaign) => void, perk: (seed: number, n: number) => 0 | 1 | null = (s, n) => (((s >> (n % 3)) & 1) as 0 | 1), far = false, crew = CREW, brief = false) {
   const held: Record<number, number> = {};
   const played: Record<number, number> = {};
   const length: Record<number, number> = {};
@@ -30,7 +33,7 @@ function run(name: string, bot: Bot, between: (c: Campaign) => void, perk: (seed
   let taken = 0;
   let freed = 0;
   for (let s = 1; s <= SEEDS; s++) {
-    const c = newCampaign(s, SITE);
+    const c = newCampaign(s, SITE, false, crew);
     while (!campaignOver(c)) {
       const p = perk(s, c.history.length);
       if (p !== null) pickPerk(c, p);
@@ -53,6 +56,11 @@ function run(name: string, bot: Bot, between: (c: Campaign) => void, perk: (seed
     }
     dead += c.colonists.filter((x) => x.status === 'dead').length;
     end[campaignOver(c)!] += 1;
+  }
+  if (brief) {
+    const all = (r: Record<number, number>) => MISSIONS.reduce((n, m) => n + (r[m] ?? 0), 0);
+    console.log(`${name.padEnd(44)} won ${String(end.won).padStart(3)}/${SEEDS}  missions held ${((100 * all(held)) / all(played)).toFixed(0)}%  dead ${(dead / SEEDS).toFixed(2)}  snares ${(tally.snares / SEEDS).toFixed(1)} mends ${(tally.mends / SEEDS).toFixed(1)} orders ${(tally.orders / SEEDS).toFixed(1)}`);
+    return;
   }
   console.log(`\n${name} (${SEEDS} seeds)`);
   console.log(`  held / played, missions 1 to 6: ${MISSIONS.map((m) => `${held[m] ?? 0}/${played[m] ?? 0}`).join('  ')}`);
@@ -87,7 +95,7 @@ function mission(n: number, name: string, bot: Bot, learned = false, seeds = SEE
   let left = 0;
   let kept = 0;
   for (let s = 1; s <= seeds; s++) {
-    const c = newCampaign(s, SITE);
+    const c = newCampaign(s, SITE, false, CREW);
     // As if the missions before it had been held, with two walls' worth of stores each.
     for (let a = 1; a < n; a++) {
       c.history.push({ attack: a, outcome: 'held', intent: { kind: 'colonists', reason: '' }, kills: 0, creatures: 0, downed: [], died: [], newScars: [], adaptation: null });
@@ -142,6 +150,18 @@ describe('probe', () => {
     // The same bot and builds, but every choice of what to learn is let go.
     run('plays with sense, builds, learns nothing', sensible(), carefulBuild, () => null);
   }, 3600000);
+
+  it('crews', () => {
+    const name = (ids: string[]) => ids.map((id) => ROSTER.find((r) => r.id === id)!.role).join(' ');
+    const crews = [FIRST_CREW, ROSTER.slice(4).map((r) => r.id)];
+    for (const r of ROSTER.slice(4)) for (const out of FIRST_CREW) crews.push([...FIRST_CREW.filter((x) => x !== out), r.id]);
+    const part = Number(ENV.PART ?? -1);
+    crews.forEach((crew, i) => {
+      if (part >= 0 && i % 4 !== part) return;
+      resetTally();
+      run(name(crew), sensible(), carefulBuild, undefined, true, crew, true);
+    });
+  });
 
   it('missions', () => {
     console.log(`\nEach mission on its own, played three ways (${SEEDS} seeds; a colony without losses, that has learned one thing after each mission before)`);

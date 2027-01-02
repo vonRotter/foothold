@@ -81,6 +81,54 @@ export const ROLES: Record<RoleId, RoleDef> = {
     buildPoints: 3,
     blurb: 'Dissects the dead and predicts the next adaptation.',
   },
+  breacher: {
+    id: 'breacher',
+    name: 'Breacher',
+    combat: true,
+    hp: 8,
+    aim: 72,
+    mobility: 5,
+    weapons: ['shotgun', 'knife'],
+    charges: {},
+    buildPoints: 4,
+    blurb: 'A shotgun up close, and whatever it hits is thrown back.',
+  },
+  pathfinder: {
+    id: 'pathfinder',
+    name: 'Pathfinder',
+    combat: true,
+    hp: 5,
+    aim: 66,
+    mobility: 7,
+    weapons: ['carbine', 'knife'],
+    charges: {},
+    buildPoints: 3,
+    blurb: 'Fast and silent, even through thorn. Sets snares.',
+  },
+  medic: {
+    id: 'medic',
+    name: 'Medic',
+    combat: false,
+    hp: 5,
+    aim: 52,
+    mobility: 5,
+    weapons: ['pistol', 'knife'],
+    charges: {},
+    buildPoints: 3,
+    blurb: 'Dresses wounds in the middle of a fight, and heals old ones in the infirmary.',
+  },
+  signaller: {
+    id: 'signaller',
+    name: 'Signaller',
+    combat: false,
+    hp: 5,
+    aim: 56,
+    mobility: 5,
+    weapons: ['pistol', 'knife'],
+    charges: {},
+    buildPoints: 3,
+    blurb: 'Gives someone else one more action, and hears early where they come from.',
+  },
 };
 
 // ---------------------------------------------------------------- weapons
@@ -112,6 +160,14 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
   pistol: {
     id: 'pistol', name: 'Pistol', category: 'ballistic', damage: 2, range: 9, area: false, radius: 0, melee: false, heavy: false,
     rangeMod: (d) => (d > 5 ? -5 * (d - 5) : 5),
+  },
+  shotgun: {
+    id: 'shotgun', name: 'Shotgun', category: 'ballistic', damage: 4, range: 7, area: false, radius: 0, melee: false, heavy: false,
+    rangeMod: (d) => (d <= 3 ? 10 : -10 * (d - 3)),
+  },
+  carbine: {
+    id: 'carbine', name: 'Carbine', category: 'ballistic', damage: 2, range: 11, area: false, radius: 0, melee: false, heavy: false,
+    rangeMod: (d) => (d > 7 ? -4 * (d - 7) : 5),
   },
   grenade: {
     id: 'grenade', name: 'Grenade', category: 'explosive', damage: 3, range: 8, area: true, radius: 1, melee: false, heavy: false,
@@ -473,12 +529,35 @@ export const COSTS = {
 export const REPAIR_HP = 4;
 
 /** Colonists in the prototype. A fixed mix of combat and support. */
+/** Everyone on the ship. Four of them land: the first four, unless the player has chosen. */
 export const ROSTER: { id: string; name: string; role: RoleId }[] = [
   { id: 'okafor', name: 'Ines Okafor', role: 'rifleman' },
   { id: 'lindqvist', name: 'Tomas Lindqvist', role: 'marksman' },
   { id: 'haddad', name: 'Samira Haddad', role: 'engineer' },
   { id: 'moreau', name: 'Paul Moreau', role: 'xenobiologist' },
+  { id: 'brandt', name: 'Viktor Brandt', role: 'breacher' },
+  { id: 'rahimi', name: 'Noor Rahimi', role: 'pathfinder' },
+  { id: 'watanabe', name: 'Kenji Watanabe', role: 'medic' },
+  { id: 'abrams', name: 'Leah Abrams', role: 'signaller' },
 ];
+export const CREW_SIZE = 4;
+export const FIRST_CREW = ROSTER.slice(0, CREW_SIZE).map((r) => r.id);
+
+/** The Breacher's push: how near it has to be, how many tiles it throws something, and what it costs to meet a wall, or fall. */
+export const PUSH = { reach: 3.5, tiles: 2, hard: 4, slam: 1, fall: 2 };
+/** The Pathfinder's snares for a mission, and what hitting something caught or hurt in its walk adds. */
+export const SNARES = 2;
+export const LONG_LINE = 4;
+export const AMBUSH_DAMAGE = 2;
+/** The Medic's dressings for a mission, what one gives, and how far one can be thrown. */
+export const KITS = 2;
+export const FULL_BAG = 4;
+export const KIT_HP = 3;
+export const KIT_THROW = 6;
+/** How far the Signaller's order carries, and how many turns ahead they hear where a wave comes from. */
+export const ORDER_RANGE = 10;
+export const EARS = 3;
+
 
 /**
  * The fixed arrival schedule for each attack. Waves come on these turns whatever the
@@ -637,8 +716,16 @@ export const PERKS: Record<PerkId, PerkDef> = {
   steady_aim: { id: 'steady_aim', role: 'marksman', name: 'Steady hands', effect: '+20 to hit in a turn without moving first, and on Overwatch.' },
   fuel: { id: 'fuel', role: 'engineer', name: 'Big tank', effect: 'The flamer works five times instead of two, and reaches 2 tiles further.' },
   patch: { id: 'patch', role: 'engineer', name: 'Quick repair', effect: 'New action in battle, twice a mission: stand next to a building and mend 4 of its health.' },
-  medic: { id: 'medic', role: 'xenobiologist', name: 'Field medic', effect: 'Stabilise puts a downed colonist back on their feet with 3 health, once each per mission.' },
+  medic: { id: 'medic', role: 'xenobiologist', name: 'On your feet', effect: 'Stabilise puts a downed colonist back on their feet with 3 health, once each per mission.' },
   point_out: { id: 'point_out', role: 'xenobiologist', name: 'Point out', effect: 'New action: point at a creature. Until the turn ends, everyone has +20 to hit it, and its plates or shell do not help it.' },
+  both_barrels: { id: 'both_barrels', role: 'breacher', name: 'Both barrels', effect: 'The shotgun costs one action, and can be fired twice a turn.' },
+  hard_push: { id: 'hard_push', role: 'breacher', name: 'Hard push', effect: 'The shotgun throws creatures 4 tiles instead of 2, and breaks a Thornback\'s run.' },
+  long_line: { id: 'long_line', role: 'pathfinder', name: 'Long line', effect: 'Carries four snares instead of two.' },
+  ambush: { id: 'ambush', role: 'pathfinder', name: 'Ambush', effect: '+2 damage to anything slowed, snared, stunned, or blind.' },
+  full_bag: { id: 'full_bag', role: 'medic', name: 'Full bag', effect: 'Carries four dressings instead of two.' },
+  throw_kit: { id: 'throw_kit', role: 'medic', name: 'Good arm', effect: 'Throws a dressing up to 6 tiles. One that lands by someone who is down stops the bleeding.' },
+  quick_call: { id: 'quick_call', role: 'signaller', name: 'Quick call', effect: 'An order costs one action and does not end the turn. Still one a turn.' },
+  long_ears: { id: 'long_ears', role: 'signaller', name: 'Long ears', effect: 'Hears from the start of a mission where every later wave comes from.' },
   tough: { id: 'tough', role: null, name: 'Thick skin', effect: 'Everyone gets 2 more health.' },
   swift: { id: 'swift', role: null, name: 'Know the ground', effect: 'Everyone walks 1 tile further with each move.' },
 };
