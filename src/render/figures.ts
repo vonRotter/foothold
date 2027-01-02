@@ -193,6 +193,30 @@ export function colonistMesh(look: ColonistLook, gun: THREE.Object3D | null): TH
     mesh(geo('ant', () => new THREE.CylinderGeometry(0.01, 0.01, 0.34, 5)), under, chest, 0.1, 0.42, -0.2);
     mesh(ball(0.035), toon(PAL.xenobiologist, PAL.xenobiologist, 1), chest, 0.1, 0.6, -0.2);
   }
+  if (look.role === 'breacher') {
+    // A heavy collar, and a belt of shells across the chest.
+    outline(mesh(box(0.46, 0.1, 0.3, 0.04), suitDark, chest, 0, 0.27, -0.01), T);
+    for (let i = 0; i < 5; i++) mesh(capsule(0.018, 0.04), toon(0xe8b24a), chest, -0.13 + i * 0.065, 0.06 + i * 0.045, 0.16);
+  }
+  if (look.role === 'pathfinder') {
+    // A rolled blanket on the pack, and a coil of snare line at the hip.
+    outline(mesh(capsule(0.06, 0.26), suitDark, chest, 0, 0.32, -0.2, 0, 0, Math.PI / 2), T);
+    mesh(geo('coil', () => new THREE.TorusGeometry(0.075, 0.022, 8, 18)), toon(0xf2e2a0), hips, 0.19, -0.02, 0.02, 0, Math.PI / 2, 0);
+  }
+  if (look.role === 'medic') {
+    // A red cross on the pack and on the chest.
+    const red = toon(0xd23a34);
+    for (const [z, s] of [[-0.25, 1], [0.156, 0.5]] as const) {
+      mesh(box(0.16 * s, 0.05 * s, 0.012, 0.004), red, chest, 0.07 * (1 - s) * 2, 0.15, z);
+      mesh(box(0.05 * s, 0.16 * s, 0.012, 0.004), red, chest, 0.07 * (1 - s) * 2, 0.15, z);
+    }
+  }
+  if (look.role === 'signaller') {
+    // A radio with a dish, and two aerials.
+    for (const s of [-1, 1]) mesh(geo('ant2', () => new THREE.CylinderGeometry(0.009, 0.009, 0.44, 5)), under, chest, s * 0.11, 0.46, -0.22, 0, 0, -s * 0.16);
+    outline(mesh(geo('dish', () => new THREE.SphereGeometry(0.11, 14, 8, 0, Math.PI * 2, 0, Math.PI / 2.6)), armor, chest, 0, 0.36, -0.27, -2.2, 0, 0), T);
+    mesh(ball(0.03), glow, chest, 0, 0.42, -0.31);
+  }
   if (look.role === 'marksman') mesh(box(0.42, 0.06, 0.06, 0.02), suitDark, chest, 0, 0.17, 0.02, 0, 0, -0.55); // sash
   // Head: a round helmet with the face showing through the front, and the face looking out.
   const neck = (rig.neck = joint(chest, 0, 0.3, 0.01));

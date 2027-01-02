@@ -20,6 +20,7 @@ import {
   pointsUsedBy,
   repairBuilding,
   reportAvailable,
+  scarToHeal,
   setJob,
   takeBackMessage,
   undoAt,
@@ -39,6 +40,20 @@ import {
   canTarget,
   canThrow,
   colonistMoveOpts,
+  giveOrder,
+  kitsLeft,
+  laySnare,
+  mend,
+  mendProblem,
+  mendTargets,
+  orderProblem,
+  pushFrom,
+  snareProblem,
+  snaresLeft,
+  snareTiles,
+  startingKits,
+  startingSnares,
+  stepNoise,
   deploy,
   endTurn,
   fire,
@@ -114,7 +129,7 @@ import {
   type Load,
 } from '../sim/combat';
 import { turningPoint } from '../sim/lesson';
-import { ADAPTATIONS, BUILDINGS, CARRY_DELAY, CARRY_SPEED, CARRY_WEAR, COSTS, DROPPABLE, HEARING, LAST_DROP, NOISE, PARTS, PART_ORDER, PATCH_USES, PERKS, REPAIR_HP, ROLES, RUN_DAMAGE, SCARS, SHIP_DELAY, SHOUT_TILES, SPECIES, WEAPONS, missionDef, partEffect } from '../sim/data';
+import { ADAPTATIONS, BUILDINGS, CARRY_DELAY, CARRY_SPEED, CARRY_WEAR, COSTS, CREW_SIZE, DROPPABLE, FIRST_CREW, HEARING, KIT_HP, KIT_THROW, LAST_DROP, ORDER_RANGE, PARTS, PART_ORDER, PATCH_USES, PERKS, PUSH, REPAIR_HP, ROLES, ROSTER, RUN_DAMAGE, SCARS, SHIP_DELAY, SHOUT_TILES, SPECIES, WEAPONS, missionDef, partEffect } from '../sim/data';
 import { CENTER, COLONY_RADIUS, adjacent, coverAgainst, inColony, samePos, sightBlocker, tileAt, touchesBuilding } from '../sim/map';
 import { DARES, dareState, daresFor, rewardText, takeDare } from '../sim/dares';
 import { chooseIntent, dissectionReport, nestSite } from '../sim/mind';
@@ -136,7 +151,7 @@ import { setVolume, sfx, unlockAudio } from './sound';
 import { Pad, type PadButton } from './pad';
 
 type Mode = 'title' | 'build' | 'deploy' | 'battle' | 'aftermath' | 'ending';
-type Aim = { kind: 'move' } | { kind: 'point' } | { kind: 'wall' } | { kind: 'shout' } | { kind: 'carry'; load: Load } | { kind: 'aim'; weapon: WeaponId } | { kind: 'throw'; weapon: WeaponId };
+type Aim = { kind: 'move' } | { kind: 'point' } | { kind: 'wall' } | { kind: 'snare' } | { kind: 'mend' } | { kind: 'order' } | { kind: 'shout' } | { kind: 'carry'; load: Load } | { kind: 'aim'; weapon: WeaponId } | { kind: 'throw'; weapon: WeaponId };
 type Tool = 'lowwall' | 'wall' | 'clear' | 'repair' | `drop:${BuildingKind}`;
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -370,8 +385,8 @@ export class App {
   }
 
   /** Set out a new campaign on a landing site, behind the title. */
-  private lay(seed: number, site: SiteId, remembers: boolean) {
-    this.c = newCampaign(seed, site, remembers);
+  private lay(seed: number, site: SiteId, remembers: boolean, crew = FIRST_CREW) {
+    this.c = newCampaign(seed, site, remembers, crew);
     this.c.help = this.settings.help;
     this.known.clear();
     this.mode = 'title';
@@ -392,7 +407,7 @@ export class App {
   showTitle() {
     const saved = readSave();
     /** Someone who has landed before is asked where; the first time, the valley is the place. */
-    const been = Object.keys(readLog()).length > 0;
+    const been = Object.keys(readLog().sites).length > 0;
     if (saved) tellIsland(doneIn(saved.campaign)); // what an earlier save shows
     const crew = this.c.colonists.map((col) => `<div class="crew-member"><canvas data-portrait="${col.id}"></canvas><b>${esc(col.name.split(' ')[0])}</b><span>${ROLES[col.role].name}</span></div>`).join('');
     this.modal(`
@@ -417,7 +432,7 @@ export class App {
 
   /** Where to land: three places, each played differently, and whether the world remembers. */
   private showSites(site: SiteId, remembers: boolean, saved: SaveFile | null) {
-    const log = readLog();
+    const log = readLog().sites;
     const again = (s: SiteId, r: boolean, act: string) => () => {
       sfx('cursor');
       const top = $('modal').querySelector('.mbox')?.scrollTop ?? 0;
@@ -438,18 +453,64 @@ export class App {
         return `<button class="site${site === id ? ' on' : ''}" aria-pressed="${site === id}" data-act="site-${id}"><canvas data-site="${id}"></canvas><b>${esc(s.name)}</b><span>${esc(s.blurb)}</span><span class="plays">${esc(s.plays)}</span>${been(id) ? `<em>${esc(been(id))}</em>` : ''}</button>`;
       }).join('')}</div>
       <button class="dare wide${remembers ? ' on' : ''}" aria-pressed="${remembers}" data-act="remember"><b>The world remembers</b><span>Harder. It has met people before: two of its answers to how you fight are there from the first mission.</span></button>
-      <div class="actions"><button class="btn" data-act="back">Back</button><button class="btn primary" data-act="go">Land</button></div>
+      <div class="actions"><button class="btn" data-act="back">Back</button><button class="btn primary" data-act="go">Choose the crew</button></div>
     `, {
       ...Object.fromEntries(SITE_ORDER.map((id) => [`site-${id}`, again(id, remembers, `site-${id}`)])),
       remember: again(site, !remembers, 'remember'),
       back: () => this.showTitle(),
+      go: () => this.showCrew(site, remembers, readLog().crew ?? FIRST_CREW, saved),
+    }, 'sitebox');
+    $('modal').querySelectorAll<HTMLCanvasElement>('canvas[data-site]').forEach((cv) => drawSite(cv, cv.dataset.site as SiteId));
+  }
+
+  /** Who lands: four of the eight on the ship, each with something only they can do. */
+  private showCrew(site: SiteId, remembers: boolean, crew: string[], saved: SaveFile | null) {
+    const home = readLog().home;
+    const four = crew.length === CREW_SIZE;
+    const roles = new Set(crew.map((id) => ROSTER.find((r) => r.id === id)!.role));
+    // What a crew goes without, said before they land and not after.
+    const without = [
+      crew.filter((id) => ROLES[ROSTER.find((r) => r.id === id)!.role].combat).length < 2 && 'Most of them are not trained to fight. This will be hard.',
+      !roles.has('engineer') && 'No engineer: no full walls, and fewer build points.',
+      !roles.has('xenobiologist') && 'No xenobiologist: no report on what the world will grow next.',
+      !roles.has('engineer') && !roles.has('rifleman') && 'No flamer and no grenades: a nest has to be burned by hand.',
+    ].filter((x): x is string => !!x);
+    const faces = newCampaign(this.c.seed, site, false, ROSTER.map((r) => r.id)).colonists;
+    const toggle = (id: string) => () => {
+      const top = $('modal').querySelector('.mbox')?.scrollTop ?? 0;
+      if (!crew.includes(id) && four) {
+        sfx('deny');
+        const say = $('modal').querySelector('.crew-say')!;
+        say.classList.add('warn');
+        say.textContent = 'Four is all the lander holds. Click one of the four to let them stay, then pick again.';
+        return;
+      }
+      sfx('cursor');
+      this.showCrew(site, remembers, crew.includes(id) ? crew.filter((x) => x !== id) : [...crew, id], saved);
+      this.keepPlace(`crew-${id}`, top);
+    };
+    this.modal(`
+      <h2>Who lands?</h2>
+      <p class="crew-say">${four ? 'These four. The others stay on the ship.' : `Choose ${CREW_SIZE - crew.length} more.`}</p>
+      <div class="crewpick">${ROSTER.map((r) => {
+        const on = crew.includes(r.id);
+        const d = ROLES[r.role];
+        const n = home[r.id] ?? 0;
+        return `<button class="site${on ? ' on' : ''}" aria-pressed="${on}" data-act="crew-${r.id}"><canvas data-portrait="${r.id}"></canvas><span class="who"><b>${esc(r.name)}</b><i>${d.name}</i></span><span>${esc(d.blurb)}</span><span class="plays">${d.hp} health · ${d.weapons.filter((w) => w !== 'knife').map((w) => WEAPONS[w].name.toLowerCase()).join(', ')}</span>${n ? `<em>Home ${n === 1 ? 'once' : `${n} times`}.</em>` : ''}</button>`;
+      }).join('')}</div>
+      <p class="without">${four ? without.map(esc).join('<br>') : ''}</p>
+      <div class="actions"><button class="btn" data-act="back">Back</button><button class="btn primary" data-act="go"${four ? '' : ' disabled'}>Land</button></div>
+    `, {
+      ...Object.fromEntries(ROSTER.map((r) => [`crew-${r.id}`, toggle(r.id)])),
+      back: () => this.showSites(site, remembers, saved),
       go: () => {
-        this.lay(this.c.seed, site, remembers);
-        logLanding(site);
+        if (!four) return;
+        this.lay(this.c.seed, site, remembers, crew);
+        logLanding(site, crew);
         this.enterBuild();
       },
     }, 'sitebox');
-    $('modal').querySelectorAll<HTMLCanvasElement>('canvas[data-site]').forEach((cv) => drawSite(cv, cv.dataset.site as SiteId));
+    $('modal').querySelectorAll<HTMLCanvasElement>('canvas[data-portrait]').forEach((cv) => drawPortrait(cv, faces.find((x) => x.id === cv.dataset.portrait)!));
   }
 
   /** After a dialog has been drawn anew because something in it was picked: the same scroll, and the same button in hand. */
@@ -845,7 +906,7 @@ export class App {
     const all = aboard === c.colonists.length;
     const dared = c.history.filter((h) => h.dare);
     const kept = dared.filter((h) => h.dare!.kept).map((h) => DARES[h.dare!.id].name);
-    if (won) logWin(siteOf(c).id, !!c.remembers, kept.length);
+    if (won) logWin(siteOf(c).id, !!c.remembers, kept.length, c.colonists.filter((x) => x.status === 'active').map((x) => x.id));
     const title = won ? (all ? 'All four of you go home.' : `${aboard === 1 ? 'One' : aboard === 2 ? 'Two' : 'Three'} of you ${aboard === 1 ? 'goes' : 'go'} home.`)
       : result === 'stranded' ? 'The ship flies on.' : 'The colony fell.';
     const behind = c.colonists.filter((x) => x.status === 'left').map((x) => x.name.split(' ')[0]);
@@ -1155,6 +1216,21 @@ export class App {
       if (why) return this.toast(`${why} Esc or right-click to stop.`);
       return void this.run(raiseWall(this.c, this.selected, t));
     }
+    if (this.aim.kind === 'snare' && this.selected) {
+      const why = snareProblem(this.c, this.selected, t);
+      if (why) return this.toast(`${why} Esc or right-click to stop.`);
+      return void this.run(laySnare(this.c, this.selected, t));
+    }
+    if ((this.aim.kind === 'mend' || this.aim.kind === 'order') && this.selected) {
+      const mending = this.aim.kind === 'mend';
+      const why = unit ? (mending ? mendProblem : orderProblem)(this.c, this.selected, unit.colonistId) : 'Click a colonist on a green tile.';
+      if (why) return this.toast(`${why} Esc or right-click to stop.`);
+      if (mending) return void this.run(mend(this.c, this.selected, unit!.colonistId));
+      // Whoever has been given the action is next.
+      const from = this.selected;
+      this.select(unit!.colonistId);
+      return void this.run(giveOrder(this.c, from, unit!.colonistId));
+    }
     if (this.aim.kind === 'shout' && this.selected) {
       if (unit?.colonistId === this.selected) return this.doShout();
       // Walk there first, and be ready to shout.
@@ -1318,6 +1394,9 @@ export class App {
       else if (this.target) html = ''; // The target panel says what to do and covers this spot.
       else if (this.aim.kind === 'point') html = `Click a creature: until the turn ends everyone has +20 to hit it, and its plates or shell do not help it. <b>Esc</b> or right-click to cancel.`;
       else if (this.aim.kind === 'wall') html = `Click a <b>green</b> tile next to ${who} for a low wall. It costs <b>1 store</b> (${this.c.stores} left) and ends ${who}'s turn. <b>Esc</b> to cancel.`;
+      else if (this.aim.kind === 'snare') html = `Click a <b>green</b> tile next to ${who} for a snare. The first creature on foot to step on it is held for a turn. It is silent, and your own people step over it. <b>Esc</b> to cancel.`;
+      else if (this.aim.kind === 'mend') html = `Click whoever needs a dressing, on a <b>green</b> tile: +${KIT_HP} health. <b>Esc</b> to cancel.`;
+      else if (this.aim.kind === 'order') html = `Click whoever should act again, on a <b>green</b> tile: one more action, even after a shot.${col && hasPerk(col, 'quick_call') ? '' : ` It ends ${who}'s turn.`} <b>Esc</b> to cancel.`;
       else if (this.aim.kind === 'shout' && u) html = `If ${who} shouts here, it runs down the <b class="soon">orange</b> instead. Best with a rock or a wall between you. ${u.actions === 2 ? 'Point at a blue tile to see it from there. ' : ''}Click <b>${who}</b> to shout.`;
       else if (this.aim.kind === 'carry') html = this.carryHint(who);
       else if (this.aim.kind === 'throw') html = `${b.nest ? `On the nest, this counts for <b>${nestHeat(this.aim.weapon)} fire${nestHeat(this.aim.weapon) === 1 ? '' : 's'}</b>. ` : ''}Click a tile within ${col ? weaponRange(col, this.aim.weapon) : WEAPONS[this.aim.weapon].range} tiles to throw. <b>Esc</b> or right-click to cancel.`;
@@ -1691,7 +1770,20 @@ export class App {
         this.play('drop');
         break;
       case 'wall':
+      case 'snare':
         this.play('place');
+        break;
+      case 'push':
+        this.play(e.end ? 'blast' : 'move', 0.05);
+        break;
+      case 'snared':
+        this.play('bite');
+        break;
+      case 'mend':
+        this.play('cargo', e.thrown ? 0.4 : 0);
+        break;
+      case 'order':
+        this.play('turn');
         break;
       case 'rise':
         this.play('arrive');
@@ -2486,7 +2578,7 @@ export class App {
       out.push({
         name: def.name,
         icon: w,
-        sub: def.area ? `${def.category}, lands on a tile, no roll, ${charges ?? 0} left` : def.melee ? `${def.category}, adjacent only` : `${def.category}, range ${def.range}`,
+        sub: def.area ? `${def.category}, lands on a tile, no roll, ${charges ?? 0} left` : def.melee ? `${def.category}, adjacent only` : `${def.category}, range ${def.range}${w === 'shotgun' ? `. Within 3 tiles a hit throws it ${hasPerk(col, 'hard_push') ? PUSH.hard : PUSH.tiles} tiles back; against a wall or over an edge it hurts more` : ''}`,
         ...off(noShot || (def.area && (charges ?? 0) <= 0 ? `No ${def.name.toLowerCase()} left for this mission.` : '')),
         active,
         count: def.area ? charges ?? 0 : undefined,
@@ -2513,7 +2605,7 @@ export class App {
     out.push({
       name: 'Overwatch',
       icon: 'overwatch',
-      sub: 'Keep watch: during the world\'s turn, shoot the first creature that moves into sight (a little less accurate, −15, except at flyers).',
+      sub: `Keep watch: during the world's turn, shoot the first creature that moves into sight (a little less accurate, −15, except at flyers).${st.weapons.includes('shotgun') ? ' With the shotgun, the first that comes within 3 tiles: a hit throws it back, and ends its walk.' : ''}`,
       ...off(noShot || (st.weapons.every((w) => WEAPONS[w].area || WEAPONS[w].melee) ? `${who} has no gun they can use.` : '')),
       active: u.overwatch,
       run: () => void this.run(overwatch(this.c, u.colonistId)),
@@ -2558,6 +2650,46 @@ export class App {
         ...off(wait),
         active: false,
         run: () => void this.run(stabilize(this.c, u.colonistId, hurt.colonistId)),
+      });
+    }
+    /** A button that waits for a click on the map, and is put away when pressed again. */
+    const pick = (kind: 'snare' | 'mend' | 'order') => () => {
+      this.target = null;
+      this.aim = this.aim.kind === kind ? { kind: 'move' } : { kind };
+      this.renderAll();
+    };
+    if (startingSnares(col)) {
+      out.push({
+        name: 'Snare',
+        icon: 'snare',
+        sub: `Lay a snare on a tile next to ${who}, without a sound. The first creature on foot to step on it stops there, and cannot walk in its next turn. A Thornback on the run falls, and lies stunned. 1 action.`,
+        ...off(wait || (snareProblem(this.c, u.colonistId) ?? '')),
+        active: this.aim.kind === 'snare',
+        count: snaresLeft(this.c, u.colonistId),
+        run: pick('snare'),
+      });
+    }
+    if (startingKits(col)) {
+      const able = mendTargets(this.c, u.colonistId);
+      out.push({
+        name: 'Dressing',
+        icon: 'mend',
+        sub: `+${KIT_HP} health for ${who}, or for someone ${hasPerk(col, 'throw_kit') ? `within ${KIT_THROW} tiles; someone who is down stops bleeding` : 'on a tile next to them'}. 1 action.`,
+        ...off(wait || (mendProblem(this.c, u.colonistId) ?? '')),
+        active: this.aim.kind === 'mend',
+        count: kitsLeft(this.c, u.colonistId),
+        // With only one person it can be for, there is nothing to choose.
+        run: able.length === 1 ? () => void this.run(mend(this.c, u.colonistId, able[0].colonistId)) : pick('mend'),
+      });
+    }
+    if (col.role === 'signaller' && !col.retired) {
+      out.push({
+        name: 'Order',
+        icon: 'order',
+        sub: `Call to someone within ${ORDER_RANGE} tiles: they get one more action, even if they have shot. ${hasPerk(col, 'quick_call') ? '1 action' : `Ends ${who}'s turn`}, once a turn, and it is as loud as a shot.`,
+        ...off(wait || (orderProblem(this.c, u.colonistId) ?? '')),
+        active: this.aim.kind === 'order',
+        run: pick('order'),
       });
     }
     if (hasPerk(col, 'point_out')) {
@@ -2644,7 +2776,7 @@ export class App {
     const noPts = (need: number) => (left < need ? `Needs ${pts(need)}; ${left} left. Builders make build points: set more jobs to Build.` : '');
     const out: ReturnType<App['buildTools']> = [
       { tool: 'lowwall', name: 'Low wall', icon: 'lowwall', cost: st(COSTS.lowwall.stores), sub: `Half cover, can be vaulted. Costs ${pts(COSTS.lowwall.bp)} and ${st(COSTS.lowwall.stores)}. Drag to paint; click again to undo.`, disabled: false, why: have < COSTS.lowwall.stores ? short(COSTS.lowwall.stores) : noPts(COSTS.lowwall.bp) },
-      { tool: 'wall', name: 'Full wall', icon: 'wall', cost: st(COSTS.wall.stores), sub: `Full cover, blocks movement and sight; a colonist right behind it leans out to shoot. Costs ${pts(COSTS.wall.bp)} and ${st(COSTS.wall.stores)}.`, disabled: !ws, why: !ws ? 'Needs a workshop, with the engineer\'s job set to Staff workshop.' : have < COSTS.wall.stores ? short(COSTS.wall.stores) : noPts(COSTS.wall.bp) },
+      { tool: 'wall', name: 'Full wall', icon: 'wall', cost: st(COSTS.wall.stores), sub: `Full cover, blocks movement and sight; a colonist right behind it leans out to shoot. Costs ${pts(COSTS.wall.bp)} and ${st(COSTS.wall.stores)}.`, disabled: !ws, why: !ws ? (c.colonists.some((x) => x.role === 'engineer' && x.status === 'active') ? 'Needs a workshop, with the engineer\'s job set to Staff workshop.' : 'Needs a workshop and an engineer, and you have no engineer.') : have < COSTS.wall.stores ? short(COSTS.wall.stores) : noPts(COSTS.wall.bp) },
       { tool: 'clear', name: 'Clear thorn', icon: 'clear', cost: 'free', sub: `Cut back the world's growth. Costs ${pts(COSTS.clear.bp)}, no stores.`, disabled: !!noPts(COSTS.clear.bp), why: noPts(COSTS.clear.bp) },
       { tool: 'repair', name: 'Repair', icon: 'repair', cost: st(COSTS.repair.stores), sub: `Click a building: +${REPAIR_HP} HP for ${pts(COSTS.repair.bp)} and ${st(COSTS.repair.stores)}.`, disabled: have < COSTS.repair.stores || left < COSTS.repair.bp, why: have < COSTS.repair.stores ? short(COSTS.repair.stores) : noPts(COSTS.repair.bp) },
     ];
@@ -2657,7 +2789,7 @@ export class App {
         name: capitalize(def.name.replace('Xeno ', '')),
         icon: kind,
         cost: exists ? 'dropped' : def.cost ? st(def.cost) : 'free',
-        sub: `${def.gives}${def.needs ? ` Needs a ${ROLES[def.needs].name.toLowerCase()}.` : ''} ${def.cost ? `Costs ${st(def.cost)}, no build points.` : 'Free.'} Irreversible.`,
+        sub: `${def.gives}${def.needs ? ` Needs ${def.needs === 'engineer' ? 'an' : 'a'} ${ROLES[def.needs].name.toLowerCase()}${c.colonists.some((x) => x.role === def.needs && x.status === 'active') ? '' : ', <b>and you have none</b>'}.` : ''} ${def.cost ? `Costs ${st(def.cost)}, no build points.` : 'Free.'} Irreversible.`,
         disabled: !!why,
         why,
       });
@@ -2770,7 +2902,7 @@ export class App {
     if (!weapons.includes(this.targetWeapon)) this.targetWeapon = weapons[0];
     const w = this.targetWeapon;
     const sp = SPECIES[k.species];
-    const flags = [k.slowed ? 'slowed' : '', k.blinded > 0 ? 'blind' : '', k.burning ? 'burning' : '', k.marked ? 'pointed out' : '', k.kneeling ? 'heart open' : '', k.run ? 'about to run' : '', k.stunned ? 'stunned' : '', k.carrying ? 'carrying someone' : ''].filter(Boolean).join(', ');
+    const flags = [k.slowed ? 'slowed' : '', k.blinded > 0 ? 'blind' : '', k.burning ? 'burning' : '', k.marked ? 'pointed out' : '', k.kneeling ? 'heart open' : '', k.run ? 'about to run' : '', k.stunned ? 'stunned' : '', k.held ? 'snared' : '', k.carrying ? 'carrying someone' : ''].filter(Boolean).join(', ');
     const parts = PART_ORDER.map((part, i) => {
       const bd = shotBreakdown(this.c, this.selected!, w, k.id, part);
       // Say when a hit is enough to kill, not only for the head: a torso hit often is.
@@ -2861,8 +2993,10 @@ export class App {
       { value: 'rest', label: `${JOB_LABEL.rest} (+2)` },
     ];
     for (const b of c.buildings) {
-      if (b.destroyed || (b.kind !== 'lab' && b.kind !== 'workshop')) continue;
-      out.push({ value: `staff:${b.id}`, label: `Staff ${BUILDINGS[b.kind].name.toLowerCase()}` });
+      if (b.destroyed) continue;
+      if (b.kind === 'lab' || b.kind === 'workshop') out.push({ value: `staff:${b.id}`, label: `Staff ${BUILDINGS[b.kind].name.toLowerCase()}` });
+      const old = b.kind === 'infirmary' && col.role === 'medic' ? scarToHeal(c) : null;
+      if (old) out.push({ value: `staff:${b.id}`, label: `Infirmary: heal ${old.who.name.split(' ')[0]}'s ${SCARS[old.scar].name.toLowerCase()}` });
     }
     if (canTrain(col)) {
       for (const r of Object.keys(ROLES) as RoleId[]) if (r !== col.role) out.push({ value: `train:${r}`, label: `Retrain: ${ROLES[r].name.toLowerCase()}` });
@@ -2967,7 +3101,7 @@ export class App {
           o.targets = liveCreatures(b).filter((k) => !k.burrowed && this.weaponsFor(k.id).length > 0).map((k) => k.pos);
           if (h && (r.walk.some((p) => samePos(p, h)) || r.dash.some((p) => samePos(p, h)))) {
             const st = unitStats(c.colonists.find((x) => x.id === u.colonistId)!);
-            o.path = pathTo(reach(c.map, u.pos, st.mobility * 2, colonistMoveOpts(b)), h);
+            o.path = pathTo(reach(c.map, u.pos, st.mobility * 2, colonistMoveOpts(b, c.colonists.find((x) => x.id === u.colonistId))), h);
             o.cover = h;
             // From there: which enemies could this colonist shoot, how well, and would they be flanked?
             // Moving costs one action, dashing both; a shot needs one left after the move.
@@ -2985,6 +3119,13 @@ export class App {
         } else if (this.aim.kind === 'wall') {
           o.zone = wallTiles(c, u.colonistId);
           if (this.hover && adjacent(this.hover, u.pos)) o.preview = { tiles: [this.hover], valid: wallProblem(c, u.colonistId, this.hover) === null };
+        } else if (this.aim.kind === 'snare') {
+          o.zone = snareTiles(c, u.colonistId);
+          if (this.hover && adjacent(this.hover, u.pos)) o.preview = { tiles: [this.hover], valid: snareProblem(c, u.colonistId, this.hover) === null };
+        } else if (this.aim.kind === 'mend') {
+          o.zone = mendTargets(c, u.colonistId).map((t) => t.pos);
+        } else if (this.aim.kind === 'order') {
+          o.zone = b.units.filter((t) => !orderProblem(c, u.colonistId, t.colonistId)).map((t) => t.pos);
         } else if (this.aim.kind === 'shout') {
           // Where they would run if this colonist shouted from here, or from the tile pointed at.
           const walk = u.actions === 2 ? moveRange(c, u.colonistId).walk : [];
@@ -3015,6 +3156,9 @@ export class App {
       if (this.target) {
         const k = b.creatures.find((x) => x.id === this.target);
         if (k) o.targets = [k.pos];
+        // Where a shotgun would throw it.
+        const push = k && u && this.targetWeapon ? pushFrom(c, u.colonistId, this.targetWeapon, k) : null;
+        if (push && !samePos(push.to, k!.pos)) o.preview = { tiles: [push.to], valid: true };
       }
     }
     this.scene.setOverlay(c, o);
@@ -3074,6 +3218,7 @@ export class App {
     const u = b.units.find((x) => x.colonistId === this.selected && !x.downed && !x.carriedBy);
     if (k.carrying) out.push(`<div class="bad">It has ${esc(this.c.colonists.find((x) => x.id === k.carrying)!.name.split(' ')[0])}.</div>`);
     if (k.run) out.push(runBlocked(this.c, k) ? '<div class="good">It is about to run into a wall. It will lie stunned for a turn, plates open.</div>' : '<div class="bad">It is about to run down the red. A hit in the legs breaks its run for good, a low wall in the red stuns it, and a shout turns it.</div>');
+    if (k.held) out.push('<div class="good">Snared: it cannot walk until its next turn is over. It still bites whoever is next to it.</div>');
     if (k.stunned) out.push('<div class="good">Stunned: it loses its next turn, and its plates hang open.</div>');
     if (k.species === 'thornback' && u && !k.stunned) out.push(plated(k, u.pos) ? '<div class="bad">Its plates face this colonist: only the legs are soft from here.</div>' : '<div class="good">Its plates do not cover it from here: full damage.</div>');
     if (k.species === 'rootcrawler') out.push(shelled(k) ? '<div class="bad">Its shell is closed. Grenades and fire get under it.</div>' : '<div class="good">Its shell does not help it now: full damage.</div>');
@@ -3164,7 +3309,7 @@ export class App {
           else if (this.bites.some((x) => x.id === u.colonistId)) bits.push(`<div class="good">No one can bite ${name} here.</div>`);
           const ears = liveCreatures(b).filter((k) => k.burrowed);
           if (ears.length) {
-            const n = ears.filter((k) => hears(c, k, { id: u.colonistId, pos: h, noise: dash ? NOISE.run : NOISE.step })?.colonistId === u.colonistId).length;
+            const n = ears.filter((k) => hears(c, k, { id: u.colonistId, pos: h, noise: stepNoise(c.colonists.find((x) => x.id === u.colonistId)!, dash) })?.colonistId === u.colonistId).length;
             const who = esc(c.colonists.find((q) => q.id === u.colonistId)!.name.split(' ')[0]);
             bits.push(`<div>${dash ? 'Running is loud' : 'Walking is heard'}: ${n === 0 ? `nothing underground would follow ${who} here` : ears.length === 1 ? `what digs would follow ${who} here` : `${n} of the ${ears.length} underground would follow ${who} here`}.</div>`);
           }

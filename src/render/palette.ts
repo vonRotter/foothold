@@ -39,6 +39,10 @@ export const PAL = {
   marksman: 0x4aa3d8,
   engineer: 0xe0c22e,
   xenobiologist: 0x7bd88f,
+  breacher: 0xd8503f,
+  pathfinder: 0x9a8f3c,
+  medic: 0xf0ece2,
+  signaller: 0x9d7be0,
   retired: 0x8a8a8a,
   skin: 0xcfc6b8,
 

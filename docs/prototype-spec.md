@@ -104,6 +104,19 @@ chance = aim + range + body part + cover + height + adaptations (+ overwatch)
 | Marksman | 5 | 76 | Long rifle (heavy), pistol, knife |
 | Engineer | 6 | 58 | Pistol, flamer (2, heavy), knife |
 | Xenobiologist | 4 | 48 | Pistol, knife |
+| Breacher | 8 | 72 | Shotgun, knife |
+| Pathfinder | 6 | 66 | Carbine, knife |
+| Medic | 5 | 52 | Pistol, knife |
+| Signaller | 5 | 56 | Pistol, knife |
+
+**Who lands.** The first campaign in the valley is played with the first four, and teaches the game. When the player chooses where to land, they also choose who: four of the eight. The screen says what a crew goes without (no engineer: no full walls; no xenobiologist: no reports; no flamer or grenades), remembers the last crew, and shows how often each of them has come home. Dares that the crew cannot do are not offered.
+
+What only the other four can do (numbers in `src/sim/data.ts`):
+
+- **Breacher:** a shotgun hit within 3 tiles throws the creature 2 tiles straight back. Against a wall, a rock, a building, or higher ground it takes 1 more damage; over a drop of two levels, 2 more. Thornbacks and the Hill are too heavy. On Overwatch the shotgun waits until something is that close, and a hit ends its walk. Where it would land is shown before the shot.
+- **Pathfinder:** not heard walking or running, and not slowed by thorn. Three snares a mission, one action each, silent, on a tile beside them. The first creature on foot to step on one stops there and cannot walk in its next turn; it still bites. A running Thornback falls and is stunned. Skimmers, diggers, and the Hill are not caught.
+- **Medic:** three dressings a mission, one action, +3 HP for themselves or someone beside them. Staffing the infirmary between missions heals one scar: the newest of whoever has the most.
+- **Signaller:** an order gives someone within 10 tiles one more action, even after a shot. It ends the Signaller's turn, is as loud as a shot, and can be given once a turn. With a Signaller along, the way in of a later wave is known 3 turns ahead instead of 1.
 
 ### Species (fixed tactical rules)
 
@@ -164,7 +177,11 @@ After each mission survived, one colonist learns one of two things, in the order
 | Rifleman | Double watch: on Overwatch, shoots at two creatures | Full belt: three grenades instead of one |
 | Marksman | Shoot and move: a shot costs one action and does not end the turn, still one shot a turn | Steady hands: +20 in a turn without moving first, and on Overwatch |
 | Engineer | Big tank: the flamer works five times, and reaches 2 tiles further | Quick repair: twice a mission, mend 4 of a building's health in battle |
-| Xenobiologist | Field medic: Stabilise puts someone back on their feet with 3 HP, once each per mission | Point out: until the turn ends, everyone has +20 against one creature, and its plates do not help it |
+| Xenobiologist | On your feet: Stabilise puts someone back on their feet with 3 HP, once each per mission | Point out: until the turn ends, everyone has +20 against one creature, and its plates do not help it |
+| Breacher | Both barrels: the shotgun costs one action, and can be fired twice a turn | Hard push: throws 4 tiles instead of 2, and breaks a Thornback's run |
+| Pathfinder | Long line: six snares instead of three | Ambush: +2 damage to anything slowed, snared, stunned, or blind |
+| Medic | Full bag: six dressings instead of three | Good arm: throws a dressing up to 6 tiles, also to someone who is down |
+| Signaller | Quick call: an order costs one action and does not end the turn | Long ears: every later way in is known from the start of a mission |
 | Everyone | Thick skin: 2 more HP | Know the ground: 1 tile further with each move |
 
 ### Help
@@ -445,6 +462,23 @@ Whole campaigns, 16 seeds each, the careful bot (`SITE=island SEEDS=16 npm run p
 (Held / played is from the runs with the beacon far away, from before walls and shouts in battle.) With and without those two, 30 seeds each, the average bot holds mission 3 in 23 against 21 of 27 on the island, and in 24 against 16 of 29 in the thicket; the careful one in 28 of 29 against 29 of 29, and 25 of 26 against 23 of 26. Later missions move by up to three campaigns either way, which is within what chance can do. The first island had fords 3 tiles wide, and the bot held mission 5 there in 3 of 19 when the nest was north or south; with wider fords, in 14 of 19.
 
 With the new answers of missions 5 and 6 (16 seeds, beacon near the middle), the careful bot holds mission 5 in 12 of 16 and mission 6 in 7 of 13 on the island and wins 7 campaigns; in the thicket 11 of 13, 11 of 11, and 11. Without them it wins 0 and 5. The average bot wins 3 and 5.
+
+### Crews
+
+Whole campaigns, 12 seeds each, the careful bot (`CREW=okafor,brandt,watanabe,abrams SEEDS=12 npm run probe -- -t onecrew`). The bot lays few snares and never pushes anything off a cliff on purpose, so it undersells the Breacher and the Pathfinder. With 12 seeds, two or three campaigns either way are chance.
+
+| Crew | Won | Missions held |
+|---|---|---|
+| Rifleman, marksman, engineer, xenobiologist (the first four) | 10 | 96% |
+| Rifleman, marksman, breacher, pathfinder | 11 | 97% |
+| Rifleman, marksman, breacher, signaller | 9 | 93% |
+| Rifleman, engineer, xenobiologist, pathfinder | 9 | 90% |
+| Rifleman, breacher, medic, signaller | 8 | 88% |
+| Engineer, breacher, pathfinder, signaller | 5 | 83% |
+| Breacher, pathfinder, medic, signaller | 1 | 71% |
+| Engineer, xenobiologist, medic, signaller | 1 | 59% |
+
+Few guns make a hard campaign. That is meant, and the screen says so when fewer than two of the four are trained to fight.
 
 ### Dares
 

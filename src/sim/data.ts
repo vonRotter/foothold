@@ -97,7 +97,7 @@ export const ROLES: Record<RoleId, RoleDef> = {
     id: 'pathfinder',
     name: 'Pathfinder',
     combat: true,
-    hp: 5,
+    hp: 6,
     aim: 66,
     mobility: 7,
     weapons: ['carbine', 'knife'],
@@ -166,8 +166,8 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
     rangeMod: (d) => (d <= 3 ? 10 : -10 * (d - 3)),
   },
   carbine: {
-    id: 'carbine', name: 'Carbine', category: 'ballistic', damage: 2, range: 11, area: false, radius: 0, melee: false, heavy: false,
-    rangeMod: (d) => (d > 7 ? -4 * (d - 7) : 5),
+    id: 'carbine', name: 'Carbine', category: 'ballistic', damage: 3, range: 10, area: false, radius: 0, melee: false, heavy: false,
+    rangeMod: (d) => (d > 6 ? -4 * (d - 6) : 5),
   },
   grenade: {
     id: 'grenade', name: 'Grenade', category: 'explosive', damage: 3, range: 8, area: true, radius: 1, melee: false, heavy: false,
@@ -546,12 +546,12 @@ export const FIRST_CREW = ROSTER.slice(0, CREW_SIZE).map((r) => r.id);
 /** The Breacher's push: how near it has to be, how many tiles it throws something, and what it costs to meet a wall, or fall. */
 export const PUSH = { reach: 3.5, tiles: 2, hard: 4, slam: 1, fall: 2 };
 /** The Pathfinder's snares for a mission, and what hitting something caught or hurt in its walk adds. */
-export const SNARES = 2;
-export const LONG_LINE = 4;
+export const SNARES = 3;
+export const LONG_LINE = 6;
 export const AMBUSH_DAMAGE = 2;
 /** The Medic's dressings for a mission, what one gives, and how far one can be thrown. */
-export const KITS = 2;
-export const FULL_BAG = 4;
+export const KITS = 3;
+export const FULL_BAG = 6;
 export const KIT_HP = 3;
 export const KIT_THROW = 6;
 /** How far the Signaller's order carries, and how many turns ahead they hear where a wave comes from. */
@@ -720,9 +720,9 @@ export const PERKS: Record<PerkId, PerkDef> = {
   point_out: { id: 'point_out', role: 'xenobiologist', name: 'Point out', effect: 'New action: point at a creature. Until the turn ends, everyone has +20 to hit it, and its plates or shell do not help it.' },
   both_barrels: { id: 'both_barrels', role: 'breacher', name: 'Both barrels', effect: 'The shotgun costs one action, and can be fired twice a turn.' },
   hard_push: { id: 'hard_push', role: 'breacher', name: 'Hard push', effect: 'The shotgun throws creatures 4 tiles instead of 2, and breaks a Thornback\'s run.' },
-  long_line: { id: 'long_line', role: 'pathfinder', name: 'Long line', effect: 'Carries four snares instead of two.' },
+  long_line: { id: 'long_line', role: 'pathfinder', name: 'Long line', effect: 'Carries six snares instead of three.' },
   ambush: { id: 'ambush', role: 'pathfinder', name: 'Ambush', effect: '+2 damage to anything slowed, snared, stunned, or blind.' },
-  full_bag: { id: 'full_bag', role: 'medic', name: 'Full bag', effect: 'Carries four dressings instead of two.' },
+  full_bag: { id: 'full_bag', role: 'medic', name: 'Full bag', effect: 'Carries six dressings instead of three.' },
   throw_kit: { id: 'throw_kit', role: 'medic', name: 'Good arm', effect: 'Throws a dressing up to 6 tiles. One that lands by someone who is down stops the bleeding.' },
   quick_call: { id: 'quick_call', role: 'signaller', name: 'Quick call', effect: 'An order costs one action and does not end the turn. Still one a turn.' },
   long_ears: { id: 'long_ears', role: 'signaller', name: 'Long ears', effect: 'Hears from the start of a mission where every later wave comes from.' },

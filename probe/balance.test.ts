@@ -59,7 +59,7 @@ function run(name: string, bot: Bot, between: (c: Campaign) => void, perk: (seed
   }
   if (brief) {
     const all = (r: Record<number, number>) => MISSIONS.reduce((n, m) => n + (r[m] ?? 0), 0);
-    console.log(`${name.padEnd(44)} won ${String(end.won).padStart(3)}/${SEEDS}  missions held ${((100 * all(held)) / all(played)).toFixed(0)}%  dead ${(dead / SEEDS).toFixed(2)}  snares ${(tally.snares / SEEDS).toFixed(1)} mends ${(tally.mends / SEEDS).toFixed(1)} orders ${(tally.orders / SEEDS).toFixed(1)}`);
+    console.log(`${name.padEnd(44)} won ${String(end.won).padStart(3)}/${SEEDS}  held ${((100 * all(held)) / all(played)).toFixed(0)}% (${MISSIONS.map((m) => `${held[m] ?? 0}/${played[m] ?? 0}`).join(' ')})  dead ${(dead / SEEDS).toFixed(2)}  snares ${(tally.snares / SEEDS).toFixed(1)} mends ${(tally.mends / SEEDS).toFixed(1)} orders ${(tally.orders / SEEDS).toFixed(1)}`);
     return;
   }
   console.log(`\n${name} (${SEEDS} seeds)`);
@@ -162,6 +162,9 @@ describe('probe', () => {
       run(name(crew), sensible(), carefulBuild, undefined, true, crew, true);
     });
   });
+
+  /** CREW=okafor,brandt,watanabe,abrams npm run probe -- -t onecrew */
+  it('onecrew', () => run(CREW.map((id) => ROSTER.find((r) => r.id === id)!.role).join(' '), sensible(), carefulBuild, undefined, true, CREW, true));
 
   it('missions', () => {
     console.log(`\nEach mission on its own, played three ways (${SEEDS} seeds; a colony without losses, that has learned one thing after each mission before)`);

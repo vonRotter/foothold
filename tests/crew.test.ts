@@ -171,7 +171,7 @@ describe('The Pathfinder', () => {
     expect(unit(c, 'brandt').noise).toBe(NOISE.step);
   });
 
-  it('lays two snares, quietly, on open ground beside them', () => {
+  it('lays three snares, quietly, on open ground beside them', () => {
     const c = at(2);
     alone(c, 'grazer', { x: 30, y: 10 });
     const u = put(c, 'rahimi', { x: 18, y: 18 });
@@ -181,6 +181,7 @@ describe('The Pathfinder', () => {
     expect(C.laySnare(c, 'rahimi', { x: 18, y: 17 })).toBeTruthy();
     expect(u.noise ?? 0).toBe(0);
     u.actions = 2;
+    expect(C.laySnare(c, 'rahimi', { x: 17, y: 17 })).toBeTruthy();
     expect(C.snareProblem(c, 'rahimi')).toMatch(/no snares left/);
     expect(C.snareProblem(c, 'brandt')).toMatch(/no snares left/);
   });
@@ -244,7 +245,7 @@ describe('The Pathfinder', () => {
 });
 
 describe('The Medic', () => {
-  it('dresses the wounds of whoever stands next to them, twice a mission', () => {
+  it('dresses the wounds of whoever stands next to them, three times a mission', () => {
     const c = at(2);
     alone(c, 'grazer', { x: 30, y: 10 });
     const u = put(c, 'watanabe', { x: 18, y: 18 });
@@ -259,6 +260,7 @@ describe('The Medic', () => {
     C.mend(c, 'watanabe', 'watanabe');
     expect(who(c, 'watanabe').hp).toBe(5);
     u.actions = 2;
+    expect(C.mend(c, 'watanabe', 'brandt')).toBeTruthy();
     expect(C.mendProblem(c, 'watanabe', 'brandt')).toMatch(/no dressings/);
   });
 

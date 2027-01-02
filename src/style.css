@@ -314,6 +314,15 @@ kbd { font: 12px var(--mono); color: var(--muted); }
 .site:hover, .site:focus-visible { border-color: var(--colony); outline: none; }
 .site.on { border-color: var(--colony); background: rgba(224, 122, 46, 0.16); box-shadow: 0 0 0 2px var(--colony); }
 .site.on canvas { opacity: 1; }
+.crewpick { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin: 10px 0 8px; }
+.crewpick .site canvas { width: 64px; height: 64px; aspect-ratio: auto; }
+.crewpick .who { color: var(--text); }
+.crewpick .who b { display: block; }
+.crewpick .who i { font-style: normal; color: var(--colony); font-size: 14px; }
+.crew-say { color: var(--muted); }
+.crew-say.warn { color: var(--text); font-weight: 600; }
+.without { min-height: 1.35em; color: var(--muted); margin: 0 0 8px; }
+@media (max-width: 760px) { .crewpick { grid-template-columns: repeat(2, 1fr); } }
 @media (max-width: 700px) { .sites { grid-template-columns: 1fr; } .site canvas { max-width: 180px; } }
 .dare-row { margin-top: 4px; border-top: 1px solid var(--line); padding-top: 4px; }
 .dare-row.kept b { color: var(--good); }

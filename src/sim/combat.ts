@@ -876,7 +876,7 @@ export function shotBreakdown(c: Campaign, id: string, weapon: WeaponId, targetI
   const { damage, effect } = previewDamage(c, w.id, part, k, at);
   const more = damage < 99 && hasPerk(col, 'ambush') && (k.slowed || k.held || k.stunned || k.blinded > 0) ? AMBUSH_DAMAGE : 0;
   const push = pushFrom(c, id, weapon, k, at);
-  return { chance, parts, damage: damage + more, effect: [effect, more ? 'ambush' : '', push && damage < 99 && !effect.startsWith('breaks') ? PUSHED[push.end ?? 'free'] : ''].filter(Boolean).join(', ') };
+  return { chance, parts, damage: damage + more, effect: [effect, more ? 'ambush' : '', push && damage + more < k.hp && !effect.startsWith('breaks') ? PUSHED[push.end ?? 'free'] : ''].filter(Boolean).join(', ') };
 }
 
 const PUSHED: Record<PushEnd | 'free' | 'run', string> = { free: 'throws it back', slam: 'throws it against something hard', fall: 'throws it over the edge', run: 'breaks its run' };

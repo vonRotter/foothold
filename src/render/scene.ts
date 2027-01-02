@@ -896,6 +896,11 @@ export class Scene3D {
     if (beacon) {
       if (!this.ship) this.hover(c, beacon.pos);
     } else if (!b.ship) this.dropShip();
+    if (b.phase !== 'over') for (const s of b.snares ?? []) {
+      const g = snareMesh();
+      g.position.copy(this.world(c, s.at));
+      this.props.add(g);
+    }
     for (const q of b.clouds ?? []) {
       const g = cloudMesh(q.turns);
       g.position.copy(this.world(c, q.at));
@@ -1061,7 +1066,7 @@ export class Scene3D {
           l.el.innerHTML = `<span class="tag">${who ? `hears ${who}` : 'hears no one'}${k.slowed ? ' · slowed' : ''}</span>`;
           continue;
         }
-        const flags = [k.slowed ? 'slowed' : '', k.blinded > 0 ? 'blind' : '', k.burning ? 'burning' : '', k.marked ? 'pointed out' : '', k.kneeling ? 'heart open' : '', shelled(k) ? 'shell closed' : '', k.run ? 'about to run' : '', k.stunned ? 'stunned' : ''].filter(Boolean);
+        const flags = [k.slowed ? 'slowed' : '', k.blinded > 0 ? 'blind' : '', k.burning ? 'burning' : '', k.marked ? 'pointed out' : '', k.kneeling ? 'heart open' : '', shelled(k) ? 'shell closed' : '', k.run ? 'about to run' : '', k.stunned ? 'stunned' : '', k.held ? 'snared' : ''].filter(Boolean);
         l.el.innerHTML = pips(k.hp, k.maxHp, 'world') + (flags.length ? `<span class="tag">${flags.join(' · ')}</span>` : '');
         continue;
       }
@@ -1946,6 +1951,68 @@ export class Scene3D {
           });
           break;
         }
+        case 'push': {
+          const g = this.units.get(e.id);
+          if (!g) break;
+          const a = g.position.clone();
+          const b = this.world(c, e.to);
+          g.userData.tile = { ...e.to };
+          await this.tween(0.24, (q) => {
+            g.position.lerpVectors(a, b, 1 - (1 - q) * (1 - q));
+            g.position.y += Math.sin(q * Math.PI) * 0.45;
+          });
+          this.puff(g.position, e.end ? 0.9 : 0.5, 0x9a8a68);
+          if (e.end) this.float(e.end === 'fall' ? 'over the edge!' : 'slammed!', g.position.clone().add(new THREE.Vector3(0, 1.7, 0)), 'hit-world');
+          await this.wait(0.15);
+          break;
+        }
+        case 'snare':
+          this.syncProps(c);
+          this.puff(this.world(c, e.at), 0.35, 0xb0a898);
+          await this.wait(0.2);
+          break;
+        case 'snared': {
+          this.syncProps(c);
+          const g = this.units.get(e.id);
+          if (g) {
+            g.userData.hit = 0.6;
+            this.float('snared!', g.position.clone().add(new THREE.Vector3(0, 1.7, 0)), 'hit-world');
+          }
+          this.puff(this.world(c, e.at), 0.6, 0x9a8a68);
+          await this.wait(0.3);
+          break;
+        }
+        case 'mend': {
+          const to = this.units.get(e.to);
+          const from = this.units.get(e.from);
+          if (from && to && from !== to) from.rotation.y = Math.atan2(to.position.x - from.position.x, to.position.z - from.position.z);
+          if (from && to && e.thrown) {
+            const kit = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.14, 0.2), new THREE.MeshStandardMaterial({ color: PAL.medic }));
+            this.fx.add(kit);
+            await this.tween(0.45, (q) => {
+              kit.position.lerpVectors(from.position, to.position, q);
+              kit.position.y += 0.8 + Math.sin(q * Math.PI) * 1.4;
+              kit.rotation.set(q * 7, q * 5, 0);
+            });
+            this.fx.remove(kit);
+            kit.geometry.dispose();
+          }
+          if (to) this.float(e.hp ? `+${e.hp}` : 'bleeding stopped', to.position.clone().add(new THREE.Vector3(0, 1.7, 0)), 'cargo');
+          await this.wait(0.25);
+          break;
+        }
+        case 'order': {
+          const to = this.units.get(e.to);
+          const from = this.units.get(e.from);
+          if (from && to) {
+            from.rotation.y = Math.atan2(to.position.x - from.position.x, to.position.z - from.position.z);
+            this.float('Go!', from.position.clone().add(new THREE.Vector3(0, 1.8, 0)), 'shout');
+            await this.wait(0.3);
+            this.float('+1 action', to.position.clone().add(new THREE.Vector3(0, 1.7, 0)), 'cargo');
+          }
+          await this.wait(0.25);
+          break;
+        }
         case 'burn':
         case 'nestgone': {
           const n = c.battle?.nest;
@@ -2592,7 +2659,28 @@ function beaconMesh(g: THREE.Group): THREE.Group {
   return g;
 }
 
-/** The gun each role carries, from the Blaster Kit, and how long it is drawn. */
+/** A snare: a loop of bright cord on four pegs, flat on the ground. */
+function snareMesh(): THREE.Group {
+  const g = new THREE.Group();
+  const cord = new THREE.MeshStandardMaterial({ color: 0xf2e2a0, roughness: 0.7, emissive: 0xf2e2a0, emissiveIntensity: 0.25 });
+  const peg = new THREE.MeshStandardMaterial({ color: PAL.buildingTrim, roughness: 0.6 });
+  for (const r of [0.34, 0.24]) {
+    const loop = new THREE.Mesh(new THREE.TorusGeometry(r, 0.022, 6, 22), cord);
+    loop.rotation.x = Math.PI / 2;
+    loop.position.y = 0.05;
+    g.add(loop);
+  }
+  for (let i = 0; i < 4; i++) {
+    const a = (i * Math.PI) / 2 + Math.PI / 4;
+    const p = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.2, 0.05), peg);
+    p.position.set(Math.cos(a) * 0.36, 0.08, Math.sin(a) * 0.36);
+    p.rotation.z = Math.cos(a) * 0.3;
+    p.castShadow = true;
+    g.add(p);
+  }
+  return g;
+}
+
 /** A colonist with their role's weapon (a Kenney blaster model when loaded). */
 function colonistMesh(role: keyof typeof ROLES, retired: boolean, portraitSeed: number, assets: Assets | null): THREE.Group {
   const gun = assets?.get(GUNS[role].key, 'colonyGun');
@@ -2655,11 +2743,16 @@ function faceCentre(g: THREE.Object3D, p: Vec) {
   g.rotation.y = Math.atan2(CENTER.x - p.x, CENTER.y - p.y);
 }
 
+/** The gun each role carries, from the Blaster Kit, and how long it is drawn. */
 const GUNS: Record<keyof typeof ROLES, { key: FileKey; length: number }> = {
   rifleman: { key: 'gunRifle', length: 0.55 },
   marksman: { key: 'gunLong', length: 0.75 },
   engineer: { key: 'gunFlamer', length: 0.5 },
   xenobiologist: { key: 'gunPistol', length: 0.3 },
+  breacher: { key: 'gunFlamer', length: 0.48 },
+  pathfinder: { key: 'gunRifle', length: 0.45 },
+  medic: { key: 'gunPistol', length: 0.3 },
+  signaller: { key: 'gunPistol', length: 0.3 },
 };
 
 
